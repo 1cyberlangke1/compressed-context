@@ -404,5 +404,58 @@ describe("主动压缩提醒", () => {
     expect(messages).toHaveLength(4)
     expect((await loadState(storage, "ses_test")).nudgeCount).toBe(1)
   })
+
+  it("提醒带当前占用与生效窗口（Window usage 行）", () => {
+    const text = buildNudgeText({
+      growthTokens: 51_000,
+      categories: categories({ text: 84_000 }),
+      hasCompressed: true,
+      format: "babel",
+      promptTokens: 84_000,
+      contextLimit: 200_000,
+    })
+    expect(text).toContain("Window usage: ~42% (84k / 200k).")
+  })
+
+  it("占用或窗口未知时不写 Window usage 行", () => {
+    const noLimit = buildNudgeText({
+      growthTokens: 51_000,
+      categories: categories(),
+      hasCompressed: true,
+      format: "babel",
+      promptTokens: 84_000,
+    })
+    expect(noLimit).not.toContain("Window usage")
+
+    const noUsage = buildNudgeText({
+      growthTokens: 51_000,
+      categories: categories(),
+      hasCompressed: true,
+      format: "babel",
+      contextLimit: 200_000,
+    })
+    expect(noUsage).not.toContain("Window usage")
+  })
+
+  it("切换模型后立刻按新模型的生效窗口显示占用", async () => {
+    const storage = memoryStorage({
+      [SETTINGS_KEY]: {
+        ...settings(1_000),
+        models: { "test/b": { contextLimit: 100_000 } },
+      },
+    })
+    const messages = context("x".repeat(8_000))
+    // 模型 a：窗口 auto、假 ctx 没有 model.list → 解析不到窗口，不写占用行。
+    await maybeNudge({ ...input(storage, messages), model: { providerID: "test", id: "a" } })
+    expect(messages).toHaveLength(3)
+
+    // 增长到阈值后切到模型 b：立刻按 b 的 override 窗口算占用，不吃 a 的解析结果。
+    messages[1] = { id: "m1", role: "assistant", content: [{ type: "text", text: "x".repeat(20_000) }] }
+    await maybeNudge({ ...input(storage, messages), model: { providerID: "test", id: "b" } })
+    expect(messages).toHaveLength(4)
+    const notice = (messages[3]?.content[0] as { text?: string } | undefined)?.text ?? ""
+    expect(notice).toContain("Window usage: ~")
+    expect(notice).toContain("/ 100k")
+  })
 })
 

@@ -2247,7 +2247,7 @@ describe("compress 工具只做 T1", () => {
     expect(result.content).toContain("append '|G=<goal>'")
   })
 
-  it("无 eligible 时失败，且返回合法 output", async () => {
+  it("无 eligible 时失败，且把累积不够的原因说清楚", async () => {
     const storage = memoryStorage()
     const { ctx, tool } = toolCtx(storage)
     await registerCompressTool(ctx, new Map())
@@ -2255,11 +2255,36 @@ describe("compress 工具只做 T1", () => {
     expect(result.content).toContain("nothing to compress")
     expect(result.output).toMatchObject({
       status: "error",
-      error: "nothing to compress",
       code: "NOTHING_TO_COMPRESS",
-      got: "0 eligible messages",
     })
-    expect(result.content).toContain("got: 0 eligible messages")
+    // 说清「为什么是 0」：总数、漏斗分布、累积不够的结论，以及继续干活的出口。
+    expect(result.output?.error).toContain("nothing to compress yet")
+    expect(result.output?.error).toContain("too little conversation has accumulated")
+    expect(result.content).toContain("got: 0 eligible of 0 total")
+    expect(result.content).toContain("fix: keep working; call compress again after more conversation accumulates")
+  })
+
+  it("历史全部折叠进压缩块时说清已折叠，让模型继续干活", async () => {
+    const storage = memoryStorage()
+    const { ctx, tool } = toolCtx(storage)
+    // 生产路径：ctx.session.context 返回 v2 session 消息（type 而非 role）。
+    const folded = { type: "text", text: "<conversation-checkpoint>old</conversation-checkpoint>" }
+    const session = ctx.session as unknown as { context?: () => Promise<readonly unknown[]> }
+    session.context = () =>
+      Promise.resolve([
+        { type: "user", id: "m0", text: "<conversation-checkpoint>old</conversation-checkpoint>" },
+        { type: "assistant", id: "m1", content: [folded] },
+        { type: "user", id: "m2", text: "current" },
+      ])
+    await registerCompressTool(ctx)
+    const result = await tool().execute(summary, { sessionID: "ses_test" })
+    expect(result.output?.status).toBe("error")
+    expect(result.output?.code).toBe("NOTHING_TO_COMPRESS")
+    expect(result.output?.error).toContain("already folded")
+    expect(result.content).toContain("got: 0 eligible of 3 total")
+    expect(result.content).toContain(
+      "fix: keep working; call compress again after new non-checkpoint conversation accumulates",
+    )
   })
 
   it("内容不足时失败", async () => {
@@ -2272,6 +2297,9 @@ describe("compress 工具只做 T1", () => {
     const result = await tool().execute(summary, { sessionID: "ses_test" })
     expect(result.content).toContain("not enough content")
     expect(result.output?.error).toContain("not enough content")
+    // 修法不许指向改设置：模型不该碰用户配置，出口只有继续干活。
+    expect(result.content).toContain("keep working; call compress again when there is more content to fold")
+    expect(result.content).not.toContain("lower the threshold")
   })
 
   it("摘要非法时失败", async () => {

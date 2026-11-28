@@ -640,22 +640,35 @@ export async function maybeAutoCompressStep(input: {
 const NUDGE_PREFIX = "[context-reminder]"
 
 /**
- * 输入：本次增长量、当前上下文构成、是否已有压缩块、摘要格式。
+ * 输入：本次增长量、当前上下文构成、是否已有压缩块、摘要格式、
+ *       当前 prompt 全桶估算占用与本次请求模型的生效窗口。
  * 输出：提醒文本。
- * 预期：先给真实构成与增长量，再给「这段流还在用就放着、有结论时再压」的可核对判据，
+ * 预期：先给真实构成与占用，再给「这段流还在用就放着、有结论时再压」的可核对判据，
  *       接着附该格式的摘要写法铁律，最后用一句动作锚点把回复钉在工具调用上。
  *       重复规格是有意的：工具描述在请求最顶部，长上下文里注意力衰减，尾部这份才是模型读得到的。
+ *       占用与窗口任一未知就不写占用行，不影响提醒本身。
  */
 export function buildNudgeText(input: {
   readonly growthTokens: number
   readonly categories: TokenCategories
   readonly hasCompressed: boolean
   readonly format: SummaryFormat
+  readonly promptTokens?: number
+  readonly contextLimit?: number
 }): string {
   const scope = input.hasCompressed ? "since the last compressed block" : "since the session started"
   const breakdown = formatCategoryBreakdown(input.categories)
+  // 占用行：口径与阈值判定同一估算器，避免两套数字。
+  const usage =
+    input.promptTokens !== undefined &&
+    input.promptTokens > 0 &&
+    input.contextLimit !== undefined &&
+    input.contextLimit > 0
+      ? `Window usage: ~${Math.round((input.promptTokens / input.contextLimit) * 100).toString()}% (${formatTokens(input.promptTokens)} / ${formatTokens(input.contextLimit)}).`
+      : undefined
   const lines = [
     `${NUDGE_PREFIX}${breakdown.length > 0 ? ` Context: ${breakdown}.` : ""}`,
+    ...(usage !== undefined ? [usage] : []),
     // 增长量只算会膨胀的内容（工具定义/结果、文本、媒体），不含系统提示词、摘要块与最近保留区。
     `Content has grown by about ${formatTokens(input.growthTokens)} tokens ${scope}.`,
     // 保留「可以放着」的出口，判据是这段流是否仍在用；不写「稍后会自动压缩」这种无对象、无约束的安慰。
@@ -734,7 +747,15 @@ export async function maybeNudge(input: NudgeInput): Promise<void> {
     const canEmit = eligible.length > 0 && buildTranscript(eligible).length >= MIN_SOURCE_CHARS
 
     // 测量在锁外完成；基线比较和写入必须在同一事务里，否则并发请求会重复提醒。
-    const notice = await stateStore(input.ctx.storage).transact(input.sessionID, (state) => {
+    // 事务里只带判定所需的量值；正文在事务外拼，因为占用行要再解析一次生效窗口（RPC 不能进锁）。
+    const outcome = await stateStore(input.ctx.storage).transact<
+      | {
+          readonly growthTokens: number
+          readonly categories: TokenCategories
+          readonly hasCompressed: boolean
+        }
+      | undefined
+    >(input.sessionID, (state) => {
       if (isCompactionInFlight(input.sessionID)) return { result: undefined }
       if (blockedByState(state) || state.phase !== undefined) return { result: undefined }
 
@@ -754,7 +775,6 @@ export async function maybeNudge(input: NudgeInput): Promise<void> {
 
       const anchor = state.nudgeAnchorTokens ?? state.nudgeBaselineTokens
       const cumulativeGrowth = Math.max(stepGrowth, total - anchor)
-      const hasCompressed = state.blocks.length > 0
       return {
         next: {
           ...state,
@@ -762,15 +782,29 @@ export async function maybeNudge(input: NudgeInput): Promise<void> {
           nudgeAnchorTokens: anchor,
           nudgeCount: (state.nudgeCount ?? 0) + 1,
         },
-        result: buildNudgeText({
-          growthTokens: cumulativeGrowth,
-          categories,
-          hasCompressed,
-          format: settings.summaryFormat,
-        }),
+        result: { growthTokens: cumulativeGrowth, categories, hasCompressed: state.blocks.length > 0 },
       }
     })
-    if (notice === undefined) return
+    if (outcome === undefined) return
+
+    // 生效窗口按本次请求的模型解析：换模型后立刻用新模型的窗口，不吃旧模型的解析结果。
+    // 解析不到（auto 且原生窗口未知）就不写占用行，退化为原有提醒。
+    let contextLimit: number | undefined
+    try {
+      contextLimit = await resolveLimit(input.ctx, input.model, settings.contextLimit, input.sessionID)
+    } catch {
+      contextLimit = undefined
+    }
+    const promptTokens = totalCategories(outcome.categories)
+    const notice = buildNudgeText({
+      growthTokens: outcome.growthTokens,
+      categories: outcome.categories,
+      hasCompressed: outcome.hasCompressed,
+      format: settings.summaryFormat,
+      ...(promptTokens > 0 && contextLimit !== undefined && contextLimit > 0
+        ? { promptTokens, contextLimit }
+        : {}),
+    })
 
     input.messages.push({
       role: "user",

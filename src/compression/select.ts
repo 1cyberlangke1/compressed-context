@@ -80,6 +80,37 @@ export function eligibleMessages(messages: readonly MessageLike[]): readonly Mes
   return messages.slice(0, lastUser).filter((message) => !isCheckpoint(message))
 }
 
+/** 可压缩判定报告：compress 工具失败文案用它说清「为什么没有东西可压」。 */
+export interface EligibilityReport {
+  /** 消息总数。 */
+  readonly total: number
+  /** 可压缩数。 */
+  readonly eligible: number
+  /** checkpoint（已折叠）消息数。 */
+  readonly checkpoints: number
+  /** 最后一条 user（含）之后的消息数：它们是当前回合，不可压。 */
+  readonly afterLastUser: number
+  /** 是否存在已完成的回合（最后一条 user 不是第一条）：false = 累积不够。 */
+  readonly hasCompletedTurn: boolean
+}
+
+/**
+ * 输入：当前请求的消息列表。
+ * 输出：可压缩判定报告（总数、可压缩数、checkpoint 数、最后一条 user 之后的消息数）。
+ * 预期：eligible=0 且 hasCompletedTurn=false → 消息太少没累积够；
+ *       eligible=0 且 true → slice 内全是 checkpoint，历史已全部折叠。
+ */
+export function eligibilityReport(messages: readonly MessageLike[]): EligibilityReport {
+  const lastUser = messages.findLastIndex((message) => message.role === "user")
+  return {
+    total: messages.length,
+    eligible: eligibleMessages(messages).length,
+    checkpoints: messages.filter((message) => isCheckpoint(message)).length,
+    afterLastUser: lastUser <= 0 ? messages.length : messages.length - lastUser,
+    hasCompletedTurn: lastUser > 0,
+  }
+}
+
 /**
  * 输入：compaction 钩子的 older 消息。
  * 输出：可压缩消息（排除 checkpoint）。

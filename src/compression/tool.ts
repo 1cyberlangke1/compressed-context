@@ -9,7 +9,7 @@ import { endCompactionRequest, tryBeginCompactionRequest } from "./inflight.ts"
 import { toSummary } from "./normalize.ts"
 import { summaryInputFor } from "./schema.ts"
 import { loadServerSettings, readStoredWindow } from "./settings.ts"
-import { eligibleMessages, messageRange, type MessageLike } from "./select.ts"
+import { eligibleMessages, eligibilityReport, messageRange, type MessageLike } from "./select.ts"
 import { sessionMessagesToMessageLikes } from "./session-message.ts"
 import { isSubagentSession } from "./session-role.ts"
 import { summaryShape } from "./shape.ts"
@@ -183,30 +183,57 @@ export async function registerCompressTool(
             })
           }
 
+          let messages: readonly MessageLike[] | undefined
           let eligible: readonly MessageLike[] | undefined
+          let contextReadError: string | undefined
           try {
             const raw = await ctx.session.context({ sessionID })
-            eligible = eligibleMessages(sessionMessagesToMessageLikes(raw))
-          } catch {
+            messages = sessionMessagesToMessageLikes(raw)
+            eligible = eligibleMessages(messages)
+          } catch (error) {
             // 兼容旧测试替身；生产路径不传 legacyCache。
-            eligible = legacyCache === undefined ? undefined : (legacyCache.get(sessionID) ?? [])
+            // legacy 缓存里的消息视为已 eligible，不做二次筛选（沿用旧行为）。
+            if (legacyCache !== undefined) {
+              eligible = legacyCache.get(sessionID) ?? []
+            } else {
+              // 记录读取失败原因，CONTEXT_READ_FAILED 的 got 里能看到。
+              contextReadError = String(error)
+            }
           }
           if (eligible === undefined) {
             return failure("CONTEXT_READ_FAILED", "failed to read session context", {
               at: "ctx.session.context({ sessionID })",
               expected: "the current session message list",
-              got: "undefined (read threw)",
+              got: contextReadError ?? "undefined (read threw)",
               fix: "retry the tool call; if it keeps failing, check the session still exists",
             })
           }
           const transcript = buildTranscript(eligible)
           const sourceChars = transcript.length
           if (eligible.length === 0) {
-            return failure("NOTHING_TO_COMPRESS", "nothing to compress", {
-              expected: "at least one compressible message",
-              got: "0 eligible messages",
-              fix: "wait for new conversation content, then call compress again",
-            })
+            // 漏斗要说清「为什么是 0」：没有完成的回合 = 累积不够；全是 checkpoint = 已折叠。
+            // legacy 替身路径没有原始消息列表，用 eligible（空）自身报告。
+            const report = eligibilityReport(messages ?? eligible)
+            const funnel = `${report.eligible.toString()} eligible of ${report.total.toString()} total (${report.checkpoints.toString()} checkpoint blocks, ${report.afterLastUser.toString()} at or after the last user message)`
+            return report.hasCompletedTurn
+              ? failure(
+                  "NOTHING_TO_COMPRESS",
+                  `nothing to compress: ${report.total.toString()} messages in context, all ${report.checkpoints.toString()} earlier messages already folded into compressed blocks`,
+                  {
+                    expected: "at least one compressible message before the last user turn",
+                    got: funnel,
+                    fix: "keep working; call compress again after new non-checkpoint conversation accumulates",
+                  },
+                )
+              : failure(
+                  "NOTHING_TO_COMPRESS",
+                  `nothing to compress yet: ${report.total.toString()} messages in context, no completed turn to fold — too little conversation has accumulated`,
+                  {
+                    expected: "at least one compressible message before the last user turn",
+                    got: funnel,
+                    fix: "keep working; call compress again after more conversation accumulates",
+                  },
+                )
           }
           if (sourceChars < MIN_SOURCE_CHARS) {
             return failure(
@@ -216,7 +243,7 @@ export async function registerCompressTool(
                 at: "session.messages",
                 expected: `>= ${MIN_SOURCE_CHARS.toString()} chars of source`,
                 got: `${sourceChars.toString()} chars`,
-                fix: "wait for more conversation, or lower the threshold in settings",
+                fix: "keep working; call compress again when there is more content to fold",
               },
             )
           }
