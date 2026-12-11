@@ -4,6 +4,7 @@ import type { SummaryBlock } from "./blocks.ts"
 import type { CacheSample } from "./cache.ts"
 import type { CacheDrop } from "./cache-drops.ts"
 import type { Settings } from "./settings.ts"
+import type { ContextStats } from "./stats.ts"
 
 /** 配置层路径：全局在前，项目由远到近。 */
 const LayersJson = {
@@ -409,6 +410,31 @@ const CacheHistoryOutputJson = {
   additionalProperties: false,
 } as const
 
+const ContextStatsJson = {
+  type: "object",
+  properties: {
+    system: { type: "number" },
+    tools: { type: "number" },
+    tool: { type: "number" },
+    text: { type: "number" },
+    recent: { type: "number" },
+    summaries: { type: "number" },
+    media: { type: "number" },
+    estimatedTotal: { type: "number" },
+    at: { type: "number" },
+  },
+  required: ["system", "tools", "tool", "text", "recent", "summaries", "media", "estimatedTotal", "at"],
+  additionalProperties: false,
+} as const
+
+const StatsOutputJson = {
+  type: "object",
+  properties: {
+    stats: ContextStatsJson,
+  },
+  additionalProperties: false,
+} as const
+
 /**
  * TUI 与服务端共用的设置 / 面板 RPC。
  *
@@ -421,6 +447,7 @@ export const ContextRpc: Rpc.PortableDefinition = {
   methods: {
     settingsGet: { input: SettingsGetInputJson, output: SettingsOutputJson },
     settingsSet: { input: SettingsInputJson, output: OkJson },
+    statsGet: { input: SessionInputJson, output: StatsOutputJson },
     blocksGet: { input: SessionInputJson, output: BlocksOutputJson },
     blockUpdate: { input: BlockUpdateInputJson, output: BlockUpdateOutputJson },
     cacheHistoryGet: { input: SessionInputJson, output: CacheHistoryOutputJson },
@@ -476,6 +503,10 @@ export interface ContextRpcClient {
     input: Settings & { readonly layers?: readonly string[] },
     options?: { readonly location?: { readonly directory: string } },
   ): Promise<{ readonly ok: boolean; readonly error?: string }>
+  statsGet(
+    input: { readonly sessionID: string },
+    options?: { readonly location?: { readonly directory: string } },
+  ): Promise<{ readonly stats?: ContextStats }>
   blocksGet(
     input: { readonly sessionID: string },
     options?: { readonly location?: { readonly directory: string } },

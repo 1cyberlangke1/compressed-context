@@ -195,4 +195,74 @@ describe("settingsSet", () => {
   })
 })
 
+describe("statsGet", () => {
+  it("从最新 completed compaction 之后的上下文重算统计并保留 system 与 tools", async () => {
+    const storage = createStorage()
+    const directory = mkdtempSync(join(tmpdir(), "cc-stats-"))
+    const opencode = join(directory, ".opencode")
+    mkdirSync(opencode, { recursive: true })
+    writeFileSync(join(opencode, CONFIG_FILE), "{}", "utf8")
+    let metadata: Record<string, unknown> = {
+      "compressed-context": {
+        system: 1200,
+        tools: 400,
+        tool: 5000,
+        text: 8000,
+        recent: 0,
+        summaries: 0,
+        media: 0,
+        estimatedTotal: 14600,
+        at: 1,
+      },
+    }
+    const handlers: Record<string, (input: unknown) => Promise<unknown>> = {}
+    const ctx = {
+      storage,
+      location: { directory },
+      session: {
+        get: () => Promise.resolve({ location: { directory }, metadata }),
+        update: ({ metadata: next }: { metadata: Record<string, unknown> }) => {
+          metadata = next
+          return Promise.resolve()
+        },
+        context: () =>
+          Promise.resolve([
+            { type: "user", text: "old huge message ".repeat(200) },
+            {
+              type: "compaction",
+              status: "completed",
+              summary: "<conversation-checkpoint><summary>## Goal\ncompressed goal</summary><recent-context>recent line</recent-context></conversation-checkpoint>",
+            },
+            { type: "user", text: "hello after compaction" },
+          ]),
+      },
+      rpc: {
+        register: (
+          _definition: unknown,
+          value: Record<string, (input: unknown) => Promise<unknown>>,
+        ) => {
+          Object.assign(handlers, value)
+          return Promise.resolve({ dispose: () => Promise.resolve() })
+        },
+      },
+    } as unknown as Plugin.Context
+    await registerSettingsRpc(ctx)
+    const result = (await handlers["statsGet"]?.({ sessionID: "ses_a" })) as {
+      stats?: { system: number; tools: number; summaries: number; recent: number; text: number; estimatedTotal: number }
+    }
+    expect(result.stats).toBeDefined()
+    expect(result.stats?.system).toBe(1200)
+    expect(result.stats?.tools).toBe(400)
+    expect(result.stats?.summaries).toBeGreaterThan(0)
+    expect(result.stats?.recent).toBeGreaterThan(0)
+    expect(result.stats?.text).toBeGreaterThan(0)
+    expect(result.stats?.text).toBeLessThan(100)
+    expect(metadata["compressed-context"]).toMatchObject({
+      system: 1200,
+      tools: 400,
+      estimatedTotal: result.stats?.estimatedTotal,
+    })
+  })
+})
+
 

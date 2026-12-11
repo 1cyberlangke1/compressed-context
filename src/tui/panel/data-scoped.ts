@@ -65,9 +65,18 @@ export function usePanelData(input: {
     }
   }
 
-  /** 输入：无；输出：无；预期：从服务端重新拉取 session metadata 里的统计。 */
+  /** 输入：无；输出：无；预期：优先通过服务端 RPC 重算最新统计，不可用时退回 session metadata。 */
   const refresh = async (): Promise<void> => {
     if (!needStats) return
+    try {
+      const got = await rpc().statsGet({ sessionID: input.sessionID }, rpcLocation(input.context))
+      if (got.stats !== undefined) {
+        setStats(got.stats)
+        return
+      }
+    } catch {
+      // server plugin not loaded 或旧版服务端；退回读 metadata
+    }
     try {
       const info = await input.context.client.session.get({ sessionID: input.sessionID })
       setStats(parseStats(info.metadata?.[STATS_KEY]))
@@ -112,6 +121,30 @@ export function usePanelData(input: {
       void refresh()
       void refreshCache()
       void refreshBlocks()
+    }),
+  )
+  onCleanup(
+    input.context.data.on("session.execution.succeeded", (event) => {
+      if (event.data.sessionID !== input.sessionID) return
+      void refresh()
+      void refreshCache()
+      void refreshBlocks()
+    }),
+  )
+  onCleanup(
+    input.context.data.on("session.revert.committed", (event) => {
+      if (event.data.sessionID !== input.sessionID) return
+      void refresh()
+      void refreshCache()
+      void refreshBlocks()
+    }),
+  )
+  onCleanup(
+    input.context.data.on("session.metadata.updated", (event) => {
+      if (event.data.sessionID !== input.sessionID) return
+      if (!needStats) return
+      const next = parseStats(event.data.metadata[STATS_KEY])
+      if (next !== undefined) setStats(next)
     }),
   )
 

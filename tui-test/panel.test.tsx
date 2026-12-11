@@ -375,6 +375,124 @@ describe("Panel", () => {
       app.renderer.destroy()
     }
   })
+
+  test("压缩或回退事件后立即刷新上下文构成与百分比", async () => {
+    const listeners = new Map<string, Array<(event: { readonly data: unknown }) => void>>()
+    const [messageList, setMessageList] = createSignal<Array<Record<string, unknown>>>([
+      {
+        type: "assistant",
+        id: "m1",
+        model: { providerID: "fake", id: "model" },
+        tokens: { input: 45_000, output: 10, reasoning: 0, cache: { read: 0, write: 0 } },
+      },
+    ])
+    let currentStats = {
+      system: 1000,
+      tools: 500,
+      tool: 0,
+      text: 43_500,
+      recent: 0,
+      summaries: 0,
+      media: 0,
+      estimatedTotal: 45_000,
+      at: 1,
+    }
+    const base = fakeContext()
+    const context = {
+      ...base,
+      data: {
+        ...base.data,
+        session: {
+          ...base.data.session,
+          message: { list: () => messageList() },
+        },
+        on: (type: string, handler: (event: { readonly data: unknown }) => void) => {
+          const list = listeners.get(type) ?? []
+          list.push(handler)
+          listeners.set(type, list)
+          return () => {}
+        },
+      },
+      client: {
+        session: {
+          get: () => Promise.resolve({ metadata: { "compressed-context": currentStats } }),
+        },
+        rpc: () => ({
+          statsGet: () => Promise.resolve({ stats: currentStats }),
+          cacheHistoryGet: () => Promise.resolve({ samples: fakeSamples(), drops: [] }),
+          blocksGet: () => Promise.resolve({ blocks: fakeBlocks() }),
+        }),
+      },
+    } as unknown as Context
+
+    const settings: Settings = {
+      ...DEFAULT_SETTINGS,
+      locale: "zh",
+      models: { model: { contextLimit: 50_000 } },
+    }
+    const app = await testRender(
+      () => (
+        <Panel
+          context={context}
+          sessionID="ses_a"
+          settings={settings}
+          updateSettings={async () => {}}
+        />
+      ),
+      { width: 42, height: 40 },
+    )
+    app.renderer.start()
+    try {
+      await app.waitForFrame((value) => value.includes("上下文构成 (90%)"))
+      // 模拟压缩完成：messages 末尾新增 compaction，且 stats 更新为压缩后大小。
+      currentStats = {
+        system: 1000,
+        tools: 500,
+        tool: 0,
+        text: 0,
+        recent: 0,
+        summaries: 3500,
+        media: 0,
+        estimatedTotal: 5000,
+        at: 2,
+      }
+      setMessageList([
+        ...messageList(),
+        { type: "compaction", id: "c1", status: "completed", summary: "summary" },
+      ])
+      for (const handler of listeners.get("session.compaction.ended") ?? []) {
+        handler({ data: { sessionID: "ses_a", reason: "manual" } })
+      }
+      const afterCompact = await app.waitForFrame(
+        (value) => value.includes("上下文构成 (10%)") && value.includes("≈3.5k"),
+      )
+      expect(afterCompact).toContain("上下文构成 (10%)")
+      expect(afterCompact).toContain("≈3.5k")
+
+      // 模拟 session.metadata.updated 直接推送最新统计（例如块编辑或回退后）。
+      for (const handler of listeners.get("session.metadata.updated") ?? []) {
+        handler({
+          data: {
+            sessionID: "ses_a",
+            metadata: {
+              "compressed-context": {
+                ...currentStats,
+                summaries: 1500,
+                estimatedTotal: 3000,
+                at: 3,
+              },
+            },
+          },
+        })
+      }
+      const afterMeta = await app.waitForFrame(
+        (value) => value.includes("上下文构成 (6%)") && value.includes("≈1.5k"),
+      )
+      expect(afterMeta).toContain("上下文构成 (6%)")
+    } finally {
+      app.renderer.destroy()
+    }
+  })
 })
 
 

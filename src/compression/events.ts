@@ -15,6 +15,7 @@ import {
 } from "./settings.ts"
 import { deleteTranscriptsForSession } from "./transcript-store.ts"
 import { isCompactionInFlight } from "./inflight.ts"
+import { recomputeSessionStats } from "./session-stats.ts"
 import {
   STATE_PREFIX,
   commitPending,
@@ -259,6 +260,15 @@ export function startSessionEvents(
             ? (data.error?.message ?? "compaction failed")
             : undefined
         await handleCompactionEvent(ctx, type, data.sessionID, failure)
+        if (type === "ended") {
+          await recomputeSessionStats(ctx, data.sessionID)
+        }
+        return
+      }
+      case "session.revert.committed": {
+        const data = event.data as { sessionID: string }
+        if (!(await owns(data.sessionID))) return
+        await recomputeSessionStats(ctx, data.sessionID)
         return
       }
       case "session.usage.updated":

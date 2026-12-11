@@ -8,8 +8,10 @@ import { editBlock } from "./block-edit.ts"
 import { isSessionDeleted } from "./deleted-sessions.ts"
 import { isCompactionInFlight } from "./inflight.ts"
 import { disableNativeCompaction } from "./native-compaction.ts"
-import { activeBlocks, renderSummary } from "./render.ts"
+import { activeBlocks, renderAll, renderSummary } from "./render.ts"
 import { isBabelSummary, isMarkdownSummary } from "./schema.ts"
+import { recomputeSessionStats } from "./session-stats.ts"
+import { parseStats, STATS_KEY } from "../shared/stats.ts"
 import { loadState } from "./state.ts"
 import { stateStore } from "./state-store.ts"
 import { normalizeSettings, resolveSummaryLimits, type ModelIdentity } from "../shared/settings.ts"
@@ -147,6 +149,15 @@ export async function registerSettingsRpc(
       if (options?.onSaved !== undefined) await options.onSaved(parsed)
       return { ok: true }
     },
+    statsGet: async (input) => {
+      const sessionID = (input as { readonly sessionID: string }).sessionID
+      if (!(await ownsSession(ctx, sessionID))) return {}
+      const session = await ctx.session.get({ sessionID }).catch(() => undefined)
+      const previous = parseStats(session?.metadata?.[STATS_KEY])
+      const stats = await recomputeSessionStats(ctx, sessionID, { previous })
+      const resolved = stats ?? previous
+      return resolved === undefined ? {} : { stats: resolved }
+    },
     blocksGet: async (input) => {
       const sessionID = (input as { readonly sessionID: string }).sessionID
       // 别的实例的会话一律不返回，避免 TUI 读串到别的目录/会话。
@@ -190,8 +201,13 @@ export async function registerSettingsRpc(
       const settings = await loadSettings(ctx)
       // 与压缩时同源：单块上限与整链预算都按当前会话模型窗口折算。
       const limits = resolveSummaryLimits(settings, await readStoredWindow(ctx, request.sessionID))
+      const render = {
+        showTimeline: settings.showTimeline,
+        showBlockTokens: settings.showBlockTokens,
+      }
       const store = stateStore(ctx.storage)
-      return store.transact<BlockUpdateResult>(request.sessionID, (current) => {
+      let summaryOverride: string | undefined
+      const result = await store.transact<BlockUpdateResult>(request.sessionID, (current) => {
         const outcome = editBlock({
           state: current,
           blockID: request.blockID,
@@ -199,10 +215,7 @@ export async function registerSettingsRpc(
           text: request.text,
           blockChars: limits.blockChars,
           totalChars: limits.budgetTokens,
-          render: {
-            showTimeline: settings.showTimeline,
-            showBlockTokens: settings.showBlockTokens,
-          },
+          render,
         })
         if (!outcome.ok) {
           return {
@@ -214,8 +227,13 @@ export async function registerSettingsRpc(
             },
           }
         }
+        summaryOverride = renderAll(outcome.state.blocks, outcome.state.pending, render)
         return { next: outcome.state, result: { ok: true } }
       })
+      if (result.ok) {
+        await recomputeSessionStats(ctx, request.sessionID, { summaryOverride })
+      }
+      return result
     },
     cacheHistoryGet: async (input) => {
       const sessionID = (input as { readonly sessionID: string }).sessionID

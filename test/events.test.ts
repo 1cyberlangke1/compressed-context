@@ -486,3 +486,56 @@ describe("hasBlockInLatestCompaction", () => {
     expect(await hasBlockInLatestCompaction(ctx, "ses_test", "b7")).toBe(true)
   })
 })
+
+describe("压缩与回退后的统计刷新", () => {
+  it("session.compaction.ended 与 session.revert.committed 会立即重算并写回 metadata", async () => {
+    let metadata: Record<string, unknown> = {
+      "compressed-context": {
+        system: 500,
+        tools: 200,
+        tool: 3000,
+        text: 6000,
+        recent: 0,
+        summaries: 0,
+        media: 0,
+        estimatedTotal: 9700,
+        at: 1,
+      },
+    }
+    let currentMessages: readonly unknown[] = [
+      { type: "compaction", status: "completed", summary: "compact summary" },
+    ]
+    let updatedCount = 0
+    const storage = memoryStorage()
+    const cancel = startSessionEvents({
+      location: { directory: "/work" },
+      storage,
+      event: {
+        subscribe: async function* () {
+          await Promise.resolve()
+          yield { type: "session.compaction.ended", data: { sessionID: "ses_r", reason: "manual" } }
+          await new Promise((resolve) => setTimeout(resolve, 30))
+          currentMessages = [{ type: "user", text: "only one message left" }]
+          yield { type: "session.revert.committed", data: { sessionID: "ses_r", to: "m1" } }
+        },
+      },
+      session: {
+        get: () => Promise.resolve({ sessionID: "ses_r", location: { directory: "/work" }, metadata }),
+        update: ({ metadata: next }: { metadata: Record<string, unknown> }) => {
+          metadata = next
+          updatedCount += 1
+          return Promise.resolve()
+        },
+        context: () => Promise.resolve(currentMessages),
+      },
+    } as unknown as Plugin.Context)
+
+    await waitFor(() => updatedCount >= 2)
+    cancel()
+    const stats = metadata["compressed-context"] as { summaries: number; text: number; system: number; tools: number }
+    expect(stats.system).toBe(500)
+    expect(stats.tools).toBe(200)
+    expect(stats.summaries).toBe(0)
+    expect(stats.text).toBeGreaterThan(0)
+  })
+})

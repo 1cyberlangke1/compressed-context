@@ -58,14 +58,22 @@ export function Panel(props: {
   const messages = createMemo(() => props.context.data.session.message.list(props.sessionID))
 
   /** 最后一条 assistant；模型上限和 usage 分开取，避免 provider 没给 usage 时连上限都丢。 */
-  const lastAssistant = createMemo(() => {
+  const lastAssistantState = createMemo(() => {
     const list = messages()
-    for (let index = list.length - 1; index >= 0; index -= 1) {
+    let assistantIndex = -1
+    let compactionIndex = -1
+    for (let index = 0; index < list.length; index += 1) {
       const message = list[index]
-      if (message?.type === "assistant") return message
+      if (message?.type === "assistant") assistantIndex = index
+      else if (message?.type === "compaction") compactionIndex = index
     }
-    return undefined
+    const message = assistantIndex >= 0 ? list[assistantIndex] : undefined
+    return {
+      message: message?.type === "assistant" ? message : undefined,
+      compactedAfter: compactionIndex > assistantIndex,
+    }
   })
+  const lastAssistant = () => lastAssistantState().message
 
   /** 模型原生窗口：从最后一条 assistant 的模型解析。 */
   const nativeLimit = createMemo(() => {
@@ -77,9 +85,11 @@ export function Panel(props: {
     return model?.limit.context ?? 0
   })
 
-  /** 真实 prompt token：只算 input + cache，output/reasoning 不属于本轮输入。 */
+  /** 真实 prompt token：只算 input + cache，output/reasoning 不属于本轮输入；压缩后旧 assistant 的 usage 已过时。 */
   const realUsed = createMemo(() => {
-    const tokens = lastAssistant()?.tokens
+    const state = lastAssistantState()
+    if (state.compactedAfter) return undefined
+    const tokens = state.message?.tokens
     if (tokens === undefined) return undefined
     const used = tokens.input + tokens.cache.read + tokens.cache.write
     return used > 0 ? used : undefined
