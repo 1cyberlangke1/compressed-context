@@ -5,6 +5,24 @@ import { applyEdits, modify, parse, printParseErrorCode, type ParseError } from 
 /** 配置文件根对象；只接受 JSON 对象。 */
 export type ConfigValues = Record<string, unknown>
 
+/** Windows 上 rename 撞上瞬时占用（杀软/索引器/读进程）时值得重试的错误码。 */
+const RENAME_RETRY_CODES = new Set(["EPERM", "EACCES", "EBUSY"])
+
+/** rename 重试退避序列；总时长约 1.3 秒，覆盖典型扫描窗口。 */
+const RENAME_RETRY_DELAYS_MS = [10, 20, 40, 80, 160, 320]
+
+/**
+ * 输入：文本；输出：剥掉末尾 NUL（\u0000）后的文本。
+ * 预期：JSON 里 NUL 永远不合法；实测出现过文件末尾被追加一个 NUL 导致全局配置整层
+ *       解析失败、保存也跟着失败的事故（jsonc 报 InvalidCharacter at 文件末尾）。
+ *       读路径统一在这里自愈，下次保存会把坏字节从磁盘上永久清掉。
+ */
+function stripTrailingNulls(text: string): string {
+  let end = text.length
+  while (end > 0 && text.charCodeAt(end - 1) === 0) end -= 1
+  return end === text.length ? text : text.slice(0, end)
+}
+
 /** 单个配置文件的读取错误。 */
 export interface ConfigError {
   readonly path: string
@@ -35,10 +53,10 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** 输入：JSONC 文本 + 路径；输出：对象或解析错误。 */
+/** 输入：JSONC 文本 + 路径；输出：对象或解析错误。预期：末尾 NUL 先自愈再解析。 */
 function parseConfig(text: string, path: string): { readonly value?: ConfigValues; readonly error?: ConfigError } {
   const errors: ParseError[] = []
-  const parsed: unknown = parse(text, errors, { allowTrailingComma: true })
+  const parsed: unknown = parse(stripTrailingNulls(text), errors, { allowTrailingComma: true })
   const first = errors[0]
   if (first !== undefined) {
     return {
@@ -207,18 +225,28 @@ export async function writeConfigValues(path: string, patch: ConfigValues): Prom
   return writeTextAtomic(path, text)
 }
 
-/** 输入：目标路径 + 文本；输出：写入结果。预期：先写临时文件再替换，失败不留半截文件。 */
+/**
+ * 输入：目标路径 + 文本；输出：写入结果。
+ * 预期：先写临时文件再 rename；Windows 瞬时占用按退避重试，仍拒绝才退回 copy。
+ *       写完读回比对做完整性校验，不一致时直接覆写重试一次，仍失败就报错，绝不静默留下坏文件。
+ */
 async function writeTextAtomic(path: string, text: string): Promise<ConfigWriteResult> {
   try {
     await mkdir(dirname(path), { recursive: true })
     const temp = `${path}.${process.pid.toString()}.${Date.now().toString()}.tmp`
     await writeFile(temp, text, "utf8")
     try {
-      await rename(temp, path)
+      await renameWithRetry(temp, path)
     } catch {
-      // Windows 上目标已存在时 rename 可能失败：退回复制后删除临时文件。
+      // rename 被持续占用拒绝时退回复制：非原子，但下面的写后校验兜住完整性。
       await copyFile(temp, path)
       await rm(temp, { force: true })
+    }
+    if (!(await writtenMatches(path, text))) {
+      await writeFile(path, text, "utf8")
+      if (!(await writtenMatches(path, text))) {
+        return { ok: false, error: `config write verification failed: ${path}` }
+      }
     }
     return { ok: true }
   } catch (error) {
@@ -226,10 +254,35 @@ async function writeTextAtomic(path: string, text: string): Promise<ConfigWriteR
   }
 }
 
-/** 输入：路径；输出：原文本；缺失返回 `{}`。预期：只用于已确认可解析的文件。 */
+/** 输入：from → to；输出：rename 成功或抛出。预期：Windows 上被瞬时占用拒绝时按退避序列重试。 */
+async function renameWithRetry(from: string, to: string): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await rename(from, to)
+      return
+    } catch (error) {
+      const code =
+        typeof error === "object" && error !== null && "code" in error ? String(error.code) : ""
+      if (attempt >= RENAME_RETRY_DELAYS_MS.length || !RENAME_RETRY_CODES.has(code)) throw error
+      const delay = RENAME_RETRY_DELAYS_MS[attempt]
+      await new Promise((resolve) => setTimeout(resolve, delay))
+    }
+  }
+}
+
+/** 输入：路径 + 期望文本；输出：磁盘内容与期望是否完全一致。 */
+async function writtenMatches(path: string, text: string): Promise<boolean> {
+  try {
+    return (await readFile(path, "utf8")) === text
+  } catch {
+    return false
+  }
+}
+
+/** 输入：路径；输出：原文本（末尾 NUL 已剥）；缺失返回 `{}`。预期：只用于已确认可解析的文件。 */
 async function readText(path: string): Promise<string> {
   try {
-    return await readFile(path, "utf8")
+    return stripTrailingNulls(await readFile(path, "utf8"))
   } catch (error) {
     if (isNotFound(error)) return "{}"
     throw error
