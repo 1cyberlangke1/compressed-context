@@ -1,10 +1,9 @@
 import type { Plugin } from "@opencode/plugin"
 
-import { cacheHistoryKey } from "../shared/cache.ts"
 import { sameLocation, type LocationLike } from "../shared/location.ts"
 import { forEachScannedEntry } from "../shared/scan.ts"
 import { clearActiveSummary } from "./active-summary-cache.ts"
-import { recordCacheHistory } from "./cache-history.ts"
+import { deleteCacheHistoryForSession, recordCacheHistory } from "./cache-history.ts"
 import { deleteSessionTempFiles } from "./decompress.ts"
 import { markSessionDeleted } from "./deleted-sessions.ts"
 import { blockMarker } from "./render.ts"
@@ -25,6 +24,21 @@ import {
   type State,
 } from "./state.ts"
 import { stateStore } from "./state-store.ts"
+import { clearWindowWriteCache } from "./window-limit.ts"
+
+/** 归属/迁出集合的最大条目数，防止长生命周期进程内存无限增长。 */
+const MAX_OWNED_SESSIONS = 2000
+
+/** 输入：Set + 键 + 上限；输出：无；预期：超限时按插入顺序淘汰最旧键。 */
+function addBounded(set: Set<string>, key: string, max: number): void {
+  set.delete(key)
+  set.add(key)
+  while (set.size > max) {
+    const oldest = set.keys().next().value
+    if (oldest === undefined) break
+    set.delete(oldest)
+  }
+}
 
 /** 输入：服务端上下文 + sessionID + 块 id；输出：最新 compaction 是否包含该块。 */
 export async function hasBlockInLatestCompaction(
@@ -71,7 +85,7 @@ export async function handleCompactionEvent(
   await stateStore(ctx.storage).transact(sessionID, async (state) => {
     if (type === "ended") {
       if (!state.pending) {
-        return { next: { ...state, attempts: 0 }, result: undefined }
+        return state.attempts === 0 ? { result: undefined } : { next: { ...state, attempts: 0 }, result: undefined }
       }
       // 事件可能晚到：只有最新 checkpoint 确实包含这个 pending 才转正，
       // 否则它属于下一层 compaction，留给下一次 ended。
@@ -91,15 +105,16 @@ export async function handleCompactionEvent(
     // 「没有可压缩内容」不是本层失败：说明已经压干净了（或钩子前就没东西可压）。
     // 把它计进 attempts / lastError 会在链尾留下一条假失败，掩盖真实错误。
     if (/nothing to compact/i.test(detail)) {
+      if (state.pending !== undefined || state.attempts === 0) return { result: undefined }
       return {
-        next: state.pending === undefined ? { ...state, attempts: 0 } : state,
+        next: { ...state, attempts: 0 },
         result: undefined,
       }
     }
     // 用户打断（session.interrupt）是假失败：宿主把 compact fiber 标记 interrupted，
     // 但钩子里的摘要请求可能仍在跑并随后 save(pending)。此时清 pending 会和钩子的
     // save 竞态，最终留下「pending 在场 + lastError 丢失」的悬空状态，把 auto 卡死在
-    // blockedByState 上（复现见 scripts/e2e-repro-interrupt.mjs）。
+    // blockedByState 上。
     // 钩子已收尾（非 in-flight）且 pending 在场：摘要确实产出落盘了（钩子 save 在
     // endCompaction 之前），直接转正——宁可摘要重复展示，也不让会话卡死。
     if (/interrupted|aborted|cancelled/i.test(detail)) {
@@ -112,7 +127,7 @@ export async function handleCompactionEvent(
     // 典型是历史里只剩 checkpoint，OpenCode 在钩子前就判定无可压缩内容。
     // 这不是本层失败，保留 phase 等下一次带真实消息的压缩，不计 attempts。
     if (eventError !== undefined && state.lastError === undefined && state.phase !== undefined) {
-      return { next: { ...state, attempts: 0 }, result: undefined }
+      return state.attempts === 0 ? { result: undefined } : { next: { ...state, attempts: 0 }, result: undefined }
     }
     // 本层失败：保留 phase，下一次请求由 auto 重新入队；达到上限后 retryPending 会清掉 phase。
     if (state.phase !== undefined) {
@@ -147,11 +162,12 @@ export interface SessionEventOptions {
 export async function forgetSession(ctx: Plugin.Context, sessionID: string): Promise<void> {
   markSessionDeleted(sessionID)
   clearActiveSummary(sessionID)
+  clearWindowWriteCache(ctx.storage, sessionID)
   deleteSessionTempFiles(sessionID)
   try {
     await Promise.all([
       ctx.storage.remove(stateKey(sessionID)),
-      ctx.storage.remove(cacheHistoryKey(sessionID)),
+      deleteCacheHistoryForSession(ctx.storage, sessionID),
       ctx.storage.remove(resolvedWindowKey(sessionID)),
       ctx.storage.remove(effectiveWindowKey(sessionID)),
       ctx.storage.remove(effectiveWindowModelKey(sessionID)),
@@ -224,7 +240,7 @@ export function startSessionEvents(
     if (disowned.has(sessionID)) return false
     const session = await ctx.session.get({ sessionID }).catch(() => undefined)
     if (!sameLocation(session?.location, ctx.location)) return false
-    owned.add(sessionID)
+    addBounded(owned, sessionID, MAX_OWNED_SESSIONS)
     return true
   }
 
@@ -298,9 +314,9 @@ export function startSessionEvents(
         const destination = readLocation(data.location)
         if (sameLocation(destination, ctx.location)) {
           disowned.delete(data.sessionID)
-          owned.add(data.sessionID)
+          addBounded(owned, data.sessionID, MAX_OWNED_SESSIONS)
         } else {
-          disowned.add(data.sessionID)
+          addBounded(disowned, data.sessionID, MAX_OWNED_SESSIONS)
         }
         return
       }

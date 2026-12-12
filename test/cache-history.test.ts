@@ -2,16 +2,29 @@ import type { Plugin } from "@opencode/plugin"
 import type { Schema } from "effect"
 import { afterEach, describe, expect, it } from "vitest"
 
-import { cacheHistoryKey, type CacheMessage, type CacheSample } from "../src/shared/cache.ts"
+import {
+  cacheHistoryKey,
+  cacheSamplesKey,
+  type CacheMessage,
+  type CacheSample,
+} from "../src/shared/cache.ts"
 import type { CacheDrop } from "../src/shared/cache-drops.ts"
-import { loadCacheHistory, recordCacheHistory, saveCacheHistory } from "../src/compression/cache-history.ts"
+import {
+  cacheDropBodiesKey,
+  cacheDropsKey,
+  loadCacheHistory,
+  migrateLegacyCacheHistory,
+  recordCacheHistory,
+  saveCacheHistory,
+} from "../src/compression/cache-history.ts"
 import { clearDeletedSessions, markSessionDeleted } from "../src/compression/deleted-sessions.ts"
 import type { StorageLike } from "../src/compression/state.ts"
 
 /** 输入：无；输出：内存 storage 替身。 */
-function createStorage(): StorageLike {
+function createStorage(): StorageLike & { readonly data: Map<string, unknown> } {
   const data = new Map<string, unknown>()
   return {
+    data,
     get(key) {
       return Promise.resolve(data.get(key) as Schema.Json | undefined)
     },
@@ -77,6 +90,37 @@ afterEach(() => {
 })
 
 describe("loadCacheHistory / saveCacheHistory", () => {
+  it("迁移旧内联 drops 时完整保留样本、元数据和报文，不截断", async () => {
+    const storage = createStorage()
+    const body = "BODY".repeat(50_000)
+    const legacyDrop: CacheDrop = {
+      ...dropRecord("d1", 2),
+      bodies: { body, previousBody: `PREV${body}` },
+    }
+    storage.data.set(cacheHistoryKey("ses_legacy"), {
+      v: 2,
+      samples: [sample("m1", 1)],
+      drops: [legacyDrop],
+    })
+
+    await migrateLegacyCacheHistory(storage, "ses_legacy")
+
+    expect(storage.data.has(cacheHistoryKey("ses_legacy"))).toBe(false)
+    expect(storage.data.get(cacheSamplesKey("ses_legacy"))).toEqual([sample("m1", 1)])
+    const metas = storage.data.get(cacheDropsKey("ses_legacy")) as readonly CacheDrop[]
+    expect(metas).toHaveLength(1)
+    expect(metas[0]?.bodies).toBeUndefined()
+    expect(storage.data.get(cacheDropBodiesKey("ses_legacy", "d1"))).toEqual({
+      body,
+      previousBody: `PREV${body}`,
+    })
+
+    const loaded = await loadCacheHistory(storage, "ses_legacy")
+    expect(loaded.samples).toEqual([sample("m1", 1)])
+    expect(loaded.drops[0]?.bodies?.body).toBe(body)
+    expect(loaded.drops[0]?.bodies?.previousBody).toBe(`PREV${body}`)
+  })
+
   it("写入后能读回，缺失会话是空历史", async () => {
     const storage = createStorage()
     await saveCacheHistory(storage, "ses_a", { v: 2, samples: [sample("m1", 10)], drops: [] })

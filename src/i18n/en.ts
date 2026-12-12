@@ -241,6 +241,7 @@ export const en: Messages = {
     cacheDropsMaxRecords: "Max records per session",
     cacheDropsMaxRecordsHint: "Oldest records are discarded past the limit",
     cacheDropsMaxRecordsInvalid: "Enter a count between 1 and 1000",
+    cacheDropsIgnoreAppend: "Ignore append-only drops",
     submit: "Submit",
     language: "Language",
     auto: "Auto",

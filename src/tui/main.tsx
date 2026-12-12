@@ -131,11 +131,12 @@ export default Plugin.define({
     })
 
     // 等 UI 挂载后再弹；检测或弹窗失败都不阻塞插件启动。
-    setTimeout(() => {
+    const promptTimer = setTimeout(() => {
       void maybePromptNativeCompaction(context, settings, updateSettings).catch(() => undefined)
     }, 0)
 
     return () => {
+      clearTimeout(promptTimer)
       offSettingsUpdated()
       for (const dispose of disposePanels) dispose()
       disposeCommand()

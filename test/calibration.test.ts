@@ -115,6 +115,25 @@ describe("calibration 学习", () => {
     expect(priceBuckets(buckets, effective.coefs)).toBeGreaterThan(priorPred)
   })
 
+  it("观测到低估后，生效估算立即抬到不低于该真实样本；高估不会反向压低", () => {
+    const buckets = asciiBuckets(80_000)
+    const priorPred = priceBuckets(buckets, DEFAULT_BUCKET_COEFS)
+    const underestimated = Math.ceil(priorPred * 1.4)
+    const lifted = applyObservation(DEFAULT_CALIBRATION, {
+      buckets,
+      realTokens: underestimated,
+      mediaTokens: 0,
+    })
+    expect(priceBuckets(buckets, effectiveCoefsOf(lifted).coefs)).toBeGreaterThanOrEqual(underestimated)
+
+    const overestimated = applyObservation(DEFAULT_CALIBRATION, {
+      buckets,
+      realTokens: Math.floor(priorPred * 0.7),
+      mediaTokens: 0,
+    })
+    expect(priceBuckets(buckets, effectiveCoefsOf(overestimated).coefs)).toBe(priorPred)
+  })
+
   it("样本不足时仍然使用先验", () => {
     const buckets = asciiBuckets(80_000)
     const target = Math.round(priceBuckets(buckets, DEFAULT_BUCKET_COEFS) * 1.4)
@@ -164,12 +183,14 @@ describe("calibration 学习", () => {
     )
   })
 
-  it("偏差超过 50% 的观测直接丢弃（对称基准：低估到 1/3）", () => {
+  it("偏差超过 50% 的观测不参与学习，但仍抬高低估上限", () => {
     const buckets = asciiBuckets(80_000)
-    const target = Math.round(priceBuckets(buckets, DEFAULT_BUCKET_COEFS) * 3)
-    expect(applyObservation(DEFAULT_CALIBRATION, { buckets, realTokens: target, mediaTokens: 0 })).toBe(
-      DEFAULT_CALIBRATION,
-    )
+    const prior = priceBuckets(buckets, DEFAULT_BUCKET_COEFS)
+    const target = Math.round(prior * 3)
+    const next = applyObservation(DEFAULT_CALIBRATION, { buckets, realTokens: target, mediaTokens: 0 })
+    expect(next.samples).toBe(0)
+    expect(next.coefs).toEqual(DEFAULT_CALIBRATION.coefs)
+    expect(priceBuckets(buckets, effectiveCoefsOf(next).coefs)).toBeGreaterThanOrEqual(target)
   })
 
   it("低估一半的观测不再被丢弃（对称基准）", () => {

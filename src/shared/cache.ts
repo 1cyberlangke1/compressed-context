@@ -11,6 +11,9 @@ import { cacheDropsEqual, parseCacheDrops, type CacheDrop } from "./cache-drops.
 /** 每个会话一份，key 里带 sessionID，父/子会话互不影响。 */
 export const CACHE_HISTORY_PREFIX = "cache:history:"
 
+/** 轻量样本键：只存最近 10 条命中率，不夹带任何突变报文。 */
+export const CACHE_SAMPLES_PREFIX = "cache:samples:"
+
 /** 只保留最近 10 次请求。 */
 export const CACHE_HISTORY_LIMIT = 10
 
@@ -54,6 +57,11 @@ export function formatHitRate(hitRate: number): string {
 /** 输入：sessionID；输出：该会话的 storage key。 */
 export function cacheHistoryKey(sessionID: string): string {
   return CACHE_HISTORY_PREFIX + sessionID
+}
+
+/** 输入：sessionID；输出：该会话的轻量样本 key。 */
+export function cacheSamplesKey(sessionID: string): string {
+  return CACHE_SAMPLES_PREFIX + sessionID
 }
 
 /**
@@ -102,7 +110,7 @@ export function sampleFromMessage(message: CacheMessage, fallbackAt: number): Ca
 }
 
 /** 输入：样本列表；输出：按时间升序、去重、只留最新 10 条。 */
-function normalizeSamples(samples: readonly CacheSample[]): readonly CacheSample[] {
+export function normalizeCacheSamples(samples: readonly CacheSample[]): readonly CacheSample[] {
   const unique = new Map<string, CacheSample>()
   for (const sample of samples) {
     // 同一条消息重复出现时保留第一次记录，避免重试把同一条刷成多条。
@@ -132,7 +140,7 @@ export function appendCacheSamples(
     known.add(sample.messageID)
     added.push(sample)
   }
-  return normalizeSamples([...existing, ...added])
+  return normalizeCacheSamples([...existing, ...added])
 }
 
 /**
@@ -165,8 +173,25 @@ export function parseCacheHistory(value: unknown, maxDrops: number = MAX_CACHE_D
   const record = value as Record<string, unknown>
   const version = record["v"]
   if ((version !== 1 && version !== 2) || !Array.isArray(record["samples"])) return EMPTY_CACHE_HISTORY
+  const samples = parseSampleArray(record["samples"])
+  const drops = version === 2 ? parseCacheDrops(record["drops"], maxDrops) : []
+  return { v: 2, samples: normalizeCacheSamples(samples), drops }
+}
+
+/**
+ * 输入：任意 storage 值。
+ * 输出：合法样本列表；损坏时为空数组，绝不抛错。
+ * 预期：读取轻量 `cache:samples:<sessionID>` 键，不触发旧 history 大对象解析。
+ */
+export function parseCacheSamples(value: unknown): readonly CacheSample[] {
+  return normalizeCacheSamples(parseSampleArray(value))
+}
+
+/** 输入：任意数组；输出：逐条校验后的样本；坏条目直接丢弃。 */
+function parseSampleArray(value: unknown): CacheSample[] {
+  if (!Array.isArray(value)) return []
   const samples: CacheSample[] = []
-  for (const item of record["samples"]) {
+  for (const item of value) {
     if (typeof item !== "object" || item === null) continue
     const sample = item as Record<string, unknown>
     const messageID = sample["messageID"]
@@ -200,8 +225,7 @@ export function parseCacheHistory(value: unknown, maxDrops: number = MAX_CACHE_D
       hitRate: hitRatePercent(input, cached),
     })
   }
-  const drops = version === 2 ? parseCacheDrops(record["drops"], maxDrops) : []
-  return { v: 2, samples: normalizeSamples(samples), drops }
+  return samples
 }
 
 /** 输入：两条历史；输出：样本与突变记录是否完全一致；用于避免无变化的重复写盘。 */

@@ -31,6 +31,7 @@ describe("buildSettingsOptions", () => {
       "enableDecompressTool",
       "enableCheckpointTreeTool",
       "cacheDropsEnabled",
+      "cacheDropsIgnoreAppend",
       "blockPercent",
       "totalPercent",
       "recentT1Blocks",
@@ -139,6 +140,7 @@ describe("三层菜单", () => {
       "enableDecompressTool",
       "enableCheckpointTreeTool",
       "cacheDropsEnabled",
+      "cacheDropsIgnoreAppend",
     ])
     expect(itemsOfGroup(all, "interface").map((option) => option.value)).toEqual([
       "show",

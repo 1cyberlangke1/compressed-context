@@ -777,6 +777,10 @@ export function SettingsCommand(props: {
       await toggleSetting("cacheDropsEnabled")
       return false
     },
+    cacheDropsIgnoreAppend: async () => {
+      await toggleSetting("cacheDropsIgnoreAppend")
+      return false
+    },
     showCacheDrops: async () => {
       await toggleSetting("showCacheDrops")
       return false

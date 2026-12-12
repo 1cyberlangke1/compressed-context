@@ -64,7 +64,7 @@ export function createStateStore(storage: StorageLike): StateStore {
     withSessionLock(tails, sessionID, async () => {
       const state = await read(sessionID)
       const mutation = await mutate(state)
-      if (mutation.next !== undefined && !isSessionDeleted(sessionID)) {
+      if (mutation.next !== undefined && mutation.next !== state && !isSessionDeleted(sessionID)) {
         await storage.set(stateKey(sessionID), mutation.next as unknown as Schema.Json)
       }
       return mutation.result

@@ -118,13 +118,21 @@ export function watchConfigFiles(options: SettingsWatcherOptions): SettingsWatch
 
   return {
     markSelfSaved(filePath: string): void {
-      selfSavedAt.set(resolve(filePath), Date.now())
+      const now = Date.now()
+      selfSavedAt.set(resolve(filePath), now)
+      if (selfSavedAt.size > 32) {
+        for (const [key, savedAt] of selfSavedAt) {
+          if (now - savedAt >= SELF_SAVED_TTL_MS) selfSavedAt.delete(key)
+        }
+      }
     },
     dispose(): void {
       if (timer !== undefined) {
         clearTimeout(timer)
         timer = undefined
       }
+      pendingFile = undefined
+      selfSavedAt.clear()
       for (const watcher of watchers) {
         try {
           watcher.close()

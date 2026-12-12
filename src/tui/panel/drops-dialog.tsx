@@ -1,9 +1,9 @@
 import type { Context } from "@opencode/plugin/tui/context"
-import { createMemo, createSignal, For, Show, type Accessor } from "solid-js"
+import { createEffect, createMemo, createSignal, For, onCleanup, Show, type Accessor } from "solid-js"
 
 import { resolveMessages } from "../../i18n/index.ts"
 import { formatHitRate } from "../../shared/cache.ts"
-import type { CacheDrop, CacheDropNode } from "../../shared/cache-drops.ts"
+import type { CacheDrop, CacheDropBodies, CacheDropNode } from "../../shared/cache-drops.ts"
 import { valueAtPath } from "../../shared/cache-drops.ts"
 import { formatTokens } from "../../shared/format.ts"
 import { localeArgument, type Settings } from "../../shared/settings.ts"
@@ -67,6 +67,7 @@ export function DropsDialog(props: {
   })
 
   const [selected, setSelected] = createSignal<string | undefined>(props.initial)
+  const [bodies, setBodies] = createSignal<CacheDropBodies>()
   const [hovered, setHovered] = createSignal(false)
   const [comparing, setComparing] = createSignal(false)
   const [nodeView, setNodeView] = createSignal<{
@@ -102,6 +103,20 @@ export function DropsDialog(props: {
     const list = drops()
     if (list.length === 0) return undefined
     return list.find((drop) => drop.messageID === selected()) ?? list[0]
+  })
+
+  // 侧栏只下发元数据；完整报文在选中记录变化时单条读取，避免打开 TUI 时搬运全部大对象。
+  createEffect(() => {
+    const messageID = active()?.messageID
+    setBodies(undefined)
+    if (messageID === undefined) return
+    let cancelled = false
+    void data.loadDropBodies(messageID).then((loaded) => {
+      if (!cancelled) setBodies(loaded)
+    })
+    onCleanup(() => {
+      cancelled = true
+    })
   })
   const listHeight = createMemo(() =>
     Math.max(MIN_LIST_ROWS, Math.min(MAX_LIST_ROWS, Math.floor(props.context.renderer.height / 8))),
@@ -139,6 +154,7 @@ export function DropsDialog(props: {
               context={props.context}
               sessionID={props.sessionID}
               drop={drop()}
+              bodies={bodies()}
               copy={copy()}
               onBack={() => {
                 setComparing(false)
@@ -244,7 +260,7 @@ export function DropsDialog(props: {
                   setComparing(true)
                 }}
                 onOpenNode={(node, path) => {
-                  setNodeView({ node, path, body: drop().bodies?.body })
+                  setNodeView({ node, path, body: bodies()?.body ?? drop().bodies?.body })
                 }}
               />
             </scrollbox>

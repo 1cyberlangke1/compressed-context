@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto"
 import { readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { basename, join } from "node:path"
+import { join } from "node:path"
 
 /** 临时文件名统一前缀；启动清理只碰这个前缀。 */
 export const TEMP_FILE_PREFIX = "compressed-context-"
@@ -64,22 +64,24 @@ export function createTempFileStore(options: TempFileStoreOptions = {}): TempFil
   const defaultCap = options.cap ?? DEFAULT_TEMP_FILE_CAP
   const now = options.now ?? Date.now
 
-  /** 输入：无；输出：当前目录下匹配前缀的文件路径；目录不可读时返回空数组。 */
-  const listFiles = (): string[] => {
+  /** 输入：可选前缀；输出：当前目录下匹配前缀的文件路径；目录不可读时返回空数组。 */
+  const listFiles = (matchPrefix = prefix): string[] => {
     try {
-      return readdirSync(directory, { withFileTypes: true })
-        .filter((entry) => entry.isFile() && entry.name.startsWith(prefix))
-        .map((entry) => join(directory, entry.name))
+      const entries = readdirSync(directory, { withFileTypes: true })
+      const out: string[] = []
+      for (const entry of entries) {
+        if (entry.isFile() && entry.name.startsWith(matchPrefix)) {
+          out.push(join(directory, entry.name))
+        }
+      }
+      return out
     } catch {
       return []
     }
   }
 
-  /** 输入：会话；输出：属于该会话的临时文件路径。预期：tokenPrefix 只算一次。 */
-  const sessionFiles = (sessionID: string): string[] => {
-    const tokenPrefix = `${prefix}${sessionToken(sessionID)}-`
-    return listFiles().filter((path) => basename(path).startsWith(tokenPrefix))
-  }
+  /** 输入：会话；输出：属于该会话的临时文件路径。预期：单次目录扫描按前缀直接过滤。 */
+  const sessionFiles = (sessionID: string): string[] => listFiles(`${prefix}${sessionToken(sessionID)}-`)
 
   /** 输入：文件路径；输出：成功删除的数量。预期：单个文件失败不影响其余。 */
   const removeFiles = (paths: readonly string[]): number => {
@@ -98,12 +100,14 @@ export function createTempFileStore(options: TempFileStoreOptions = {}): TempFil
   /**
    * 输入：会话 ID + 上限。
    * 输出：无。
-   * 预期：只淘汰该会话自己的文件，绝不因为一个会话写得太多而删掉别的会话的解压内容。
+   * 预期：只淘汰该会话自己的文件；未超限时直接跳过所有 statSync 系统调用。
    */
   const enforceCap = (sessionID: string, cap: number): void => {
     if (cap <= 0) return
+    const paths = sessionFiles(sessionID)
+    if (paths.length <= cap) return
     const entries: { path: string; mtimeMs: number }[] = []
-    for (const path of sessionFiles(sessionID)) {
+    for (const path of paths) {
       try {
         entries.push({ path, mtimeMs: statSync(path).mtimeMs })
       } catch {

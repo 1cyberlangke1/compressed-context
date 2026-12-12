@@ -3,6 +3,7 @@ import type { Plugin } from "@opencode/plugin"
 import {
   DEFAULT_AUTO_COMPRESS,
   DEFAULT_CACHE_DROPS_ENABLED,
+  DEFAULT_CACHE_DROPS_IGNORE_APPEND,
   DEFAULT_CACHE_DROPS_MAX_RECORDS,
   DEFAULT_CACHE_DROPS_THRESHOLD,
   DEFAULT_DECOMPRESS_INLINE_MAX,
@@ -52,9 +53,18 @@ import type { ConfigReadResult } from "./config-file.ts"
 
 /** 设置读取缓存有效期；文件改动最迟一秒内可见，保存路径会主动失效。 */
 const CONFIG_CACHE_MS = 1000
+/** 设置读取缓存最大条目数，防止多目录长期驻留。 */
+const MAX_CONFIG_CACHE_ENTRIES = 32
 
-/** 路径列表 → 缓存条目。 */
-const configCache = new Map<string, { readonly at: number; readonly result: ConfigReadResult }>()
+interface CachedConfigEntry {
+  readonly at: number
+  readonly result: ConfigReadResult
+  readonly settings: Settings
+  readonly serverSettings: ServerSettings
+}
+
+/** 路径列表 → 缓存条目（含已归一化 Settings 与解析后的 ServerSettings）。 */
+const configCache = new Map<string, CachedConfigEntry>()
 
 /** 清空配置读取缓存，让随后的读取强制从磁盘重新解析。 */
 export function clearConfigCache(): void {
@@ -68,16 +78,25 @@ function configCacheKey(paths: readonly string[]): string {
 
 /**
  * 输入：配置路径列表。
- * 输出：合并后的配置。
- * 预期：1 秒内重复读取复用上一次结果，避免每个模型请求都重新读盘解析。
+ * 输出：合并后的配置与缓存好的归一化设置。
+ * 预期：1 秒内重复读取复用上一次结果，避免每个模型请求重复读盘与归一化。
  */
-async function readMergedConfigCached(paths: readonly string[]): Promise<ConfigReadResult> {
+async function readMergedConfigCached(paths: readonly string[]): Promise<CachedConfigEntry> {
   const key = configCacheKey(paths)
   const cached = configCache.get(key)
-  if (cached !== undefined && Date.now() - cached.at < CONFIG_CACHE_MS) return cached.result
+  if (cached !== undefined && Date.now() - cached.at < CONFIG_CACHE_MS) return cached
   const result = await readMergedConfig(paths)
-  configCache.set(key, { at: Date.now(), result })
-  return result
+  const settings = normalizeSettings(result.values)
+  const serverSettings = parseServerSettings(settings) ?? DEFAULT_SERVER_SETTINGS
+  const entry: CachedConfigEntry = { at: Date.now(), result, settings, serverSettings }
+  configCache.delete(key)
+  configCache.set(key, entry)
+  while (configCache.size > MAX_CONFIG_CACHE_ENTRIES) {
+    const oldest = configCache.keys().next().value
+    if (oldest === undefined) break
+    configCache.delete(oldest)
+  }
+  return entry
 }
 
 /**
@@ -167,6 +186,7 @@ export const DEFAULT_SERVER_SETTINGS: ServerSettings = {
   cacheDropsEnabled: DEFAULT_CACHE_DROPS_ENABLED,
   cacheDropsThreshold: DEFAULT_CACHE_DROPS_THRESHOLD,
   cacheDropsMaxRecords: DEFAULT_CACHE_DROPS_MAX_RECORDS,
+  cacheDropsIgnoreAppend: DEFAULT_CACHE_DROPS_IGNORE_APPEND,
 }
 
 /**
@@ -247,7 +267,11 @@ export function parseServerSettings(value: unknown): ServerSettings | undefined 
     return undefined
   }
   const cacheDropsEnabled = readStrictBoolean(record["cacheDropsEnabled"], DEFAULT_CACHE_DROPS_ENABLED)
-  if (cacheDropsEnabled === undefined) return undefined
+  const cacheDropsIgnoreAppend = readStrictBoolean(
+    record["cacheDropsIgnoreAppend"],
+    DEFAULT_CACHE_DROPS_IGNORE_APPEND,
+  )
+  if (cacheDropsEnabled === undefined || cacheDropsIgnoreAppend === undefined) return undefined
   const cacheDropsThreshold =
     record["cacheDropsThreshold"] === undefined
       ? DEFAULT_CACHE_DROPS_THRESHOLD
@@ -279,6 +303,7 @@ export function parseServerSettings(value: unknown): ServerSettings | undefined 
     cacheDropsEnabled,
     cacheDropsThreshold,
     cacheDropsMaxRecords,
+    cacheDropsIgnoreAppend,
   }
 }
 
@@ -290,8 +315,7 @@ export function parseServerSettings(value: unknown): ServerSettings | undefined 
  */
 export async function loadSettings(ctx: SettingsContext, layers?: readonly string[]): Promise<Settings> {
   const paths = resolveConfigFiles(ctx.location?.directory ?? process.cwd(), layers)
-  const merged = await readMergedConfigCached(paths)
-  return normalizeSettings(merged.values)
+  return (await readMergedConfigCached(paths)).settings
 }
 
 /** 输入：插件上下文 + 可选层路径；输出：服务端压缩设置（非法值回退默认）。 */
@@ -299,7 +323,8 @@ export async function loadServerSettings(
   ctx: SettingsContext,
   layers?: readonly string[],
 ): Promise<ServerSettings> {
-  return parseServerSettings(await loadSettings(ctx, layers)) ?? DEFAULT_SERVER_SETTINGS
+  const paths = resolveConfigFiles(ctx.location?.directory ?? process.cwd(), layers)
+  return (await readMergedConfigCached(paths)).serverSettings
 }
 
 /**

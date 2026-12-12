@@ -168,19 +168,24 @@ export function bucketBand(name: BucketName): { readonly lo: number; readonly hi
   return { lo: Math.max(0, prior * 0.5 - 0.05), hi: prior * 2 + 0.1 }
 }
 
-/** 输入：文本；输出：桶计数；预期：单次左到右扫描，astral 字符按一个 `other` 计。 */
-export function bucketize(text: string): BucketCounts {
-  const b = emptyBuckets()
+/**
+ * 输入：文本 + 目标可变桶计数对象。
+ * 输出：无（原地累加）。
+ * 预期：单次左到右扫描，ASCII 词零子串分配；astral 字符按一个 `other` 计，与 `bucketize` 逐桶严格一致。
+ */
+export function accumulateBuckets(text: string, b: Record<BucketName, number>): void {
   const n = text.length
   let i = 0
   while (i < n) {
-    const code = text.codePointAt(i) ?? 0
+    const unit = text.charCodeAt(i)
+    const code = unit >= 0xd800 && unit <= 0xdbff ? (text.codePointAt(i) ?? unit) : unit
     const size = code > 0xffff ? 2 : 1
 
     if (isSpaceCode(code)) {
-      let j = i
+      let j = i + size
       while (j < n) {
-        const next = text.codePointAt(j) ?? 0
+        const u = text.charCodeAt(j)
+        const next = u >= 0xd800 && u <= 0xdbff ? (text.codePointAt(j) ?? u) : u
         if (!isSpaceCode(next)) break
         j += next > 0xffff ? 2 : 1
       }
@@ -192,7 +197,8 @@ export function bucketize(text: string): BucketCounts {
     if (isCjkCode(code)) {
       let j = i
       while (j < n) {
-        const next = text.codePointAt(j) ?? 0
+        const u = text.charCodeAt(j)
+        const next = u >= 0xd800 && u <= 0xdbff ? (text.codePointAt(j) ?? u) : u
         if (!isCjkCode(next)) break
         b.cjk += 1
         j += next > 0xffff ? 2 : 1
@@ -202,13 +208,13 @@ export function bucketize(text: string): BucketCounts {
     }
 
     if (isDigitCode(code)) {
-      let j = i
-      let count = 0
+      let j = i + 1
+      let count = 1
       while (j < n) {
-        const next = text.codePointAt(j) ?? 0
+        const next = text.charCodeAt(j)
         if (!isDigitCode(next)) break
         count += 1
-        j += next > 0xffff ? 2 : 1
+        j += 1
       }
       b.num += Math.ceil(count / 3)
       i = j
@@ -217,32 +223,49 @@ export function bucketize(text: string): BucketCounts {
 
     if (isLetterCode(code)) {
       let j = i
+      let hasNonAscii = false
+      let allAsciiUpper = true
+      let camel = 0
+      let prevCode = 0
       while (j < n) {
-        const next = text.codePointAt(j) ?? 0
+        const next = text.charCodeAt(j)
         if (!isLetterCode(next)) break
-        j += next > 0xffff ? 2 : 1
+        if (next >= 0x80) {
+          hasNonAscii = true
+        } else if (next >= 0x61 && next <= 0x7a) {
+          allAsciiUpper = false
+        }
+        if (j > i && next >= 0x41 && next <= 0x5a && prevCode >= 0x61 && prevCode <= 0x7a) {
+          camel += 1
+        }
+        prevCode = next
+        j += 1
       }
       const length = j - i
-      const word = text.slice(i, j)
       b.latin += length
-      if (length >= 2 && word === word.toUpperCase()) b.caps += length
+      let isAllUpper = allAsciiUpper
+      if (hasNonAscii && length >= 2) {
+        const word = text.slice(i, j)
+        isAllUpper = word === word.toUpperCase()
+      }
+      if (length >= 2 && isAllUpper) b.caps += length
       else if (length <= 2) b.word2 += 1
       else if (length <= 5) b.word35 += 1
       else if (length <= 8) b.word68 += 1
       else b.longChars += length
-      b.camel += camelBoundaries(word)
+      b.camel += camel
       i = j
       continue
     }
 
     if (isAsciiPunctCode(code)) {
-      let j = i
-      let count = 0
+      let j = i + 1
+      let count = 1
       while (j < n) {
-        const next = text.codePointAt(j) ?? 0
+        const next = text.charCodeAt(j)
         if (!isAsciiPunctCode(next)) break
         count += 1
-        j += next > 0xffff ? 2 : 1
+        j += 1
       }
       b.punctRun += 1
       b.asciiPunct += count
@@ -254,18 +277,13 @@ export function bucketize(text: string): BucketCounts {
     b.other += 1
     i += size
   }
-  return b
 }
 
-/** 输入：一个拉丁词；输出：小写→大写的边界数（camelCase）。 */
-function camelBoundaries(word: string): number {
-  let count = 0
-  for (let i = 1; i < word.length; i += 1) {
-    const prev = word.charCodeAt(i - 1)
-    const cur = word.charCodeAt(i)
-    if (cur >= 0x41 && cur <= 0x5a && prev >= 0x61 && prev <= 0x7a) count += 1
-  }
-  return count
+/** 输入：文本；输出：桶计数；预期：单次左到右扫描，astral 字符按一个 `other` 计。 */
+export function bucketize(text: string): BucketCounts {
+  const b = emptyBuckets()
+  accumulateBuckets(text, b)
+  return b
 }
 
 /** 输入：码点；输出：是否空白。 */
@@ -320,14 +338,18 @@ function isAsciiPunctCode(code: number): boolean {
   return (code >= 0x21 && code <= 0x2f) || (code >= 0x3a && code <= 0x40) || (code >= 0x5b && code <= 0x60) || (code >= 0x7b && code <= 0x7e)
 }
 
-/** 输入：桶计数 + 系数；输出：token 估算；预期：四舍五入，至少 0。 */
+/**
+ * 输入：桶计数 + 系数。
+ * 输出：原始线性 token 估算，向上取整。
+ * 预期：校准学习使用这个不带安全余量的值；真正对外估算走 conservativeTokens。
+ */
 export function priceBuckets(counts: BucketCounts, coefs: BucketCoefs = DEFAULT_BUCKET_COEFS): number {
   let total = 0
   for (const name of BUCKET_NAMES) total += counts[name] * coefs[name]
-  return total <= 0 ? 0 : Math.round(total)
+  return total <= 0 ? 0 : Math.ceil(total)
 }
 
-/** 输入：文本 + 系数；输出：token 估算。 */
+/** 输入：文本 + 系数；输出：token 估算；预期：所有取整只向上，绝不低于原始线性值。 */
 export function priceText(text: string, coefs: BucketCoefs = DEFAULT_BUCKET_COEFS): number {
   return priceBuckets(bucketize(text), coefs)
 }
@@ -338,9 +360,16 @@ export function priceText(text: string, coefs: BucketCoefs = DEFAULT_BUCKET_COEF
  * 预期：块字符上限、摘要校验这类「字符口径」的地方继续用它，不受模型校准影响。
  */
 export function countText(text: string): number {
-  if (text.length === 0) return 0
-  const cjk = text.match(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/gu)?.length ?? 0
-  return cjk + Math.ceil((text.length - cjk) / 4)
+  const n = text.length
+  if (n === 0) return 0
+  let cjk = 0
+  for (let i = 0; i < n; i += 1) {
+    const c = text.charCodeAt(i)
+    if ((c >= 0x4e00 && c <= 0x9fff) || (c >= 0x3040 && c <= 0x30ff) || (c >= 0xac00 && c <= 0xd7af)) {
+      cjk += 1
+    }
+  }
+  return cjk + Math.ceil((n - cjk) / 4)
 }
 
 /** 内部累加器：桶计数 + 直接以 token 计的媒体部分。 */
@@ -354,10 +383,10 @@ function emptyAcc(): Acc {
   return { buckets: emptyBuckets(), extra: 0 }
 }
 
-/** 输入：累加器 + 文本；输出：无；预期：把文本的桶计数加进去。 */
+/** 输入：累加器 + 文本；输出：无；预期：把文本的桶计数原地加进去，避免临时对象分配。 */
 function addText(acc: Acc, text: string): void {
-  const counted = bucketize(text)
-  for (const name of BUCKET_NAMES) acc.buckets[name] += counted[name]
+  if (text.length === 0) return
+  accumulateBuckets(text, acc.buckets)
 }
 
 /** 输入：累加器 + 直接 token 数；输出：无。 */
@@ -568,6 +597,44 @@ function collectBuckets(input: {
   }
 
   return categories
+}
+
+/**
+ * 输入：system 片段、工具定义表、消息列表、可选系数。
+ * 输出：同一次扫描得到的分类 token 估算与总桶计数。
+ * 预期：等价于分别调用 `estimateCategories` 与 `estimateBuckets`，但只遍历一次上下文。
+ */
+export function estimateContext(
+  input: {
+    readonly system: readonly SystemPartLike[]
+    readonly tools: Readonly<Record<string, ToolDefinitionLike>>
+    readonly messages: readonly MessageLike[]
+  },
+  coefs: BucketCoefs = DEFAULT_BUCKET_COEFS,
+): { readonly categories: TokenCategories; readonly buckets: BucketCounts } {
+  const collected = collectBuckets(input)
+  const categories: TokenCategories = {
+    system: accTokens(collected.system, coefs),
+    tools: accTokens(collected.tools, coefs),
+    tool: accTokens(collected.tool, coefs),
+    text: accTokens(collected.text, coefs),
+    recent: accTokens(collected.recent, coefs),
+    summaries: accTokens(collected.summaries, coefs),
+    media: accTokens(collected.media, coefs),
+  }
+  const buckets = emptyBuckets()
+  for (const acc of [
+    collected.system,
+    collected.tools,
+    collected.tool,
+    collected.text,
+    collected.recent,
+    collected.summaries,
+    collected.media,
+  ]) {
+    for (const name of BUCKET_NAMES) buckets[name] += acc.buckets[name]
+  }
+  return { categories, buckets }
 }
 
 /**

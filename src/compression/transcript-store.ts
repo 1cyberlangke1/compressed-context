@@ -153,10 +153,13 @@ export function toStoredMessage(message: MessageLike): StoredMessage {
   }
 }
 
+/** 单批并行落盘/删除的消息上限，避免一次发散过多存储操作。 */
+const BATCH_CONCURRENCY = 8
+
 /**
  * 输入：storage + 会话 + T1 块 + 覆盖的消息。
  * 输出：无。
- * 预期：先写 manifest，再逐条写消息；删除墓碑存在时整体跳过。
+ * 预期：先写 manifest，再按固定并发批次写消息；删除墓碑存在时整体跳过。
  */
 export async function saveTranscript(
   storage: StorageLike,
@@ -175,10 +178,15 @@ export async function saveTranscript(
     createdAt: Date.now(),
   }
   await storage.set(transcriptManifestKey(sessionID, block.id), manifest as unknown as Schema.Json)
-  for (const [index, message] of messages.entries()) {
-    await storage.set(
-      transcriptMessageKey(sessionID, block.id, index),
-      toStoredMessage(message) as unknown as Schema.Json,
+  for (let start = 0; start < messages.length; start += BATCH_CONCURRENCY) {
+    const slice = messages.slice(start, start + BATCH_CONCURRENCY)
+    await Promise.all(
+      slice.map((message, offset) =>
+        storage.set(
+          transcriptMessageKey(sessionID, block.id, start + offset),
+          toStoredMessage(message) as unknown as Schema.Json,
+        ),
+      ),
     )
   }
 }
@@ -233,12 +241,16 @@ export async function loadTranscriptMessage(
   }
 }
 
-/** 输入：storage + 会话；输出：无；预期：删掉该会话所有 manifest/message key。 */
+/** 输入：storage + 会话；输出：无；预期：分批并行删掉该会话所有 manifest/message key。 */
 export async function deleteTranscriptsForSession(
   storage: StorageLike & ScanStorageLike,
   sessionID: string,
 ): Promise<void> {
-  await forEachScannedEntry(storage, transcriptSessionPrefix(sessionID), async (entry) => {
-    await storage.remove(entry.key)
+  const keys: string[] = []
+  await forEachScannedEntry(storage, transcriptSessionPrefix(sessionID), (entry) => {
+    keys.push(entry.key)
   })
+  for (let start = 0; start < keys.length; start += BATCH_CONCURRENCY) {
+    await Promise.all(keys.slice(start, start + BATCH_CONCURRENCY).map((key) => storage.remove(key)))
+  }
 }

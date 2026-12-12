@@ -3,7 +3,12 @@ import type { Plugin } from "@opencode/plugin"
 import type { SummaryBlock } from "../shared/blocks.ts"
 import { sameLocation } from "../shared/location.ts"
 import { ContextRpc, type BlockUpdateResult } from "../shared/rpc.ts"
-import { loadCacheHistory, recordCacheHistory } from "./cache-history.ts"
+import {
+  loadCacheDropBodies,
+  loadCacheHistoryLight,
+  recordCacheHistory,
+  scheduleLegacyMigration,
+} from "./cache-history.ts"
 import { editBlock } from "./block-edit.ts"
 import { isSessionDeleted } from "./deleted-sessions.ts"
 import { isCompactionInFlight } from "./inflight.ts"
@@ -96,19 +101,27 @@ export interface SettingsRpcOptions {  /** 输入：刚保存的设置；输出�
 
 /**
  * 输入：会话 ID。
- * 输出：该会话是否由本实例负责。
- * 预期：查询失败、会话不存在、或 location 不同一律 false——宁可拒绝，也不跨实例读写别人的会话。
+ * 输出：归属校验结果与单次拉取到的会话对象。
+ * 预期：查询失败、会话不存在或 location 不同一律返回 owned=false，避免同一 RPC 重复调用 session.get。
  */
-async function ownsSession(ctx: Plugin.Context, sessionID: string): Promise<boolean> {
+async function checkSessionOwnership(
+  ctx: Plugin.Context,
+  sessionID: string,
+): Promise<
+  | { readonly owned: true; readonly session: Awaited<ReturnType<Plugin.Context["session"]["get"]>> }
+  | { readonly owned: false; readonly exists: boolean }
+> {
   const session = await ctx.session.get({ sessionID }).catch(() => undefined)
-  return session !== undefined && sameLocation(session.location, ctx.location)
+  if (session === undefined) return { owned: false, exists: false }
+  if (!sameLocation(session.location, ctx.location)) return { owned: false, exists: true }
+  return { owned: true, session }
 }
 
 /**
  * 输入：服务端插件上下文 + 可选保存回调。
  * 输出：注册 settingsGet / settingsSet / blocksGet / cacheHistoryGet / nativeCompactionDisable，并返回注销句柄。
  * 预期：TUI 推来的设置存进 ctx.storage；非法值返回 ok:false；读取时带上最近解析到的原生窗口；
- *       blocksGet 只返回 active 链，cacheHistoryGet 读取前先补写当前上下文；
+ *       blocksGet 只返回 active 链，cacheHistoryGet 只读轻量键并在后台补写；
  *       保存成功后调用 onSaved，让依赖设置的运行时（工具描述）立刻更新。
  */
 export async function registerSettingsRpc(
@@ -118,6 +131,8 @@ export async function registerSettingsRpc(
   const directory = ctx.location.directory
   const configFiles = resolveConfigFiles(directory, undefined)
   const selfSaveRef: { mark?: (filePath: string) => void } = {}
+  /** 同一会话同一时刻只跑一次后台补写，避免 TUI 反复刷新叠加历史重建。 */
+  const backfills = new Set<string>()
 
   const rpc = await ctx.rpc.register(ContextRpc, {
     settingsGet: async (input) => {
@@ -151,9 +166,11 @@ export async function registerSettingsRpc(
     },
     statsGet: async (input) => {
       const sessionID = (input as { readonly sessionID: string }).sessionID
-      if (!(await ownsSession(ctx, sessionID))) return {}
-      const session = await ctx.session.get({ sessionID }).catch(() => undefined)
-      const previous = parseStats(session?.metadata?.[STATS_KEY])
+      const ownership = await checkSessionOwnership(ctx, sessionID)
+      if (!ownership.owned) return {}
+      const previous = parseStats(ownership.session.metadata?.[STATS_KEY])
+      // 打开 TUI 是高频只读路径：metadata 已有统计时直接返回，避免每次重读整段会话历史。
+      if (previous !== undefined) return { stats: previous }
       const stats = await recomputeSessionStats(ctx, sessionID, { previous })
       const resolved = stats ?? previous
       return resolved === undefined ? {} : { stats: resolved }
@@ -161,7 +178,7 @@ export async function registerSettingsRpc(
     blocksGet: async (input) => {
       const sessionID = (input as { readonly sessionID: string }).sessionID
       // 别的实例的会话一律不返回，避免 TUI 读串到别的目录/会话。
-      if (!(await ownsSession(ctx, sessionID))) return { blocks: [] }
+      if (!(await checkSessionOwnership(ctx, sessionID)).owned) return { blocks: [] }
       const state = await loadState(ctx.storage, sessionID)
       // 只返回模型实际看到的 active 链；被合并掉的源块不展示。
       const blocks: SummaryBlock[] = activeBlocks(state.blocks, state.pending).map((block) => ({
@@ -191,9 +208,9 @@ export async function registerSettingsRpc(
         readonly text: string
       }
       // 归属判断：会话必须属于本实例目录，且没在压缩、没被删。
-      if (!(await ownsSession(ctx, request.sessionID))) {
-        const session = await ctx.session.get({ sessionID: request.sessionID }).catch(() => undefined)
-        return { ok: false, code: session === undefined ? "noSession" : "foreignSession" }
+      const ownership = await checkSessionOwnership(ctx, request.sessionID)
+      if (!ownership.owned) {
+        return { ok: false, code: ownership.exists ? "foreignSession" : "noSession" }
       }
       if (isSessionDeleted(request.sessionID)) return { ok: false, code: "noSession" }
       if (isCompactionInFlight(request.sessionID)) return { ok: false, code: "compacting" }
@@ -237,14 +254,27 @@ export async function registerSettingsRpc(
     },
     cacheHistoryGet: async (input) => {
       const sessionID = (input as { readonly sessionID: string }).sessionID
-      const history = await loadCacheHistory(ctx.storage, sessionID)
-      // 只在历史为空时补写一次；已有历史时只读，避免每次 TUI 刷新都拉全文。
-      if (history.samples.length === 0) {
-        await recordCacheHistory(ctx, sessionID)
-        const bootstrapped = await loadCacheHistory(ctx.storage, sessionID)
-        return { samples: bootstrapped.samples, drops: bootstrapped.drops }
+      const history = await loadCacheHistoryLight(ctx.storage, sessionID)
+      // 旧格式在后台完整拆表；TUI 只读轻量键，绝不为打开面板同步解析 300MB 级对象。
+      const migrating =
+        history.samples.length === 0 && scheduleLegacyMigration(ctx.storage, sessionID)
+      // 没有历史时后台补写一次，不阻塞本次 RPC；后续刷新即可看到。
+      if (history.samples.length === 0 && !backfills.has(sessionID)) {
+        backfills.add(sessionID)
+        void recordCacheHistory(ctx, sessionID).finally(() => {
+          backfills.delete(sessionID)
+        })
       }
-      return { samples: history.samples, drops: history.drops }
+      return {
+        samples: history.samples,
+        drops: history.drops,
+        ...(migrating ? { migrating: true } : {}),
+      }
+    },
+    cacheDropBodiesGet: async (input) => {
+      const request = input as { readonly sessionID: string; readonly messageID: string }
+      const bodies = await loadCacheDropBodies(ctx.storage, request.sessionID, request.messageID)
+      return bodies ?? {}
     },
     nativeCompactionDisable: async (input) => {
       const path = (input as { readonly path: string }).path

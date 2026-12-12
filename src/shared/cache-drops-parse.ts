@@ -1,0 +1,218 @@
+/**
+ * 缓存突变记录的解析、归并、等值判断与跌幅计算。
+ *
+ * 输入：storage 里的未校验 JSON 或已有突变列表。
+ * 输出：校验通过的 `CacheDrop[]`、去重截断后的新列表或布尔比较结果。
+ * 预期：纯函数无副作用；非法条目直接丢弃，不抛异常。
+ */
+
+import type {
+  CacheDrop,
+  CacheDropBodies,
+  CacheDropBreak,
+  CacheDropCause,
+  CacheDropNode,
+  CacheDropRequest,
+  CacheDropSegment,
+  CacheRequestKind,
+} from "./cache-drops.ts"
+
+/** 输入：上一轮与这一轮的命中率（0..100）；输出：跌幅（百分点），保留两位小数。 */
+export function dropPercent(prevHitRate: number, hitRate: number): number {
+  return Math.round((prevHitRate - hitRate) * 100) / 100
+}
+
+/** 输入：任意 storage 值 + 上限；输出：合法记录，非法条目直接丢弃。 */
+export function parseCacheDrops(value: unknown, maxRecords: number): readonly CacheDrop[] {
+  if (!Array.isArray(value)) return []
+  const drops: CacheDrop[] = []
+  for (const item of value) {
+    const drop = parseCacheDrop(item)
+    if (drop !== undefined) drops.push(drop)
+  }
+  return drops.slice(-Math.max(1, maxRecords))
+}
+
+/** 输入：单条原始记录；输出：合法记录或 undefined。 */
+function parseCacheDrop(value: unknown): CacheDrop | undefined {
+  if (typeof value !== "object" || value === null) return undefined
+  const record = value as Record<string, unknown>
+  const numbers = ["at", "prompt", "hit", "hitRate", "prevPrompt", "prevHit", "prevHitRate", "dropPp"] as const
+  for (const key of numbers) {
+    const item = record[key]
+    if (typeof item !== "number" || !Number.isFinite(item) || item < 0) return undefined
+  }
+  const messageID = record["messageID"]
+  const prevMessageID = record["prevMessageID"]
+  const cause = record["cause"]
+  if (typeof messageID !== "string" || messageID.length === 0) return undefined
+  if (typeof prevMessageID !== "string" || prevMessageID.length === 0) return undefined
+  if (!isCause(cause)) return undefined
+  const kind = parseKind(record["kind"])
+  const model = record["model"]
+  const breakPoint = parseBreak(record["breakPoint"])
+  const appended = parseBreak(record["appended"])
+  const outline = parseOutline(record["outline"])
+  const tree = parseTree(record["tree"])
+  const request = parseRequest(record["request"])
+  const bodies = parseCacheDropBodies(record["bodies"])
+  return {
+    messageID,
+    at: record["at"] as number,
+    ...(kind === undefined ? {} : { kind }),
+    ...(typeof model === "string" && model.length > 0 ? { model } : {}),
+    prevMessageID,
+    prompt: record["prompt"] as number,
+    hit: record["hit"] as number,
+    hitRate: record["hitRate"] as number,
+    prevPrompt: record["prevPrompt"] as number,
+    prevHit: record["prevHit"] as number,
+    prevHitRate: record["prevHitRate"] as number,
+    dropPp: record["dropPp"] as number,
+    cause,
+    ...(breakPoint === undefined ? {} : { breakPoint }),
+    ...(appended === undefined ? {} : { appended }),
+    ...(outline === undefined ? {} : { outline }),
+    ...(tree === undefined ? {} : { tree }),
+    ...(request === undefined ? {} : { request }),
+    ...(bodies === undefined ? {} : { bodies }),
+  }
+}
+
+/** 输入：任意值；输出：合法归类。 */
+function isCause(value: unknown): value is CacheDropCause {
+  return (
+    value === "system" ||
+    value === "tools" ||
+    value === "params" ||
+    value === "history" ||
+    value === "window" ||
+    value === "append" ||
+    value === "none" ||
+    value === "unknown"
+  )
+}
+
+/** 输入：任意值；输出：合法请求类型或 undefined。 */
+function parseKind(value: unknown): CacheRequestKind | undefined {
+  return value === "primary" ||
+    value === "compaction" ||
+    value === "title" ||
+    value === "generate" ||
+    value === "unknown"
+    ? value
+    : undefined
+}
+
+/** 输入：任意值；输出：合法断点或 undefined。 */
+function parseBreak(value: unknown): CacheDropBreak | undefined {
+  if (typeof value !== "object" || value === null) return undefined
+  const record = value as Record<string, unknown>
+  const segment = record["segment"]
+  const offset = record["offset"]
+  const before = record["before"]
+  const after = record["after"]
+  if (typeof segment !== "string" || segment.length === 0) return undefined
+  if (typeof offset !== "number" || !Number.isFinite(offset) || offset < 0) return undefined
+  if (typeof before !== "string" || typeof after !== "string") return undefined
+  return { segment, offset, before, after }
+}
+
+/** 输入：任意值；输出：合法轮廓或 undefined；空数组视为缺省。 */
+function parseOutline(value: unknown): readonly CacheDropSegment[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const segments: CacheDropSegment[] = []
+  for (const item of value) {
+    if (typeof item !== "object" || item === null) continue
+    const record = item as Record<string, unknown>
+    const key = record["key"]
+    const chars = record["chars"]
+    if (typeof key !== "string" || key.length === 0) continue
+    if (typeof chars !== "number" || !Number.isFinite(chars) || chars < 0) continue
+    segments.push({ key, chars })
+  }
+  return segments.length === 0 ? undefined : segments
+}
+
+/** 输入：任意值；输出：合法结构树或 undefined；非法节点直接丢弃该分支。 */
+function parseTree(value: unknown, depth = 0): readonly CacheDropNode[] | undefined {
+  if (depth > 8 || !Array.isArray(value)) return undefined
+  const nodes: CacheDropNode[] = []
+  for (const item of value) {
+    if (typeof item !== "object" || item === null) continue
+    const record = item as Record<string, unknown>
+    const key = record["key"]
+    const chars = record["chars"]
+    if (typeof key !== "string" || key.length === 0) continue
+    if (typeof chars !== "number" || !Number.isFinite(chars) || chars < 0) continue
+    const children = parseTree(record["children"], depth + 1)
+    const text = record["text"]
+    const truncated = record["truncated"]
+    nodes.push({
+      key,
+      chars,
+      ...(typeof text === "string" ? { text } : {}),
+      ...(typeof truncated === "boolean" ? { truncated } : {}),
+      ...(children === undefined ? {} : { children }),
+    })
+  }
+  return nodes.length === 0 ? undefined : nodes
+}
+
+/** 输入：任意值；输出：合法原始请求片段或 undefined。 */
+function parseRequest(value: unknown): CacheDropRequest | undefined {
+  if (typeof value !== "object" || value === null) return undefined
+  const record = value as Record<string, unknown>
+  const segment = record["segment"]
+  const text = record["text"]
+  const truncated = record["truncated"]
+  if (typeof segment !== "string" || segment.length === 0) return undefined
+  if (typeof text !== "string") return undefined
+  if (typeof truncated !== "boolean") return undefined
+  return { segment, text, truncated }
+}
+
+/** 输入：任意值；输出：合法原文映射（body / previousBody）；全部缺失时 undefined。 */
+export function parseCacheDropBodies(value: unknown): CacheDropBodies | undefined {
+  if (typeof value !== "object" || value === null) return undefined
+  const record = value as Record<string, unknown>
+  const textOf = (key: string): string | undefined => {
+    const item = record[key]
+    return typeof item === "string" && item.length > 0 ? item : undefined
+  }
+  const body = textOf("body")
+  const previousBody = textOf("previousBody")
+  const bodies: CacheDropBodies = {
+    ...(body === undefined ? {} : { body }),
+    ...(previousBody === undefined ? {} : { previousBody }),
+  }
+  return Object.keys(bodies).length === 0 ? undefined : bodies
+}
+
+/**
+ * 输入：已有记录 + 新记录 + 上限。
+ * 输出：按时间升序、按 messageID 去重、只留最新 maxRecords 条。
+ * 预期：同一条消息重试时覆盖旧记录，不重复占额度。
+ */
+export function appendCacheDrop(
+  existing: readonly CacheDrop[],
+  drop: CacheDrop,
+  maxRecords: number,
+): readonly CacheDrop[] {
+  const unique = new Map<string, CacheDrop>()
+  for (const item of existing) unique.set(item.messageID, item)
+  unique.set(drop.messageID, drop)
+  return [...unique.values()]
+    .sort((left, right) => left.at - right.at || left.messageID.localeCompare(right.messageID))
+    .slice(-Math.max(1, maxRecords))
+}
+
+/** 输入：两条记录；输出：是否完全一致；用于避免无变化时重复写盘。 */
+export function cacheDropsEqual(left: readonly CacheDrop[], right: readonly CacheDrop[]): boolean {
+  if (left.length !== right.length) return false
+  return left.every((drop, index) => {
+    const other = right[index]
+    if (other === undefined) return false
+    return drop.messageID === other.messageID && drop.at === other.at && drop.dropPp === other.dropPp
+  })
+}

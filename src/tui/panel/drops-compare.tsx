@@ -11,7 +11,7 @@ import type { Context } from "@opencode/plugin/tui/context"
 import { createMemo, For, Show } from "solid-js"
 
 import { resolveMessages } from "../../i18n/index.ts"
-import type { CacheDrop } from "../../shared/cache-drops.ts"
+import type { CacheDrop, CacheDropBodies } from "../../shared/cache-drops.ts"
 import { diffLines, type LineDiffRow } from "../../shared/line-diff.ts"
 import { prettyJsonLines } from "./drops-format.ts"
 
@@ -37,6 +37,8 @@ export function DropCompare(props: {
   readonly context: Context
   readonly sessionID: string
   readonly drop: CacheDrop
+  /** 弹窗按需读取的完整报文；缺省时回退到记录里的内联报文或断点摘录。 */
+  readonly bodies?: CacheDropBodies | undefined
   readonly copy: ReturnType<typeof resolveMessages>
   readonly onBack: () => void
 }) {
@@ -48,8 +50,12 @@ export function DropCompare(props: {
   })
 
   /** 有内联报文就对比整份报文；旧记录退回记录里的摘录。 */
-  const leftSource = createMemo(() => props.drop.bodies?.previousBody ?? props.drop.breakPoint?.before)
-  const rightSource = createMemo(() => props.drop.bodies?.body ?? props.drop.breakPoint?.after)
+  const leftSource = createMemo(
+    () => props.bodies?.previousBody ?? props.drop.bodies?.previousBody ?? props.drop.breakPoint?.before,
+  )
+  const rightSource = createMemo(
+    () => props.bodies?.body ?? props.drop.bodies?.body ?? props.drop.breakPoint?.after,
+  )
   const rows = createMemo<readonly LineDiffRow[]>(() => {
     const left = leftSource()
     const right = rightSource()

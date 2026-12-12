@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises"
 import { dirname } from "node:path"
 import { applyEdits, modify, parse, printParseErrorCode, type ParseError } from "jsonc-parser"
@@ -72,16 +73,20 @@ function parseConfig(text: string, path: string): { readonly value?: ConfigValue
   return { value: parsed }
 }
 
-/** 输入：文件路径；输出：解析后的对象，缺失视为空对象。 */
-async function readConfigFile(path: string): Promise<{ readonly value?: ConfigValues; readonly error?: ConfigError }> {
-  let text: string
+/** 输入：文件路径；输出：解析后的对象与自愈后的原文，缺失视为空对象。预期：避免写前二次读盘。 */
+async function readConfigFile(
+  path: string,
+): Promise<{ readonly value?: ConfigValues; readonly text?: string; readonly error?: ConfigError }> {
+  let raw: string
   try {
-    text = await readFile(path, "utf8")
+    raw = await readFile(path, "utf8")
   } catch (error) {
-    if (isNotFound(error)) return { value: {} }
+    if (isNotFound(error)) return { value: {}, text: "{}" }
     return { error: { path, message: errorMessage(error) } }
   }
-  return parseConfig(text, path)
+  const stripped = stripTrailingNulls(raw)
+  const parsed = parseConfig(stripped, path)
+  return parsed.error !== undefined ? parsed : { ...parsed, text: stripped }
 }
 
 /** 输入：下层 + 上层；输出：深合并结果。预期：对象递归合并，数组与标量整体替换。 */
@@ -185,7 +190,7 @@ export function diffRemovedPaths(
   return removed
 }
 
-/** 输入：目标文件路径 + 要删除的键路径；输出：成功或错误。预期：保留注释与格式，原子写入。 */
+/** 输入：目标文件路径 + 要删除的键路径；输出：成功或错误。预期：保留注释与格式，单次读盘后原子写入。 */
 export async function removeConfigValues(
   path: string,
   paths: readonly (readonly string[])[],
@@ -195,7 +200,7 @@ export async function removeConfigValues(
   if (read.error !== undefined) return { ok: false, error: read.error.message }
   if (read.value === undefined) return { ok: true }
 
-  let text = await readText(path)
+  let text = read.text ?? "{}"
   for (const keyPath of paths) {
     text = applyEdits(text, modify(text, [...keyPath], undefined, { formattingOptions: { insertSpaces: true, tabSize: 2 } }))
   }
@@ -205,7 +210,7 @@ export async function removeConfigValues(
 /**
  * 输入：配置文件路径 + 只含变化键的补丁。
  * 输出：成功或错误。
- * 预期：保留注释与格式；解析失败绝不覆盖；先写临时文件再替换。
+ * 预期：保留注释与格式；解析失败绝不覆盖；单次读盘后先写临时文件再替换。
  */
 export async function writeConfigValues(path: string, patch: ConfigValues): Promise<ConfigWriteResult> {
   if (Object.keys(patch).length === 0) return { ok: true }
@@ -213,7 +218,7 @@ export async function writeConfigValues(path: string, patch: ConfigValues): Prom
   const read = await readConfigFile(path)
   if (read.error !== undefined) return { ok: false, error: read.error.message }
 
-  let text = read.value === undefined ? "{}" : await readText(path)
+  let text = read.value === undefined ? "{}" : (read.text ?? "{}")
   for (const leaf of flattenPatch(patch)) {
     text = applyEdits(
       text,
@@ -227,13 +232,13 @@ export async function writeConfigValues(path: string, patch: ConfigValues): Prom
 
 /**
  * 输入：目标路径 + 文本；输出：写入结果。
- * 预期：先写临时文件再 rename；Windows 瞬时占用按退避重试，仍拒绝才退回 copy。
+ * 预期：先写唯一临时文件再 rename；Windows 瞬时占用按退避重试，仍拒绝才退回 copy。
  *       写完读回比对做完整性校验，不一致时直接覆写重试一次，仍失败就报错，绝不静默留下坏文件。
  */
 async function writeTextAtomic(path: string, text: string): Promise<ConfigWriteResult> {
   try {
     await mkdir(dirname(path), { recursive: true })
-    const temp = `${path}.${process.pid.toString()}.${Date.now().toString()}.tmp`
+    const temp = `${path}.${process.pid.toString()}.${randomUUID()}.tmp`
     await writeFile(temp, text, "utf8")
     try {
       await renameWithRetry(temp, path)
@@ -276,16 +281,6 @@ async function writtenMatches(path: string, text: string): Promise<boolean> {
     return (await readFile(path, "utf8")) === text
   } catch {
     return false
-  }
-}
-
-/** 输入：路径；输出：原文本（末尾 NUL 已剥）；缺失返回 `{}`。预期：只用于已确认可解析的文件。 */
-async function readText(path: string): Promise<string> {
-  try {
-    return stripTrailingNulls(await readFile(path, "utf8"))
-  } catch (error) {
-    if (isNotFound(error)) return "{}"
-    throw error
   }
 }
 

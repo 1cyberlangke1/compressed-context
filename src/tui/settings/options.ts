@@ -73,6 +73,7 @@ export const SETTINGS_ACTIONS = [
   "decompressTempMaxAgeHours",
   "decompressShowTokens",
   "cacheDropsEnabled",
+  "cacheDropsIgnoreAppend",
   "showCacheDrops",
   "cacheDropsThreshold",
   "cacheDropsMaxRecords",
@@ -106,6 +107,7 @@ export const ACTION_GROUPS: Record<SettingsAction, SettingsGroup> = {
   enableDecompressTool: "switches",
   enableCheckpointTreeTool: "switches",
   cacheDropsEnabled: "switches",
+  cacheDropsIgnoreAppend: "switches",
   cacheDropsThreshold: "defaults",
   cacheDropsMaxRecords: "defaults",
   show: "interface",
@@ -256,6 +258,7 @@ export type ToggleSetting = Extract<
   | "showSummaries"
   | "decompressShowTokens"
   | "cacheDropsEnabled"
+  | "cacheDropsIgnoreAppend"
   | "showCacheDrops"
 >
 
@@ -319,6 +322,12 @@ export function buildSettingsOptions(input: {
       "cacheDropsEnabled",
       copy.settings.cacheDropsEnabled,
       onOff(settings.cacheDropsEnabled),
+      copy.settings.categories.switches,
+    ),
+    toggle(
+      "cacheDropsIgnoreAppend",
+      copy.settings.cacheDropsIgnoreAppend,
+      onOff(settings.cacheDropsIgnoreAppend),
       copy.settings.categories.switches,
     ),
     {

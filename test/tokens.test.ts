@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  BUCKET_NAMES,
   bucketize,
   contentCategories,
   countText,
@@ -12,8 +13,18 @@ import {
   priceText,
 } from "../src/shared/tokens.ts"
 
+/** 输入：多段文本；输出：先合并桶计数再折算的 token 数（与一次扫描的估算口径一致）。 */
+function combinedPrice(...texts: readonly string[]): number {
+  const total = emptyBuckets()
+  for (const text of texts) {
+    const buckets = bucketize(text)
+    for (const name of BUCKET_NAMES) total[name] += buckets[name]
+  }
+  return priceBuckets(total)
+}
+
 describe("countText", () => {
-  it("ASCII 按 4 字符取整，CJK 按 1:1", () => {
+  it("ASCII 按 4 字符向上取整；CJK 按 1:1", () => {
     expect(countText("")).toBe(0)
     expect(countText("abcde")).toBe(2)
     expect(countText("你好abcd")).toBe(3)
@@ -49,8 +60,8 @@ describe("estimateCategories", () => {
         },
       ],
     })
-    expect(result.text).toBe(priceText("abcd") + priceText("```x```") + priceText("efgh"))
-    expect(result.tool).toBe(priceText("tool{}") + priceText("abcdefgh"))
+    expect(result.text).toBe(combinedPrice("abcd", "```x```", "efgh"))
+    expect(result.tool).toBe(combinedPrice("tool{}", "abcdefgh"))
     expect(result.summaries).toBe(priceText("abcd"))
     expect(result.media).toBe(1_500)
   })
@@ -98,7 +109,7 @@ describe("estimateCategories", () => {
         },
       ],
     })
-    expect(result.tool).toBe(priceText("abcd") + priceText("efgh"))
+    expect(result.tool).toBe(combinedPrice("abcd", "efgh"))
   })
 
   it("v2 tool part 的 state.input / state.content 都计入 tool", () => {
@@ -122,7 +133,7 @@ describe("estimateCategories", () => {
       ],
     })
     expect(result.text).toBe(priceText("abcd"))
-    expect(result.tool).toBe(priceText("shellabcd") + priceText("efgh"))
+    expect(result.tool).toBe(combinedPrice("shellabcd", "efgh"))
   })
 
   it("checkpoint 的 summary 与 recent 分开计数", () => {
@@ -163,7 +174,7 @@ describe("estimateCategories", () => {
         },
       ],
     })
-    expect(result.summaries).toBe(priceText("abcd") * 2)
+    expect(result.summaries).toBe(combinedPrice("abcd", "abcd"))
     expect(result.recent).toBe(priceText("abcdefgh"))
   })
 
@@ -220,13 +231,13 @@ describe("bucketize / priceBuckets", () => {
     expect(bucketize("parseconfig").camel).toBe(0)
   })
 
-  it("价格 = 桶计数 × 系数（四舍五入）", () => {
+  it("价格 = 桶计数 × 系数（向上取整）", () => {
     const counts = { ...emptyBuckets(), cjk: 100, latin: 1000 }
     expect(priceBuckets(counts, { ...DEFAULT_BUCKET_COEFS, cjk: 1, latin: 0.25 })).toBe(100 + 250)
     expect(priceBuckets(emptyBuckets())).toBe(0)
   })
 
-  it("priceText 与 priceBuckets(bucketize) 一致", () => {
+  it("priceText 与 priceBuckets(bucketize) 一致，且只向上取整", () => {
     for (const text of ["", "hello world", "你好，世界", "a".repeat(500)]) {
       expect(priceText(text)).toBe(priceBuckets(bucketize(text)))
     }

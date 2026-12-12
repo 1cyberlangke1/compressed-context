@@ -9,19 +9,13 @@ interface Entry {
 const LIMIT = 32
 const cache = new Map<string, Entry>()
 
-/** 输入：状态 + 渲染选项；输出：只由块身份决定的 revision。 */
+/** 输入：状态 + 渲染选项；输出：只由块身份决定的轻量 revision 指纹，避免全量 JSON.stringify 分配。 */
 function revisionOf(state: Pick<State, "blocks" | "pending">, options: RenderOptions): string {
-  return JSON.stringify({
-    blocks: state.blocks.map((block) => [
-      block.id,
-      block.tier,
-      block.order,
-      block.at,
-      sourceIdsOf(block),
-    ]),
-    pending: state.pending?.id ?? null,
-    options,
-  })
+  let out = `${options.showTimeline ? "1" : "0"}${options.showBlockTokens ? "1" : "0"}|${state.pending?.id ?? ""}|`
+  for (const block of state.blocks) {
+    out += `${block.id}:${block.tier.toString()}:${block.order.toString()}:${block.at.toString()}:${sourceIdsOf(block).join(",")};`
+  }
+  return out
 }
 
 /** 输入：sessionID + 链（块与未提交块）+ 渲染选项；输出：活跃摘要文本。 */

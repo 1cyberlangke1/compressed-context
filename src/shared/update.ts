@@ -82,12 +82,33 @@ function isHttpUrl(value: string): boolean {
   }
 }
 
+/** 更新检查成功结果的短缓存时长；合并短时间内重复点击，避免反复打 registry。 */
+const UPDATE_CACHE_TTL_MS = 60_000
+
+interface FetcherCache {
+  readonly inflight: Map<string, Promise<UpdateCheckResult>>
+  readonly results: Map<string, { readonly at: number; readonly result: UpdateCheckResult }>
+}
+
+/** 按 fetcher 函数引用隔离缓存：生产共享全局 fetch，测试注入独立假 fetcher 自动隔离不串味。 */
+const updateCaches = new WeakMap<FetchLike, FetcherCache>()
+
+/** 输入：fetcher；输出：该 fetcher 专属的在途表与短结果缓存。 */
+function cacheForFetcher(fetcher: FetchLike): FetcherCache {
+  let entry = updateCaches.get(fetcher)
+  if (entry === undefined) {
+    entry = { inflight: new Map(), results: new Map() }
+    updateCaches.set(fetcher, entry)
+  }
+  return entry
+}
+
 /**
- * 输入：可选的当前版本、包名、fetch 实现、超时与 registry 地址。
+ * 输入：可选的当前版本、包名、fetch 实现、超时、registry 地址与是否绕过缓存。
  * 输出：已是最新 / 发现新版本 / 失败。
  * 预期：网络、HTTP、JSON、版本字段异常一律收敛成 `failed`，不抛异常、不泄露原始错误；
  *       版本按数字段比较，本地领先 registry 也算已是最新；
- *       URL 只由 registry 根地址 + 编码后的包名拼音，不接受用户输入拼接。
+ *       同 fetcher 对同 URL 的并发请求自动合并，成功结果短缓存 60 秒，失败不缓存以允许立即重试。
  */
 export async function checkLatestVersion(
   options: {
@@ -96,6 +117,7 @@ export async function checkLatestVersion(
     readonly fetcher?: FetchLike
     readonly timeoutMs?: number
     readonly registryUrl?: string
+    readonly bypassCache?: boolean
   } = {},
 ): Promise<UpdateCheckResult> {
   const currentVersion = options.currentVersion ?? PLUGIN_VERSION
@@ -104,49 +126,78 @@ export async function checkLatestVersion(
 
   const packageName = options.packageName ?? PLUGIN_PACKAGE
   const url = `${registryBaseUrl(options.registryUrl)}/${encodeURIComponent(packageName)}/latest`
-  const controller = new AbortController()
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const timeout = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => {
-      controller.abort()
-      reject(new Error("update check timed out"))
-    }, options.timeoutMs ?? UPDATE_CHECK_TIMEOUT_MS)
-  })
+  const fetcher: FetchLike = options.fetcher ?? fetch
+  const cache = cacheForFetcher(fetcher)
+  const cacheKey = `${url}\0${currentVersion}`
 
+  if (options.bypassCache !== true) {
+    const cached = cache.results.get(cacheKey)
+    if (cached !== undefined && Date.now() - cached.at < UPDATE_CACHE_TTL_MS) {
+      return cached.result
+    }
+    const pending = cache.inflight.get(cacheKey)
+    if (pending !== undefined) return pending
+  }
+
+  const run = async (): Promise<UpdateCheckResult> => {
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        controller.abort()
+        reject(new Error("update check timed out"))
+      }, options.timeoutMs ?? UPDATE_CHECK_TIMEOUT_MS)
+    })
+
+    try {
+      let response: Response
+      try {
+        response = await Promise.race([
+          fetcher(url, {
+            signal: controller.signal,
+            headers: { accept: "application/json" },
+          }),
+          timeout,
+        ])
+      } catch {
+        return { kind: "failed", reason: "network" }
+      }
+      if (!response.ok) return { kind: "failed", reason: "response" }
+
+      let payload: unknown
+      try {
+        payload = await Promise.race([response.json(), timeout])
+      } catch {
+        return { kind: "failed", reason: controller.signal.aborted ? "network" : "json" }
+      }
+
+      const latestVersion = readVersion(payload)
+      const latest = latestVersion === undefined ? undefined : parseVersion(latestVersion)
+      if (latestVersion === undefined || latest === undefined) {
+        return { kind: "failed", reason: "version" }
+      }
+
+      const result: UpdateCheckResult =
+        compareVersions(latest, current) > 0
+          ? { kind: "update-available", currentVersion, latestVersion }
+          : { kind: "up-to-date", currentVersion, latestVersion }
+      cache.results.set(cacheKey, { at: Date.now(), result })
+      if (cache.results.size > 32) {
+        const oldest = cache.results.keys().next()
+        if (oldest.done !== true) cache.results.delete(oldest.value)
+      }
+      return result
+    } finally {
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }
+
+  const promise = run()
+  cache.inflight.set(cacheKey, promise)
   try {
-    const fetcher: FetchLike = options.fetcher ?? fetch
-    let response: Response
-    try {
-      response = await Promise.race([
-        fetcher(url, {
-          signal: controller.signal,
-          headers: { accept: "application/json" },
-        }),
-        timeout,
-      ])
-    } catch {
-      return { kind: "failed", reason: "network" }
-    }
-    if (!response.ok) return { kind: "failed", reason: "response" }
-
-    let payload: unknown
-    try {
-      payload = await response.json()
-    } catch {
-      return { kind: "failed", reason: "json" }
-    }
-
-    const latestVersion = readVersion(payload)
-    const latest = latestVersion === undefined ? undefined : parseVersion(latestVersion)
-    if (latestVersion === undefined || latest === undefined) {
-      return { kind: "failed", reason: "version" }
-    }
-
-    return compareVersions(latest, current) > 0
-      ? { kind: "update-available", currentVersion, latestVersion }
-      : { kind: "up-to-date", currentVersion, latestVersion }
+    return await promise
   } finally {
-    if (timer !== undefined) clearTimeout(timer)
+    if (cache.inflight.get(cacheKey) === promise) cache.inflight.delete(cacheKey)
   }
 }
 

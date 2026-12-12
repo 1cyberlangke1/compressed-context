@@ -386,7 +386,8 @@ describe("手动 compress 并发锁", () => {
     expect(compacts).toBe(0)
 
     parentID = undefined
-    const queued = await tool().execute(summary(), { sessionID })
+    // parentID 在真实会话生命周期内不可变；换一个主会话 ID 验证子代理判定不残留锁。
+    const queued = await tool().execute(summary(), { sessionID: "ses_main_lock" })
     expect(queued.output.status).toBe("queued")
     expect(compacts).toBe(1)
   })

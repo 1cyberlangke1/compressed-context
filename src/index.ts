@@ -7,8 +7,8 @@ import { adoptNativeCheckpoint } from "./compression/adopt.ts"
 import { handleCompaction } from "./compression/compaction.ts"
 import { cleanupStaleTempFiles } from "./compression/decompress.ts"
 import { reconcileAll, startSessionEvents } from "./compression/events.ts"
-import { loadServerSettings } from "./compression/settings.ts"
-import { hideTools, isSubagentSession } from "./compression/session-role.ts"
+import { loadServerSettings, type ServerSettings } from "./compression/settings.ts"
+import { forgetSessionRole, hideTools, isSubagentSession } from "./compression/session-role.ts"
 import { updateSessionMetadata } from "./compression/session-metadata.ts"
 import { registerSettingsRpc, type Disposable } from "./compression/settings-rpc.ts"
 import { registerCompressTool } from "./compression/tool.ts"
@@ -18,39 +18,68 @@ import { calibrationCoefs, recordCalibration, type CalibrationSample } from "./c
 import { effectiveDecompressTempMaxAgeHours } from "./shared/settings.ts"
 import { usageFromWireBody } from "./shared/wire-usage.ts"
 import { createStats, mergeMetadata, shouldPublish, type ContextStats } from "./shared/stats.ts"
-import { estimateBuckets, estimateCategories } from "./shared/tokens.ts"
+import { estimateContext } from "./shared/tokens.ts"
+
+/** 进程内每实例缓存的最大会话条目数，防止长期运行内存无限增长。 */
+const MAX_MEMORY_SESSIONS = 128
+
+/** 输入：Map + 键 + 值 + 容量上限；输出：无；预期：按 LRU 刷新顺序并淘汰最旧条目。 */
+function setBounded<V>(map: Map<string, V>, key: string, value: V, max: number): void {
+  map.delete(key)
+  map.set(key, value)
+  while (map.size > max) {
+    const oldest = map.keys().next().value
+    if (oldest === undefined) break
+    map.delete(oldest)
+  }
+}
 
 export default Plugin.define({
   id: "compressed-context",
 
   /**
    * 输入：OpenCode 注入的插件上下文 ctx。
-   * 输出：注册 compress 工具、设置 RPC、context / compaction 钩子与事件订阅。
-   * 预期：块链通过 compaction 落盘；失败不破坏历史。
+   * 输出：注册 compress 工具、设置 RPC、context / compaction 钩子与事件订阅，并返回异步清理函数。
+   * 预期：块链通过 compaction 落盘；http 钩子仅在开启缓存突变时动态挂载，关闭时零宿主机克隆开销。
    */
   async setup(ctx) {
     const published = new Map<string, ContextStats>()
     /** 最近一次 context 钩子算出的字符构成：等这一步的 usage 回来时作校准样本。 */
     const pendingSamples = new Map<
       string,
-      { readonly model: { readonly providerID: string; readonly id: string }; readonly sample: Omit<CalibrationSample, "realTokens">; readonly at: number }
+      {
+        readonly model: { readonly providerID: string; readonly id: string }
+        readonly sample: Omit<CalibrationSample, "realTokens">
+        readonly at: number
+      }
     >()
     const SAMPLE_MAX_AGE_MS = 10 * 60_000
     const disposables: Disposable[] = []
+    let httpHooks: Disposable[] = []
+    let httpHooksEnabled = false
+    let httpSyncChain: Promise<void> = Promise.resolve()
+    let disposed = false
+    /** 输入：无；输出：当前实例是否已清理；预期：跨 await 读取可变生命周期状态，避免控制流把其为常量。 */
+    const isDisposed = (): boolean => disposed
+
     // 清理上一个进程留下的解压临时文件；保留期由当前设置决定，默认 24 小时。
     const initialSettings = await loadServerSettings(ctx)
     cleanupStaleTempFiles({
       maxAgeMs: effectiveDecompressTempMaxAgeHours(initialSettings) * 60 * 60 * 1000,
     })
+
     /** 输入：sessionID；输出：无；预期：会话空闲时丢掉没等到 usage 的 pending，保留上一份报文。 */
     const clearSessionMemory = (sessionID: string): void => {
       published.delete(sessionID)
+      pendingSamples.delete(sessionID)
       dropTracker().clearPending(sessionID)
     }
 
-    /** 输入：sessionID；输出：无；预期：会话删除时清掉进程内状态。 */
+    /** 输入：sessionID；输出：无；预期：会话删除时清掉进程内状态与角色缓存。 */
     const forgetMemory = (sessionID: string): void => {
       published.delete(sessionID)
+      pendingSamples.delete(sessionID)
+      forgetSessionRole(ctx, sessionID)
       dropTracker().forget(sessionID)
     }
 
@@ -59,14 +88,95 @@ export default Plugin.define({
       await updateSessionMetadata(ctx, sessionID, (metadata) => mergeMetadata(metadata, stats))
     }
 
+    /**
+     * 输入：是否启用缓存突变抓包。
+     * 输出：无。
+     * 预期：串行切换 http.request / http.response 钩子；关闭时彻底注销，
+     *       避免宿主在每次 LLM 请求上额外克隆完整请求体和包装流式响应。
+     */
+    const syncHttpHooks = (enabled: boolean): Promise<void> => {
+      const task = httpSyncChain.then(async () => {
+        if (disposed || enabled === httpHooksEnabled) return
+        if (!enabled) {
+          const previous = httpHooks
+          httpHooks = []
+          httpHooksEnabled = false
+          await Promise.all(previous.map((item) => item.dispose().catch(() => undefined)))
+          return
+        }
+        const registered: Disposable[] = []
+        registered.push(
+          await ctx.session.hook("http.request", async (event) => {
+            if (disposed) return
+            const settings = await loadServerSettings(ctx)
+            if (!settings.cacheDropsEnabled) {
+              dropTracker().forget(event.sessionID)
+              return
+            }
+            // 子代理会话短命，侧栏不展示；不抓它的报文，省内存也避免噪声。
+            if (await isSubagentSession(ctx, event.sessionID)) return
+            try {
+              const body = await event.request.clone().text()
+              const modelRef = event.model as { readonly providerID?: string; readonly id?: string } | undefined
+              const model =
+                modelRef?.providerID !== undefined && modelRef.id !== undefined
+                  ? `${modelRef.providerID}/${modelRef.id}`
+                  : undefined
+              dropTracker().capture(event.sessionID, {
+                body,
+                at: Date.now(),
+                kind: event.kind,
+                ...(model === undefined ? {} : { model }),
+              })
+            } catch {
+              // 请求体读失败只影响这条记录，不影响真正发出去的请求。
+            }
+          }),
+        )
+        registered.push(
+          await ctx.session.hook("http.response", async (event) => {
+            if (disposed || event.kind === "primary") return
+            const settings = await loadServerSettings(ctx)
+            if (!settings.cacheDropsEnabled) return
+            if (await isSubagentSession(ctx, event.sessionID)) return
+            const sessionID = event.sessionID
+            const kind = event.kind
+            const model = `${event.model.providerID}/${event.model.id}`
+            const sampleID = `${kind}:${Date.now().toString(36)}`
+            void event.response
+              .clone()
+              .text()
+              .then((text) => {
+                if (disposed) return undefined
+                const tokens = usageFromWireBody(text)
+                if (tokens === undefined) return undefined
+                return recordCacheHistoryUsage(ctx, sessionID, { sampleID, kind, tokens, model })
+              })
+              .catch(() => undefined)
+          }),
+        )
+        if (isDisposed()) {
+          await Promise.all(registered.map((item) => item.dispose().catch(() => undefined)))
+          return
+        }
+        httpHooks = registered
+        httpHooksEnabled = true
+      })
+      httpSyncChain = task.catch(() => undefined)
+      return task
+    }
+
     const compressTool = await registerCompressTool(ctx)
     disposables.push(compressTool)
     disposables.push(await registerDecompressTool(ctx))
     disposables.push(await registerCheckpointTreeTool(ctx))
-    // 摘要格式存在设置里；保存后让 compress 工具的描述与参数立刻跟着换。
+    // 摘要格式与缓存突变开关变化后立刻同步工具描述和 http 钩子挂载状态。
     disposables.push(
       await registerSettingsRpc(ctx, {
-        onSaved: (settings) => compressTool.setFormat(settings.summaryFormat),
+        onSaved: async (settings) => {
+          await compressTool.setFormat(settings.summaryFormat)
+          await syncHttpHooks(settings.cacheDropsEnabled)
+        },
       }),
     )
     const stopEvents = startSessionEvents(ctx, {
@@ -76,13 +186,15 @@ export default Plugin.define({
         void (async () => {
           await recordCacheHistoryStep(ctx, sessionID, { messageID, tokens })
           const pending = pendingSamples.get(sessionID)
-          if (pending !== undefined && Date.now() - pending.at <= SAMPLE_MAX_AGE_MS) {
+          if (pending !== undefined) {
             pendingSamples.delete(sessionID)
-            await recordCalibration(ctx.storage, pending.model, {
-              buckets: pending.sample.buckets,
-              mediaTokens: pending.sample.mediaTokens,
-              realTokens: tokens.input + tokens.cache.read + tokens.cache.write,
-            })
+            if (Date.now() - pending.at <= SAMPLE_MAX_AGE_MS) {
+              await recordCalibration(ctx.storage, pending.model, {
+                buckets: pending.sample.buckets,
+                mediaTokens: pending.sample.mediaTokens,
+                realTokens: tokens.input + tokens.cache.read + tokens.cache.write,
+              })
+            }
           }
           await maybeAutoCompressStep({ ctx, sessionID, tokens })
         })(),
@@ -91,28 +203,46 @@ export default Plugin.define({
     await ctx.tool.reload()
     void reconcileAll(ctx)
 
-    // 工具注册表是目录级共享的：开关关闭或子代理会话时，必须在发给模型前删键，
-    // 否则子代理也能调用 compress/decompress，压掉自己短命会话里的细节。
-    // 三条请求路径都要覆盖：context（普通对话）、compaction（原生压缩）、
-    // generate（插件自己的摘要请求，走 summarize.ts 的 session.generate）。
+    /** 输入：角色、服务端设置与工具表；输出：无；预期：按策略删掉不应广告的压缩工具键。 */
+    const applyToolPolicyWith = (
+      roleHidden: boolean,
+      settings: ServerSettings,
+      tools: Record<string, unknown>,
+    ): void => {
+      if (roleHidden || !settings.enableCompressTool) hideTools(tools, ["compress"])
+      if (roleHidden || !settings.enableDecompressTool) hideTools(tools, ["decompress"])
+      if (roleHidden || !settings.enableCheckpointTreeTool) hideTools(tools, ["checkpoint_tree"])
+    }
+
+    // 三条请求路径都要覆盖：context（普通对话）、compaction（原生压缩）、generate（摘要请求）。
     const applyToolPolicy = async (input: {
       readonly sessionID: string
       readonly tools: Record<string, unknown>
     }): Promise<void> => {
-      const roleHidden = await isSubagentSession(ctx, input.sessionID)
-      const settings = await loadServerSettings(ctx)
-      // 子代理、或者对应开关关掉：都不该把工具广告给模型。
-      if (roleHidden || !settings.enableCompressTool) hideTools(input.tools, ["compress"])
-      if (roleHidden || !settings.enableDecompressTool) hideTools(input.tools, ["decompress"])
-      if (roleHidden || !settings.enableCheckpointTreeTool) hideTools(input.tools, ["checkpoint_tree"])
+      const [roleHidden, settings] = await Promise.all([
+        isSubagentSession(ctx, input.sessionID),
+        loadServerSettings(ctx),
+      ])
+      applyToolPolicyWith(roleHidden, settings, input.tools)
     }
 
     disposables.push(
       await ctx.session.hook("context", async (event) => {
-        await applyToolPolicy({ sessionID: event.sessionID, tools: event.tools })
+        const [isSubagent, settings, coefs] = await Promise.all([
+          isSubagentSession(ctx, event.sessionID),
+          loadServerSettings(ctx),
+          calibrationCoefs(ctx.storage, event.model),
+        ])
+        applyToolPolicyWith(isSubagent, settings, event.tools)
 
         await adoptNativeCheckpoint(ctx, event.sessionID, event.messages)
 
+        // 单次上下文遍历同时算出 categories 与 buckets，供 nudge / stats / calibration / auto 复用。
+        let measured = estimateContext(
+          { system: event.system, tools: event.tools, messages: event.messages },
+          coefs,
+        )
+        const beforeMessages = event.messages.length
         await maybeNudge({
           ctx,
           sessionID: event.sessionID,
@@ -120,32 +250,36 @@ export default Plugin.define({
           system: event.system,
           tools: event.tools,
           model: event.model,
+          categories: measured.categories,
+          settings,
+          coefs,
+          isSubagent,
         })
-
-        // 估算用该模型自己学到的系数：显示与压缩阈值共用同一套数字。
-        const coefs = await calibrationCoefs(ctx.storage, event.model)
-        const stats = createStats(
-          estimateCategories(
-            {
-              system: event.system,
-              tools: event.tools,
-              messages: event.messages,
-            },
+        if (event.messages.length !== beforeMessages) {
+          measured = estimateContext(
+            { system: event.system, tools: event.tools, messages: event.messages },
             coefs,
-          ),
-          Date.now(),
-        )
+          )
+        }
+
+        const now = Date.now()
+        const stats = createStats(measured.categories, now)
         // 记下这次请求的字符构成：usage 回来后按同一份统计校准系数。
-        pendingSamples.set(event.sessionID, {
-          model: { providerID: event.model.providerID, id: event.model.id },
-          sample: {
-            buckets: estimateBuckets({ system: event.system, tools: event.tools, messages: event.messages }),
-            mediaTokens: stats.media,
+        setBounded(
+          pendingSamples,
+          event.sessionID,
+          {
+            model: { providerID: event.model.providerID, id: event.model.id },
+            sample: {
+              buckets: measured.buckets,
+              mediaTokens: stats.media,
+            },
+            at: now,
           },
-          at: Date.now(),
-        })
+          MAX_MEMORY_SESSIONS,
+        )
         if (shouldPublish(published.get(event.sessionID), stats)) {
-          published.set(event.sessionID, stats)
+          setBounded(published, event.sessionID, stats, MAX_MEMORY_SESSIONS)
           void publishStats(event.sessionID, stats).catch(() => undefined)
         }
 
@@ -156,6 +290,9 @@ export default Plugin.define({
           system: event.system,
           tools: event.tools,
           model: event.model,
+          categories: measured.categories,
+          settings,
+          coefs,
         })
       }),
     )
@@ -176,58 +313,19 @@ export default Plugin.define({
       }),
     )
 
-    // 缓存突变记录：开关打开时抓所有用途的原始报文（primary / compaction /
-    // generate / title）。克隆请求体不会消费宿主稍后要读的那一份。
-    disposables.push(
-      await ctx.session.hook("http.request", async (event) => {
-        const settings = await loadServerSettings(ctx)
-        if (!settings.cacheDropsEnabled) {
-          dropTracker().forget(event.sessionID)
-          return
-        }
-        // 子代理会话短命，侧栏不展示；不抓它的报文，省内存也避免噪声。
-        if (await isSubagentSession(ctx, event.sessionID)) return
-        try {
-          const body = await event.request.clone().text()
-          dropTracker().capture(event.sessionID, {
-            body,
-            at: Date.now(),
-            kind: event.kind,
-            model: `${event.model.providerID}/${event.model.id}`,
-          })
-        } catch {
-          // 请求体读失败只影响这条记录，不影响真正发出去的请求。
-        }
-      }),
-    )
+    // 仅在开启缓存突变记录时挂载 http 钩子，关闭时避免宿主克隆完整请求体。
+    await syncHttpHooks(initialSettings.cacheDropsEnabled)
 
-    // 压缩 / 标题 / generate 没有统一 usage 事件：从响应报文里解析。
-    // 必须 fire-and-forget：await 读 body 会卡住宿主流式输出。
-    disposables.push(
-      await ctx.session.hook("http.response", async (event) => {
-        if (event.kind === "primary") return
-        const settings = await loadServerSettings(ctx)
-        if (!settings.cacheDropsEnabled) return
-        if (await isSubagentSession(ctx, event.sessionID)) return
-        const sessionID = event.sessionID
-        const kind = event.kind
-        const model = `${event.model.providerID}/${event.model.id}`
-        const sampleID = `${kind}:${Date.now().toString(36)}`
-        void event.response
-          .clone()
-          .text()
-          .then((text) => {
-            const tokens = usageFromWireBody(text)
-            if (tokens === undefined) return undefined
-            return recordCacheHistoryUsage(ctx, sessionID, { sampleID, kind, tokens, model })
-          })
-          .catch(() => undefined)
-      }),
-    )
-
-    return () => {
+    return async () => {
+      disposed = true
       stopEvents()
-      for (const disposable of disposables) void disposable.dispose()
+      published.clear()
+      pendingSamples.clear()
+      await httpSyncChain.catch(() => undefined)
+      const all = [...httpHooks, ...disposables]
+      httpHooks = []
+      httpHooksEnabled = false
+      await Promise.all(all.map((disposable) => disposable.dispose().catch(() => undefined)))
     }
   },
 })

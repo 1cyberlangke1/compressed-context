@@ -213,6 +213,17 @@ describe("SettingsCommand", () => {
     }
   })
 
+  test("选择忽略仅追加突变会把 true 写进设置", async () => {
+    const { app, captured, settings } = await mount(["switches", "cacheDropsIgnoreAppend", undefined])
+    try {
+      captured.run?.()
+      await app.waitFor(() => settings().cacheDropsIgnoreAppend === true)
+      expect(settings().cacheDropsIgnoreAppend).toBe(true)
+    } finally {
+      app.renderer.destroy()
+    }
+  })
+
   test("选择 summaryFormat 会切到 json", async () => {
     const { app, captured, settings } = await mount(["summary", "summaryFormat", "json", undefined])
     try {

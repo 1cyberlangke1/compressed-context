@@ -370,6 +370,7 @@ describe("服务端设置", () => {
       cacheDropsEnabled: false,
       cacheDropsThreshold: 10,
       cacheDropsMaxRecords: 100,
+      cacheDropsIgnoreAppend: false,
     })
     expect(
       parseServerSettings({
@@ -401,12 +402,15 @@ describe("服务端设置", () => {
       cacheDropsEnabled: false,
       cacheDropsThreshold: 10,
       cacheDropsMaxRecords: 100,
+      cacheDropsIgnoreAppend: false,
     })
     expect(parseServerSettings({ triggerPercent: 59 })).toBeUndefined()
     expect(parseServerSettings({ triggerPercent: 96 })).toBeUndefined()
     // 全局 contextLimit 已移除：旧配置里残留的键不再参与解析，也不会让整份设置失效。
     expect(parseServerSettings({ contextLimit: 49_999, triggerPercent: 80 })).toBeDefined()
     expect(parseServerSettings({ contextLimit: "nope", triggerPercent: 80 })).toBeDefined()
+    expect(parseServerSettings({ triggerPercent: 80, cacheDropsIgnoreAppend: true })?.cacheDropsIgnoreAppend).toBe(true)
+    expect(parseServerSettings({ triggerPercent: 80, cacheDropsIgnoreAppend: "yes" })).toBeUndefined()
   })
 
   it("按模型覆盖随设置一起解析，非法条目被丢弃", () => {

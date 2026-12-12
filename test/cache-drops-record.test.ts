@@ -63,6 +63,11 @@ function body(system: string): string {
   return JSON.stringify({ model: "m", system, messages: [{ role: "user", content: "hi" }] })
 }
 
+/** 输入：消息列表；输出：只追加消息的上游请求体。 */
+function appendBody(messages: readonly { readonly role: string; readonly content: string }[]): string {
+  return JSON.stringify({ model: "m", system: "S", messages })
+}
+
 /** 每个测试用独立项目目录，避免 JSONC 的 1 秒缓存串味。 */
 function tempProject(): string {
   return mkdtempSync(join(tmpdir(), "cc-drops-"))
@@ -120,6 +125,68 @@ describe("recordCacheHistoryStep 的缓存突变记录", () => {
     expect(history.drops).toEqual([])
     // 关闭时已经清掉该会话状态，后续再开也不会拿陈旧报文硬比。
     expect(tracker.consume("ses_a", "m3").previous).toBeUndefined()
+  })
+
+  it("默认仍记录仅追加的突变，便于排查上游问题", async () => {
+    const directory = tempProject()
+    const storage = createStorage()
+    const ctx = createContext(directory, storage)
+    writeSettings(directory, { cacheDropsEnabled: true, cacheDropsThreshold: 10 })
+    const tracker = dropTracker()
+    tracker.forget("ses_a")
+
+    tracker.capture("ses_a", {
+      body: appendBody([{ role: "user", content: "hi" }]),
+      at: 1,
+      kind: "primary",
+    })
+    await recordCacheHistoryStep(ctx, "ses_a", { messageID: "m1", tokens: tokens(90) })
+    tracker.capture("ses_a", {
+      body: appendBody([
+        { role: "user", content: "hi" },
+        { role: "assistant", content: "done" },
+      ]),
+      at: 2,
+      kind: "primary",
+    })
+    await recordCacheHistoryStep(ctx, "ses_a", { messageID: "m2", tokens: tokens(40) })
+
+    const history = await loadCacheHistory(storage, "ses_a")
+    expect(history.drops).toHaveLength(1)
+    expect(history.drops[0]?.cause).toBe("append")
+  })
+
+  it("开启忽略仅追加后不写突变，但样本照常记录", async () => {
+    const directory = tempProject()
+    const storage = createStorage()
+    const ctx = createContext(directory, storage)
+    writeSettings(directory, {
+      cacheDropsEnabled: true,
+      cacheDropsThreshold: 10,
+      cacheDropsIgnoreAppend: true,
+    })
+    const tracker = dropTracker()
+    tracker.forget("ses_a")
+
+    tracker.capture("ses_a", {
+      body: appendBody([{ role: "user", content: "hi" }]),
+      at: 1,
+      kind: "primary",
+    })
+    await recordCacheHistoryStep(ctx, "ses_a", { messageID: "m1", tokens: tokens(90) })
+    tracker.capture("ses_a", {
+      body: appendBody([
+        { role: "user", content: "hi" },
+        { role: "assistant", content: "done" },
+      ]),
+      at: 2,
+      kind: "primary",
+    })
+    await recordCacheHistoryStep(ctx, "ses_a", { messageID: "m2", tokens: tokens(40) })
+
+    const history = await loadCacheHistory(storage, "ses_a")
+    expect(history.samples).toHaveLength(2)
+    expect(history.drops).toEqual([])
   })
 
   it("跌幅未达阈值不记录，但配对状态照常推进", async () => {

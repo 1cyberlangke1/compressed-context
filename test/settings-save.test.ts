@@ -3,7 +3,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, test } from "vitest"
 
-import { saveSettings } from "../src/compression/settings.ts"
+import { loadSettings, saveSettings } from "../src/compression/settings.ts"
 import { normalizeSettings } from "../src/shared/settings.ts"
 
 const cleanup: string[] = []
@@ -63,5 +63,13 @@ describe("按模型设置的保存", () => {
     )
     await saveSettings(ctx, normalizeSettings({ models: { "google/gemini-3-pro": { triggerPercent: 85 } } }), layers)
     expect((await readJson(file))["models"]).toEqual({ "google/gemini-3-pro": { triggerPercent: 85 } })
+  })
+
+  test("忽略仅追加开关写入文件后能读回", async () => {
+    const { file, layers, ctx } = await workspace()
+    await saveSettings(ctx, normalizeSettings({ cacheDropsIgnoreAppend: true }), layers)
+
+    expect((await readJson(file))["cacheDropsIgnoreAppend"]).toBe(true)
+    expect((await loadSettings(ctx, layers)).cacheDropsIgnoreAppend).toBe(true)
   })
 })

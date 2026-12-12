@@ -7,6 +7,14 @@
  * 解析、裁剪，方便单测。
  */
 
+export {
+  appendCacheDrop,
+  cacheDropsEqual,
+  dropPercent,
+  parseCacheDropBodies,
+  parseCacheDrops,
+} from "./cache-drops-parse.ts"
+
 /** 触发这次请求的用途；与宿主的 `SessionRequestKind` 对齐。 */
 export type CacheRequestKind = "primary" | "compaction" | "title" | "generate" | "unknown"
 
@@ -47,7 +55,7 @@ export interface CacheDropRequest {
 }
 
 /**
- * 每条突变记录内联保存的完整请求原文。
+ * 每条突变记录保存的完整请求原文。
  * 旧记录没有这两个字段，面板退回截断的 `request` / `tree`。
  * 完整报文不截断；记录随 `appendCacheDrop` 的 maxRecords 一起 LRU 淘汰。
  */
@@ -85,7 +93,7 @@ export interface CacheDrop {
   readonly tree?: readonly CacheDropNode[]
   /** 断点段的原始文本（截断）。 */
   readonly request?: CacheDropRequest
-  /** 内联的完整请求原文；随记录一起按 maxRecords LRU 淘汰。 */
+  /** 完整请求原文；随记录一起按 maxRecords LRU 淘汰。 */
   readonly bodies?: CacheDropBodies
 }
 
@@ -119,11 +127,123 @@ export const NODE_TEXT_MAX_CHARS = 600
 /** 整棵树最多存多少字符的叶子原文。 */
 export const TREE_TEXT_BUDGET = 8_000
 
+/** 摘录在断点前保留的码点数。 */
+const EXCERPT_LEAD = 40
+/** 摘录总长（码点）。 */
+const EXCERPT_LENGTH = 96
+/** 原始请求片段最多存这么多码点，避免 100 条记录撑爆 storage。 */
+export const REQUEST_TEXT_MAX_CHARS = 2_400
+
+/**
+ * 输入：文本。
+ * 输出：Unicode 码点长度（与 `Array.from(text).length` 等价，零数组分配）。
+ */
+function codePointLength(text: string): number {
+  const n = text.length
+  let count = 0
+  for (let i = 0; i < n; i += 1) {
+    const unit = text.charCodeAt(i)
+    if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < n) {
+      const low = text.charCodeAt(i + 1)
+      if (low >= 0xdc00 && low <= 0xdfff) i += 1
+    }
+    count += 1
+  }
+  return count
+}
+
+/**
+ * 输入：文本 + 起始码点下标 + 最大截取码点数。
+ * 输出：截取后的子串 + 原文是否超过截取终点。
+ * 预期：语义与 `Array.from(text).slice(start, start + limit).join("")` 完全一致，零临时数组分配。
+ */
+function sliceCodePoints(
+  text: string,
+  startCp: number,
+  limitCp: number,
+): { readonly text: string; readonly truncated: boolean } {
+  const n = text.length
+  if (limitCp <= 0 || n === 0) return { text: "", truncated: n > 0 && startCp === 0 }
+  let cp = 0
+  let startIdx = n
+  let endIdx = n
+  const endCp = startCp + limitCp
+  for (let i = 0; i < n; ) {
+    if (cp === startCp) startIdx = i
+    if (cp === endCp) {
+      endIdx = i
+      return { text: text.slice(startIdx, endIdx), truncated: true }
+    }
+    const unit = text.charCodeAt(i)
+    if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < n) {
+      const low = text.charCodeAt(i + 1)
+      i += low >= 0xdc00 && low <= 0xdfff ? 2 : 1
+    } else {
+      i += 1
+    }
+    cp += 1
+  }
+  if (cp <= startCp) return { text: "", truncated: false }
+  return { text: text.slice(startIdx, endIdx), truncated: false }
+}
+
+/**
+ * 输入：两段文本。
+ * 输出：首个不同 Unicode 码点的下标；完全相同返回较短者的码点长度。
+ * 预期：零数组分配，按 UTF-16 同步步进。
+ */
+function firstDiffCodePoint(left: string, right: string): number {
+  const leftLen = left.length
+  const rightLen = right.length
+  let li = 0
+  let ri = 0
+  let cp = 0
+  while (li < leftLen && ri < rightLen) {
+    const lu = left.charCodeAt(li)
+    const ru = right.charCodeAt(ri)
+    let lc = lu
+    let lStep = 1
+    if (lu >= 0xd800 && lu <= 0xdbff && li + 1 < leftLen) {
+      const low = left.charCodeAt(li + 1)
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        lc = ((lu - 0xd800) << 10) + (low - 0xdc00) + 0x10000
+        lStep = 2
+      }
+    }
+    let rc = ru
+    let rStep = 1
+    if (ru >= 0xd800 && ru <= 0xdbff && ri + 1 < rightLen) {
+      const low = right.charCodeAt(ri + 1)
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        rc = ((ru - 0xd800) << 10) + (low - 0xdc00) + 0x10000
+        rStep = 2
+      }
+    }
+    if (lc !== rc) return cp
+    li += lStep
+    ri += rStep
+    cp += 1
+  }
+  return cp
+}
+
+/** 输入：原始请求体；输出：顶层 JSON 对象，不是对象或解析失败时 undefined。 */
+function parseJsonObject(body: string): Record<string, unknown> | undefined {
+  let value: unknown
+  try {
+    value = JSON.parse(body)
+  } catch {
+    return undefined
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined
+  return value as Record<string, unknown>
+}
+
 /**
  * 输入：任意 JSON 值 + 当前层级 + 剩余节点预算 + 剩余原文预算。
  * 输出：这一层的子节点；没有子节点时返回 undefined。
  * 预期：按 JSON 实际嵌套层级生成，数组元素键是 `[i]`，对象用字段名；
- *       叶子存一份截断原文，供弹窗里点开查看。
+ *       叶子存一份截断原文，供弹窗里点开查看；每个节点只序列化一次。
  */
 function childNodes(
   value: unknown,
@@ -143,12 +263,13 @@ function childNodes(
     if (budget.left <= 0) break
     budget.left -= 1
     const children = childNodes(item, depth + 1, budget, textBudget)
-    const chars = Array.from(canonicalJson(item)).length
+    const full = canonicalJson(item)
+    const chars = codePointLength(full)
     if (children !== undefined) {
       nodes.push({ key, chars, children })
       continue
     }
-    const text = leafText(item, textBudget)
+    const text = leafTextFromJson(full, chars, textBudget)
     nodes.push({
       key,
       chars,
@@ -158,26 +279,28 @@ function childNodes(
   return nodes.length === 0 ? undefined : nodes
 }
 
-/** 输入：叶子值 + 剩余原文预算；输出：截断后的原文；预算用完时返回 undefined。 */
-function leafText(value: unknown, budget: { left: number }): { text: string; truncated: boolean } | undefined {
+/** 输入：已规范化的 JSON 文本 + 码点数 + 剩余原文预算；输出：截断后的原文；预算用完时 undefined。 */
+function leafTextFromJson(
+  full: string,
+  totalChars: number,
+  budget: { left: number },
+): { text: string; truncated: boolean } | undefined {
   if (budget.left <= 0) return undefined
-  const full = canonicalJson(value)
-  const points = Array.from(full)
-  const size = Math.min(points.length, NODE_TEXT_MAX_CHARS, budget.left)
+  const size = Math.min(totalChars, NODE_TEXT_MAX_CHARS, budget.left)
   budget.left -= size
-  return { text: points.slice(0, size).join(""), truncated: size < points.length }
+  const sliced = sliceCodePoints(full, 0, size)
+  return { text: sliced.text, truncated: size < totalChars }
+}
+
+/** 输入：已解析的 JSON 顶层对象；输出：结构树。 */
+function treeFromObject(record: Record<string, unknown>): readonly CacheDropNode[] {
+  return childNodes(record, 0, { left: TREE_MAX_NODES }, { left: TREE_TEXT_BUDGET }) ?? []
 }
 
 /** 输入：原始请求体；输出：按 JSON 层级展开的结构树；解析失败时为空数组。 */
 export function treeFromBody(body: string): readonly CacheDropNode[] {
-  let value: unknown
-  try {
-    value = JSON.parse(body)
-  } catch {
-    return []
-  }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return []
-  return childNodes(value, 0, { left: TREE_MAX_NODES }, { left: TREE_TEXT_BUDGET }) ?? []
+  const record = parseJsonObject(body)
+  return record === undefined ? [] : treeFromObject(record)
 }
 
 /** 一次请求差异的完整结果。 */
@@ -194,13 +317,6 @@ export interface RequestDiff {
   readonly request?: CacheDropRequest
 }
 
-/** 摘录在断点前保留的码点数。 */
-const EXCERPT_LEAD = 40
-/** 摘录总长（码点）。 */
-const EXCERPT_LENGTH = 96
-/** 原始请求片段最多存这么多码点，避免 100 条记录撑爆 storage。 */
-export const REQUEST_TEXT_MAX_CHARS = 2_400
-
 /**
  * 输入：任意 JSON 值。
  * 输出：键按字典序排列的规范字符串。
@@ -216,19 +332,11 @@ function canonicalJson(value: unknown): string {
 }
 
 /**
- * 输入：原始请求体。
- * 输出：按 JSON 顶层字段出现顺序拆开的段；不是 JSON 对象时返回 undefined。
- * 预期：不认任何协议名——数组逐元素、其余字段整体一段，任意厂商的请求形状都能拆。
+ * 输入：已解析的顶层 JSON 对象。
+ * 输出：按顶层字段出现顺序拆开的段。
+ * 预期：数组逐元素、其余字段整体一段，任意厂商请求形状都能拆。
  */
-function fieldsOf(body: string): readonly Field[] | undefined {
-  let value: unknown
-  try {
-    value = JSON.parse(body)
-  } catch {
-    return undefined
-  }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined
-  const record = value as Record<string, unknown>
+function fieldsFromObject(record: Record<string, unknown>): readonly Field[] {
   return Object.entries(record).map(([key, item]) =>
     Array.isArray(item)
       ? { key, array: true, items: item.map(canonicalJson) }
@@ -241,11 +349,11 @@ function outlineOf(fields: readonly Field[]): readonly CacheDropSegment[] {
   const segments: CacheDropSegment[] = []
   for (const field of fields) {
     if (!field.array) {
-      segments.push({ key: field.key, chars: Array.from(field.items[0] ?? "").length })
+      segments.push({ key: field.key, chars: codePointLength(field.items[0] ?? "") })
       continue
     }
     field.items.forEach((text, index) => {
-      segments.push({ key: `${field.key}[${index.toString()}]`, chars: Array.from(text).length })
+      segments.push({ key: `${field.key}[${index.toString()}]`, chars: codePointLength(text) })
     })
   }
   return segments
@@ -253,18 +361,35 @@ function outlineOf(fields: readonly Field[]): readonly CacheDropSegment[] {
 
 /** 输入：段标识 + 原文；输出：截断后的原始请求片段。 */
 function requestOf(segment: string, text: string): CacheDropRequest {
-  const points = Array.from(text)
+  const sliced = sliceCodePoints(text, 0, REQUEST_TEXT_MAX_CHARS)
   return {
     segment,
-    text: points.slice(0, REQUEST_TEXT_MAX_CHARS).join(""),
-    truncated: points.length > REQUEST_TEXT_MAX_CHARS,
+    text: sliced.text,
+    truncated: sliced.truncated,
   }
 }
 
 /** 输入：原始请求体；输出：请求结构轮廓；解析失败时为空数组。 */
 export function outlineFromBody(body: string): readonly CacheDropSegment[] {
-  const fields = fieldsOf(body)
-  return fields === undefined ? [] : outlineOf(fields)
+  const record = parseJsonObject(body)
+  return record === undefined ? [] : outlineOf(fieldsFromObject(record))
+}
+
+/**
+ * 输入：原始请求体。
+ * 输出：单次 `JSON.parse` 同时生成的结构轮廓与结构树。
+ * 预期：供对比路径降级回退使用，避免同一报文重复反序列化。
+ */
+export function outlineAndTreeFromBody(body: string): {
+  readonly outline: readonly CacheDropSegment[]
+  readonly tree: readonly CacheDropNode[]
+} {
+  const record = parseJsonObject(body)
+  if (record === undefined) return { outline: [], tree: [] }
+  return {
+    outline: outlineOf(fieldsFromObject(record)),
+    tree: treeFromObject(record),
+  }
 }
 
 /** 输入：整段原始请求；输出：可直接展示的请求片段；用于没有断点的 unknown 记录。 */
@@ -278,15 +403,20 @@ export function requestPreview(body: string, segment = "request"): CacheDropRequ
  * 预期：对比视图拿两份同一段标识的原文做行级差异。
  */
 export function segmentTextOf(body: string, segment: string): string | undefined {
-  const fields = fieldsOf(body)
-  if (fields === undefined) return undefined
+  const record = parseJsonObject(body)
+  if (record === undefined) return undefined
   const match = /^(.*)\[(\d+)\]$/.exec(segment)
   const key = match === null ? segment : (match[1] ?? "")
   const index = match === null ? undefined : Number(match[2])
-  const field = fields.find((item) => item.key === key)
-  if (field === undefined) return undefined
-  if (index === undefined) return field.items[0]
-  return field.items[index]
+  if (!Object.prototype.hasOwnProperty.call(record, key)) return undefined
+  const value = record[key]
+  if (Array.isArray(value)) {
+    const targetIndex = index ?? 0
+    if (targetIndex < 0 || targetIndex >= value.length) return undefined
+    return canonicalJson(value[targetIndex])
+  }
+  if (index !== undefined && index !== 0) return undefined
+  return canonicalJson(value)
 }
 
 /**
@@ -318,25 +448,14 @@ export function valueAtPath(
   return { ok: true, value: current }
 }
 
-/** 输入：两段已按码点拆开的文本；输出：首个不同码点的下标，完全相同返回较短长度。 */
-function firstDifference(left: readonly string[], right: readonly string[]): number {
-  const limit = Math.min(left.length, right.length)
-  for (let index = 0; index < limit; index += 1) {
-    if (left[index] !== right[index]) return index
-  }
-  return limit
-}
-
 /** 输入：段标识 + 两侧原文 + 偏移；输出：断点前后等长摘录。 */
 function excerptOf(segment: string, prevText: string, nextText: string, offset: number): CacheDropBreak {
-  const left = Array.from(prevText)
-  const right = Array.from(nextText)
   const start = Math.max(0, offset - EXCERPT_LEAD)
   return {
     segment,
     offset,
-    before: left.slice(start, start + EXCERPT_LENGTH).join(""),
-    after: right.slice(start, start + EXCERPT_LENGTH).join(""),
+    before: sliceCodePoints(prevText, start, EXCERPT_LENGTH).text,
+    after: sliceCodePoints(nextText, start, EXCERPT_LENGTH).text,
   }
 }
 
@@ -374,22 +493,24 @@ function edgeBreak(segment: string, before: string, after: string): CacheDropBre
   return {
     segment,
     offset: 0,
-    before: Array.from(before).slice(0, EXCERPT_LENGTH).join(""),
-    after: Array.from(after).slice(0, EXCERPT_LENGTH).join(""),
+    before: sliceCodePoints(before, 0, EXCERPT_LENGTH).text,
+    after: sliceCodePoints(after, 0, EXCERPT_LENGTH).text,
   }
 }
 
 /**
  * 输入：上一轮与这一轮的原始请求体。
  * 输出：首个差异归类、断点摘录、当前请求轮廓与断点段原文。
- * 预期：按顶层字段逐段对比（数组逐元素），不认协议名；解析失败时不声称有断点。
+ * 预期：按顶层字段逐段对比（数组逐元素），每份报文只反序列化一次；解析失败时不声称有断点。
  */
 export function diffRequests(prevBody: string, nextBody: string): RequestDiff {
-  const prev = fieldsOf(prevBody)
-  const next = fieldsOf(nextBody)
-  if (prev === undefined || next === undefined) return { cause: "none", outline: [], tree: [] }
+  const prevObj = parseJsonObject(prevBody)
+  const nextObj = parseJsonObject(nextBody)
+  if (prevObj === undefined || nextObj === undefined) return { cause: "none", outline: [], tree: [] }
+  const prev = fieldsFromObject(prevObj)
+  const next = fieldsFromObject(nextObj)
   const outline = outlineOf(next)
-  const tree = treeFromBody(nextBody)
+  const tree = treeFromObject(nextObj)
   const prevByKey = new Map(prev.map((field) => [field.key, field] as const))
   const nextByKey = new Map(next.map((field) => [field.key, field] as const))
   const windowShift = isWindowShift(prev, next)
@@ -417,7 +538,7 @@ export function diffRequests(prevBody: string, nextBody: string): RequestDiff {
       const segment = segmentName(field, index)
       return {
         cause: causeOf(field, windowShift),
-        breakPoint: excerptOf(segment, left, right, firstDifference(Array.from(left), Array.from(right))),
+        breakPoint: excerptOf(segment, left, right, firstDiffCodePoint(left, right)),
         outline,
         tree,
         request: requestOf(segment, right),
@@ -470,209 +591,9 @@ export function diffRequests(prevBody: string, nextBody: string): RequestDiff {
         segment: segmentName(grown.field, grown.index),
         offset: 0,
         before: "",
-        after: Array.from(added).slice(0, EXCERPT_LENGTH).join(""),
+        after: sliceCodePoints(added, 0, EXCERPT_LENGTH).text,
       },
     }
   }
   return { cause: "none", outline, tree }
-}
-
-/** 输入：上一轮与这一轮的命中率（0..100）；输出：跌幅（百分点），保留两位小数。 */
-export function dropPercent(prevHitRate: number, hitRate: number): number {
-  return Math.round((prevHitRate - hitRate) * 100) / 100
-}
-
-/** 输入：任意 storage 值 + 上限；输出：合法记录，非法条目直接丢弃。 */
-export function parseCacheDrops(value: unknown, maxRecords: number): readonly CacheDrop[] {
-  if (!Array.isArray(value)) return []
-  const drops: CacheDrop[] = []
-  for (const item of value) {
-    const drop = parseCacheDrop(item)
-    if (drop !== undefined) drops.push(drop)
-  }
-  return drops.slice(-Math.max(1, maxRecords))
-}
-
-/** 输入：单条原始记录；输出：合法记录或 undefined。 */
-function parseCacheDrop(value: unknown): CacheDrop | undefined {
-  if (typeof value !== "object" || value === null) return undefined
-  const record = value as Record<string, unknown>
-  const numbers = ["at", "prompt", "hit", "hitRate", "prevPrompt", "prevHit", "prevHitRate", "dropPp"] as const
-  for (const key of numbers) {
-    const item = record[key]
-    if (typeof item !== "number" || !Number.isFinite(item) || item < 0) return undefined
-  }
-  const messageID = record["messageID"]
-  const prevMessageID = record["prevMessageID"]
-  const cause = record["cause"]
-  if (typeof messageID !== "string" || messageID.length === 0) return undefined
-  if (typeof prevMessageID !== "string" || prevMessageID.length === 0) return undefined
-  if (!isCause(cause)) return undefined
-  const kind = parseKind(record["kind"])
-  const model = record["model"]
-  const breakPoint = parseBreak(record["breakPoint"])
-  const appended = parseBreak(record["appended"])
-  const outline = parseOutline(record["outline"])
-  const tree = parseTree(record["tree"])
-  const request = parseRequest(record["request"])
-  const bodies = parseBodies(record["bodies"])
-  return {
-    messageID,
-    at: record["at"] as number,
-    ...(kind === undefined ? {} : { kind }),
-    ...(typeof model === "string" && model.length > 0 ? { model } : {}),
-    prevMessageID,
-    prompt: record["prompt"] as number,
-    hit: record["hit"] as number,
-    hitRate: record["hitRate"] as number,
-    prevPrompt: record["prevPrompt"] as number,
-    prevHit: record["prevHit"] as number,
-    prevHitRate: record["prevHitRate"] as number,
-    dropPp: record["dropPp"] as number,
-    cause,
-    ...(breakPoint === undefined ? {} : { breakPoint }),
-    ...(appended === undefined ? {} : { appended }),
-    ...(outline === undefined ? {} : { outline }),
-    ...(tree === undefined ? {} : { tree }),
-    ...(request === undefined ? {} : { request }),
-    ...(bodies === undefined ? {} : { bodies }),
-  }
-}
-
-/** 输入：任意值；输出：合法归类。 */
-function isCause(value: unknown): value is CacheDropCause {
-  return (
-    value === "system" ||
-    value === "tools" ||
-    value === "params" ||
-    value === "history" ||
-    value === "window" ||
-    value === "append" ||
-    value === "none" ||
-    value === "unknown"
-  )
-}
-
-/** 输入：任意值；输出：合法请求类型或 undefined。 */
-function parseKind(value: unknown): CacheRequestKind | undefined {
-  return value === "primary" ||
-    value === "compaction" ||
-    value === "title" ||
-    value === "generate" ||
-    value === "unknown"
-    ? value
-    : undefined
-}
-
-/** 输入：任意值；输出：合法断点或 undefined。 */
-function parseBreak(value: unknown): CacheDropBreak | undefined {
-  if (typeof value !== "object" || value === null) return undefined
-  const record = value as Record<string, unknown>
-  const segment = record["segment"]
-  const offset = record["offset"]
-  const before = record["before"]
-  const after = record["after"]
-  if (typeof segment !== "string" || segment.length === 0) return undefined
-  if (typeof offset !== "number" || !Number.isFinite(offset) || offset < 0) return undefined
-  if (typeof before !== "string" || typeof after !== "string") return undefined
-  return { segment, offset, before, after }
-}
-
-/** 输入：任意值；输出：合法轮廓或 undefined；空数组视为缺省。 */
-function parseOutline(value: unknown): readonly CacheDropSegment[] | undefined {
-  if (!Array.isArray(value)) return undefined
-  const segments: CacheDropSegment[] = []
-  for (const item of value) {
-    if (typeof item !== "object" || item === null) continue
-    const record = item as Record<string, unknown>
-    const key = record["key"]
-    const chars = record["chars"]
-    if (typeof key !== "string" || key.length === 0) continue
-    if (typeof chars !== "number" || !Number.isFinite(chars) || chars < 0) continue
-    segments.push({ key, chars })
-  }
-  return segments.length === 0 ? undefined : segments
-}
-
-/** 输入：任意值；输出：合法结构树或 undefined；非法节点直接丢弃该分支。 */
-function parseTree(value: unknown, depth = 0): readonly CacheDropNode[] | undefined {
-  if (depth > 8 || !Array.isArray(value)) return undefined
-  const nodes: CacheDropNode[] = []
-  for (const item of value) {
-    if (typeof item !== "object" || item === null) continue
-    const record = item as Record<string, unknown>
-    const key = record["key"]
-    const chars = record["chars"]
-    if (typeof key !== "string" || key.length === 0) continue
-    if (typeof chars !== "number" || !Number.isFinite(chars) || chars < 0) continue
-    const children = parseTree(record["children"], depth + 1)
-    const text = record["text"]
-    const truncated = record["truncated"]
-    nodes.push({
-      key,
-      chars,
-      ...(typeof text === "string" ? { text } : {}),
-      ...(typeof truncated === "boolean" ? { truncated } : {}),
-      ...(children === undefined ? {} : { children }),
-    })
-  }
-  return nodes.length === 0 ? undefined : nodes
-}
-
-/** 输入：任意值；输出：合法原始请求片段或 undefined。 */
-function parseRequest(value: unknown): CacheDropRequest | undefined {
-  if (typeof value !== "object" || value === null) return undefined
-  const record = value as Record<string, unknown>
-  const segment = record["segment"]
-  const text = record["text"]
-  const truncated = record["truncated"]
-  if (typeof segment !== "string" || segment.length === 0) return undefined
-  if (typeof text !== "string") return undefined
-  if (typeof truncated !== "boolean") return undefined
-  return { segment, text, truncated }
-}
-
-/** 输入：任意值；输出：合法原文映射（body / previousBody）；全部缺失时 undefined。 */
-function parseBodies(value: unknown): CacheDropBodies | undefined {
-  if (typeof value !== "object" || value === null) return undefined
-  const record = value as Record<string, unknown>
-  const textOf = (key: string): string | undefined => {
-    const item = record[key]
-    return typeof item === "string" && item.length > 0 ? item : undefined
-  }
-  const body = textOf("body")
-  const previousBody = textOf("previousBody")
-  const bodies: CacheDropBodies = {
-    ...(body === undefined ? {} : { body }),
-    ...(previousBody === undefined ? {} : { previousBody }),
-  }
-  return Object.keys(bodies).length === 0 ? undefined : bodies
-}
-
-/**
- * 输入：已有记录 + 新记录 + 上限。
- * 输出：按时间升序、按 messageID 去重、只留最新 maxRecords 条。
- * 预期：同一条消息重试时覆盖旧记录，不重复占额度。
- */
-export function appendCacheDrop(
-  existing: readonly CacheDrop[],
-  drop: CacheDrop,
-  maxRecords: number,
-): readonly CacheDrop[] {
-  const unique = new Map<string, CacheDrop>()
-  for (const item of existing) unique.set(item.messageID, item)
-  unique.set(drop.messageID, drop)
-  return [...unique.values()]
-    .sort((left, right) => left.at - right.at || left.messageID.localeCompare(right.messageID))
-    .slice(-Math.max(1, maxRecords))
-}
-
-/** 输入：两条记录；输出：是否完全一致；用于避免无变化时重复写盘。 */
-export function cacheDropsEqual(left: readonly CacheDrop[], right: readonly CacheDrop[]): boolean {
-  if (left.length !== right.length) return false
-  return left.every((drop, index) => {
-    const other = right[index]
-    if (other === undefined) return false
-    return drop.messageID === other.messageID && drop.at === other.at && drop.dropPp === other.dropPp
-  })
 }

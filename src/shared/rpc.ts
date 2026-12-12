@@ -2,7 +2,7 @@ import type { Rpc } from "@opencode/plugin/rpc"
 
 import type { SummaryBlock } from "./blocks.ts"
 import type { CacheSample } from "./cache.ts"
-import type { CacheDrop } from "./cache-drops.ts"
+import type { CacheDrop, CacheDropBodies } from "./cache-drops.ts"
 import type { Settings } from "./settings.ts"
 import type { ContextStats } from "./stats.ts"
 
@@ -70,6 +70,7 @@ const SettingsProperties = {
   cacheDropsEnabled: { type: "boolean" },
   cacheDropsThreshold: { type: "number" },
   cacheDropsMaxRecords: { type: "number" },
+  cacheDropsIgnoreAppend: { type: "boolean" },
   cacheDropsExpanded: { type: "boolean" },
   showCacheDrops: { type: "boolean" },
   enabled: { type: "boolean" },
@@ -405,8 +406,29 @@ const CacheHistoryOutputJson = {
   properties: {
     samples: { type: "array", items: CacheSampleJson },
     drops: { type: "array", items: CacheDropJson },
+    migrating: { type: "boolean" },
   },
   required: ["samples", "drops"],
+  additionalProperties: false,
+} as const
+
+/** 单条突变记录的完整报文；只由弹窗按需请求，不随侧栏列表下发。 */
+const CacheDropBodiesInputJson = {
+  type: "object",
+  properties: {
+    sessionID: { type: "string" },
+    messageID: { type: "string" },
+  },
+  required: ["sessionID", "messageID"],
+  additionalProperties: false,
+} as const
+
+const CacheDropBodiesOutputJson = {
+  type: "object",
+  properties: {
+    body: { type: "string" },
+    previousBody: { type: "string" },
+  },
   additionalProperties: false,
 } as const
 
@@ -451,6 +473,7 @@ export const ContextRpc: Rpc.PortableDefinition = {
     blocksGet: { input: SessionInputJson, output: BlocksOutputJson },
     blockUpdate: { input: BlockUpdateInputJson, output: BlockUpdateOutputJson },
     cacheHistoryGet: { input: SessionInputJson, output: CacheHistoryOutputJson },
+    cacheDropBodiesGet: { input: CacheDropBodiesInputJson, output: CacheDropBodiesOutputJson },
     nativeCompactionDisable: {
       input: NativeCompactionDisableInputJson,
       output: NativeCompactionDisableOutputJson,
@@ -523,7 +546,15 @@ export interface ContextRpcClient {
   cacheHistoryGet(
     input: { readonly sessionID: string },
     options?: { readonly location?: { readonly directory: string } },
-  ): Promise<{ readonly samples: readonly CacheSample[]; readonly drops: readonly CacheDrop[] }>
+  ): Promise<{
+    readonly samples: readonly CacheSample[]
+    readonly drops: readonly CacheDrop[]
+    readonly migrating?: boolean
+  }>
+  cacheDropBodiesGet(
+    input: { readonly sessionID: string; readonly messageID: string },
+    options?: { readonly location?: { readonly directory: string } },
+  ): Promise<CacheDropBodies>
   nativeCompactionDisable(
     input: {
       readonly path: string

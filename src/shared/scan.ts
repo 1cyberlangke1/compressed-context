@@ -14,7 +14,7 @@ export interface ScanStorageLike {
 export async function forEachScannedEntry(
   storage: ScanStorageLike,
   prefix: string,
-  visit: (entry: { key: string; value: unknown }) => Promise<void>,
+  visit: (entry: { key: string; value: unknown }) => void | Promise<void>,
   limit = 100,
 ): Promise<void> {
   if (storage.scan === undefined) return

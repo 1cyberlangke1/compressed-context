@@ -120,6 +120,8 @@ export const DEFAULT_CACHE_DROPS_EXPANDED = true
 export const DEFAULT_SHOW_CACHE_DROPS = true
 /** 缓存突变记录总开关；关闭时不抓请求体、不算差异、不写记录。 */
 export const DEFAULT_CACHE_DROPS_ENABLED = false
+/** 是否忽略「仅追加」造成的突变；默认关闭，默认仍完整记录。 */
+export const DEFAULT_CACHE_DROPS_IGNORE_APPEND = false
 
 /** 服务端关心的压缩设置；TUI 的 Settings 在此基础上加显示项。 */
 export interface CompressionSettings {
@@ -163,6 +165,8 @@ export interface CompressionSettings {
   cacheDropsThreshold: number
   /** 每个会话最多保留多少条突变记录 */
   cacheDropsMaxRecords: number
+  /** 仅追加的请求不记突变（可能是上游缓存问题）；默认关闭 */
+  cacheDropsIgnoreAppend: boolean
 }
 
 /** 允许按模型覆盖的字段；只放 token 相关项，界面与行为项保持全局。 */
@@ -261,6 +265,7 @@ export const DEFAULT_SETTINGS: Settings = {
   cacheDropsEnabled: DEFAULT_CACHE_DROPS_ENABLED,
   cacheDropsThreshold: DEFAULT_CACHE_DROPS_THRESHOLD,
   cacheDropsMaxRecords: DEFAULT_CACHE_DROPS_MAX_RECORDS,
+  cacheDropsIgnoreAppend: DEFAULT_CACHE_DROPS_IGNORE_APPEND,
   cacheDropsExpanded: DEFAULT_CACHE_DROPS_EXPANDED,
   showCacheDrops: DEFAULT_SHOW_CACHE_DROPS,
 }
@@ -602,6 +607,10 @@ export function normalizeSettings(value: Readonly<Record<string, unknown>>): Set
       MAX_CACHE_DROPS_MAX_RECORDS,
       DEFAULT_CACHE_DROPS_MAX_RECORDS,
     ),
+    cacheDropsIgnoreAppend:
+      typeof value["cacheDropsIgnoreAppend"] === "boolean"
+        ? value["cacheDropsIgnoreAppend"]
+        : DEFAULT_CACHE_DROPS_IGNORE_APPEND,
     cacheDropsExpanded:
       typeof value["cacheDropsExpanded"] === "boolean" ? value["cacheDropsExpanded"] : DEFAULT_CACHE_DROPS_EXPANDED,
     showCacheDrops: typeof value["showCacheDrops"] === "boolean" ? value["showCacheDrops"] : DEFAULT_SHOW_CACHE_DROPS,

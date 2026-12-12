@@ -41,6 +41,10 @@ export interface CalibrationState {
   readonly biasPrior?: number
   /** 学习值预测的相对偏差 EMA；旧状态缺字段按 0。 */
   readonly biasLearned?: number
+  /** 先验预测见过的最小 target/pred 上限比；用于把输出往高估方向抬。 */
+  readonly maxRatioPrior?: number
+  /** 学习值预测见过的最小 target/pred 上限比；用于把输出往高估方向抬。 */
+  readonly maxRatioLearned?: number
   /** 是否是用户手填的系数；手填后立刻生效，第一次观测起交回影子判定。 */
   readonly manual?: boolean
 }
@@ -83,9 +87,12 @@ function diagonal(scale: number): number[] {
   return p
 }
 
+/** 缓存先验数组，避免每次观测或校验重复遍历构造。 */
+const PRIOR_ARRAY: readonly number[] = coefsToArray(DEFAULT_BUCKET_COEFS)
+
 /** 无样本时的初始状态：系数等于先验。 */
 export const DEFAULT_CALIBRATION: CalibrationState = {
-  coefs: coefsToArray(DEFAULT_BUCKET_COEFS),
+  coefs: PRIOR_ARRAY,
   p: diagonal(1e-9),
   samples: 0,
   updatedAt: 0,
@@ -93,6 +100,8 @@ export const DEFAULT_CALIBRATION: CalibrationState = {
   emaLearned: 0,
   biasPrior: 0,
   biasLearned: 0,
+  maxRatioPrior: 1,
+  maxRatioLearned: 1,
 }
 
 /** 遗忘因子：越接近 1 越信任历史。 */
@@ -175,8 +184,23 @@ export function parseCalibration(value: unknown): CalibrationState | undefined {
     // 旧状态没有偏差字段：显式补 0，允许后续观测积累出方向。
     biasPrior: readNumber(record["biasPrior"]) ?? 0,
     biasLearned: readNumber(record["biasLearned"]) ?? 0,
+    maxRatioPrior: upperRatio(readNumber(record["maxRatioPrior"])),
+    maxRatioLearned: upperRatio(readNumber(record["maxRatioLearned"])),
     ...(record["manual"] === true ? { manual: true } : {}),
   }
+}
+
+/** 输入：任意值；输出：>=1 的上限比；缺失/坏值按 1。 */
+function upperRatio(value: number | undefined): number {
+  return value !== undefined && Number.isFinite(value) && value > 1 ? value : 1
+}
+
+/** 输入：系数 + 上限比；输出：只放大不缩小的系数。 */
+function scaleCoefs(coefs: BucketCoefs, ratio: number): BucketCoefs {
+  if (ratio <= 1) return coefs
+  const out = {} as Record<BucketName, number>
+  for (const name of BUCKET_NAMES) out[name] = coefs[name] * ratio
+  return out
 }
 
 /** 输入：先验值；输出：该维的合法区间；预期：允许 grow 到两倍多、缩到一半以下。 */
@@ -185,20 +209,48 @@ function bandOf(prior: number): { readonly lo: number; readonly hi: number } {
   return { lo: Math.max(0, prior * 0.5 - 0.05), hi: prior * 2 + 0.1 }
 }
 
+/** 缓存最大条目数，防止多模型长期运行占用过多内存。 */
+const MAX_CACHE_ENTRIES = 128
+
 /** 缓存：键是 `provider/model`。 */
-const cache = new Map<string, { readonly at: number; readonly value: EffectiveCalibration }>()
+const cache = new Map<string, { readonly at: number; readonly normalizedModel: string; readonly value: EffectiveCalibration }>()
 
 /** 输入：模型；输出：缓存里的生效值（可能过期）。 */
 function cached(model: ModelIdentity): EffectiveCalibration | undefined {
-  const hit = cache.get(calibrationKey(model))
+  const key = calibrationKey(model)
+  const hit = cache.get(key)
   if (hit === undefined) return undefined
-  if (Date.now() - hit.at > CACHE_TTL_MS) return undefined
+  if (Date.now() - hit.at > CACHE_TTL_MS) {
+    cache.delete(key)
+    return undefined
+  }
   return hit.value
 }
 
-/** 输入：模型 + 生效值；输出：无；预期：同时刷新缓存。 */
+/** 输入：模型 + 生效值；输出：无；预期：按 LRU 刷新缓存并限制容量上限。 */
 function remember(model: ModelIdentity, value: EffectiveCalibration): void {
-  cache.set(calibrationKey(model), { at: Date.now(), value })
+  const key = calibrationKey(model)
+  cache.delete(key)
+  cache.set(key, { at: Date.now(), normalizedModel: normalizeModelName(model.id), value })
+  while (cache.size > MAX_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value
+    if (oldest === undefined) break
+    cache.delete(oldest)
+  }
+}
+
+/**
+ * 输入：模型 + 是否同时失效共享层。
+ * 输出：无。
+ * 预期：精确层改动只失效本键；共享层改动同时失效所有同名模型缓存，避免跨 provider 读到旧值。
+ */
+function invalidateCache(model: ModelIdentity, includeShared: boolean): void {
+  cache.delete(calibrationKey(model))
+  if (!includeShared) return
+  const target = normalizeModelName(model.id)
+  for (const [key, entry] of cache) {
+    if (entry.normalizedModel === target) cache.delete(key)
+  }
 }
 
 /** 输入：storage + 键；输出：解析后的状态；读盘失败返回 undefined。 */
@@ -226,7 +278,16 @@ export function effectiveCoefsOf(state: CalibrationState): {
       state.emaLearned > 0 &&
       state.emaPrior > 0 &&
       state.emaLearned < state.emaPrior * SWITCH_MARGIN)
-  return usable ? { coefs: learned, source: "learned" } : { coefs: DEFAULT_BUCKET_COEFS, source: "prior" }
+  if (usable) {
+    return {
+      coefs: scaleCoefs(learned, upperRatio(state.maxRatioLearned)),
+      source: "learned",
+    }
+  }
+  return {
+    coefs: scaleCoefs(DEFAULT_BUCKET_COEFS, upperRatio(state.maxRatioPrior)),
+    source: "prior",
+  }
 }
 
 /** 输入：状态 + 来源层；输出：生效值。 */
@@ -328,10 +389,19 @@ export function applyObservation(state: CalibrationState, sample: CalibrationSam
   const predLearned = priceBuckets(sample.buckets, learned)
   const predPrior = priceBuckets(sample.buckets, DEFAULT_BUCKET_COEFS)
   if (predLearned <= 0 || predPrior <= 0) return state
+  // 先记录「真实比预测大」的比例，再做脏观测过滤：
+  // 即使这次偏差大到不能参与系数学习，它仍是低估证据，必须把后续估算抬上去。
+  const maxRatioPrior = Math.max(upperRatio(state.maxRatioPrior), target / predPrior)
+  const maxRatioLearned = Math.max(upperRatio(state.maxRatioLearned), target / predLearned)
+  const ratioState =
+    maxRatioPrior === upperRatio(state.maxRatioPrior) &&
+    maxRatioLearned === upperRatio(state.maxRatioLearned)
+      ? state
+      : { ...state, maxRatioPrior, maxRatioLearned }
   // 对称基准：相对 max(估算,真实)。旧写法相对估算，低估会被放大（真实=估算2倍时判成100%丢掉），
   // 高估被缩小，于是低估模型永远进不来学；对称后低估/高估同幅度一视同仁，真脏观测仍照样丢。
   const skew = Math.abs(predLearned - target) / Math.max(predLearned, target)
-  if (skew > MAX_OBSERVATION_SKEW) return state
+  if (skew > MAX_OBSERVATION_SKEW) return ratioState
 
   // 误差取绝对值用于「谁更准」的切换判定；偏差保留符号供展示是估多了还是估少了。
   const errorLearned = Math.abs(predLearned - target) / target
@@ -345,7 +415,7 @@ export function applyObservation(state: CalibrationState, sample: CalibrationSam
     (state.biasLearned ?? 0) === 0 ? biasLearnedRaw : (state.biasLearned ?? 0) * (1 - EMA_ALPHA) + biasLearnedRaw * EMA_ALPHA
   const biasPrior =
     (state.biasPrior ?? 0) === 0 ? biasPriorRaw : (state.biasPrior ?? 0) * (1 - EMA_ALPHA) + biasPriorRaw * EMA_ALPHA
-
+  // 只记录「真实比预测大」的比例；一旦见过低估就永久把该来源的系数往高抬。
   // RLS：P 是 13×13 协方差，φ 是本次的桶计数向量。
   const p = state.p.slice()
   const pPhi = new Array<number>(DIM).fill(0)
@@ -380,16 +450,15 @@ export function applyObservation(state: CalibrationState, sample: CalibrationSam
 
   // 收缩只作用在本次出现过的桶上；按样本数从强到弱。
   const ridge = Math.max(RIDGE_WEAK, RIDGE_STRONG * (1 - state.samples / RIDGE_RAMP_SAMPLES))
-  const prior = coefsToArray(DEFAULT_BUCKET_COEFS)
   for (let i = 0; i < DIM; i += 1) {
     if ((phi[i] ?? 0) <= 0) continue
     const value = coefs[i] ?? 0
-    coefs[i] = value + ridge * ((prior[i] ?? 0) - value)
+    coefs[i] = value + ridge * ((PRIOR_ARRAY[i] ?? 0) - value)
   }
 
   // 每维夹在「先验的一半到两倍」区间内。
   for (let i = 0; i < DIM; i += 1) {
-    const band = bandOf(prior[i] ?? 0)
+    const band = bandOf(PRIOR_ARRAY[i] ?? 0)
     coefs[i] = Math.min(band.hi, Math.max(band.lo, coefs[i] ?? 0))
   }
 
@@ -402,6 +471,8 @@ export function applyObservation(state: CalibrationState, sample: CalibrationSam
     emaLearned,
     biasPrior,
     biasLearned,
+    maxRatioPrior,
+    maxRatioLearned,
     // 第一次观测起，手填值也要和先验比一比；影子判定接手。
     manual: false,
   }
@@ -430,7 +501,7 @@ export async function recordCalibration(
     if (next === effective.state) return
     const key = effective.scope === "exact" ? calibrationKey(model) : modelCalibrationKey(model)
     await writeLayer(storage, key, next)
-    cache.delete(calibrationKey(model))
+    invalidateCache(model, effective.scope !== "exact")
   })
 }
 
@@ -439,7 +510,7 @@ export function isCoefArrayInRange(values: readonly number[]): boolean {
   if (values.length !== DIM) return false
   for (let i = 0; i < DIM; i += 1) {
     const value = values[i] ?? Number.NaN
-    const band = bandOf(coefsToArray(DEFAULT_BUCKET_COEFS)[i] ?? 0)
+    const band = bandOf(PRIOR_ARRAY[i] ?? 0)
     if (!Number.isFinite(value) || value < band.lo || value > band.hi) return false
   }
   return true
@@ -472,7 +543,7 @@ export async function setManualCalibration(
       // 手填后立刻生效；第一次观测起交给影子判定。
       manual: true,
     })
-    cache.delete(calibrationKey(model))
+    invalidateCache(model, scope === "model")
   })
   return true
 }
@@ -490,7 +561,7 @@ export async function resetCalibration(
     scope === "all"
       ? [calibrationKey(model), modelCalibrationKey(model)]
       : [scope === "exact" ? calibrationKey(model) : modelCalibrationKey(model)]
-  cache.delete(calibrationKey(model))
+  invalidateCache(model, scope !== "exact")
   await withSessionLock(chains, lockKey(model), async () => {
     for (const key of keys) {
       try {

@@ -240,6 +240,7 @@ export const zh: Messages = {
     cacheDropsMaxRecords: "每个会话最多记录",
     cacheDropsMaxRecordsHint: "超过上限时丢弃最旧的记录",
     cacheDropsMaxRecordsInvalid: "请输入 1 ~ 1000 之间的条数",
+    cacheDropsIgnoreAppend: "忽略仅追加的突变",
     submit: "提交",
     language: "语言",
     auto: "自动",

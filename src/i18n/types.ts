@@ -246,6 +246,7 @@ export interface Messages {
     readonly cacheDropsMaxRecords: string
     readonly cacheDropsMaxRecordsHint: string
     readonly cacheDropsMaxRecordsInvalid: string
+    readonly cacheDropsIgnoreAppend: string
     readonly submit: string
     readonly language: string
     readonly auto: string

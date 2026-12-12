@@ -59,6 +59,7 @@ describe("initialSettings / normalizeSettings", () => {
       cacheDropsEnabled: false,
       cacheDropsThreshold: 10,
       cacheDropsMaxRecords: 100,
+      cacheDropsIgnoreAppend: false,
       cacheDropsExpanded: true,
       showCacheDrops: true,
     })

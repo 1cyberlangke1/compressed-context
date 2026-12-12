@@ -14,13 +14,26 @@ import type { CacheSample } from "../shared/cache.ts"
 import {
   diffRequests,
   dropPercent,
-  outlineFromBody,
+  outlineAndTreeFromBody,
   requestPreview,
-  treeFromBody,
   type CacheDrop,
   type CacheRequestKind,
   type RequestDiff,
 } from "../shared/cache-drops.ts"
+
+/** 追踪器最多在内存中保留的会话数；防止长期运行保留上百份超大请求体导致内存膨胀。 */
+export const MAX_TRACKED_SESSIONS = 32
+
+/** 输入：Map + 键 + 值 + 容量上限；输出：无；预期：按 LRU 刷新键顺序并淘汰最旧条目。 */
+function setBounded<V>(map: Map<string, V>, key: string, value: V, max: number): void {
+  map.delete(key)
+  map.set(key, value)
+  while (map.size > max) {
+    const oldest = map.keys().next().value
+    if (oldest === undefined) break
+    map.delete(oldest)
+  }
+}
 
 /** 抓到的上游原始请求；messageID 要等 usage 才能确定。 */
 export interface CapturedRequest {
@@ -56,20 +69,21 @@ export interface DropTracker {
   size(): number
 }
 
-/** 输入：无；输出：新的独立追踪器。预期：测试用，生产走 `dropTracker()`。 */
-export function createDropTracker(): DropTracker {
+/** 输入：可选会话容量上限；输出：新的独立追踪器。预期：LRU 淘汰防止内存无限增长；生产走 `dropTracker()`。 */
+export function createDropTracker(maxSessions: number = MAX_TRACKED_SESSIONS): DropTracker {
+  const limit = Math.max(1, maxSessions)
   const pending = new Map<string, CapturedRequest>()
   const previous = new Map<string, ConsumedRequest>()
   return {
     capture(sessionID, request) {
-      pending.set(sessionID, request)
+      setBounded(pending, sessionID, request, limit)
     },
     consume(sessionID, messageID) {
       const current = pending.get(sessionID)
       pending.delete(sessionID)
       const prev = previous.get(sessionID)
       // 只在抓到报文时推进 previous，避免把「没抓到的空轮」当成新基准。
-      if (current !== undefined) previous.set(sessionID, { ...current, messageID })
+      if (current !== undefined) setBounded(previous, sessionID, { ...current, messageID }, limit)
       return {
         ...(current === undefined ? {} : { current }),
         ...(prev === undefined ? {} : { previous: prev }),
@@ -150,18 +164,20 @@ export function planCacheDrop(input: {
 function comparePair(pair: RequestPair): RequestDiff {
   const current = pair.current
   if (current === undefined) return { cause: "unknown", outline: [], tree: [] }
-  const outline = outlineFromBody(current.body)
   const previous = pair.previous
   if (previous === undefined) {
-    return { cause: "unknown", outline, tree: treeFromBody(current.body), request: requestPreview(current.body) }
+    const parsed = outlineAndTreeFromBody(current.body)
+    return { cause: "unknown", outline: parsed.outline, tree: parsed.tree, request: requestPreview(current.body) }
   }
   const diff = diffRequests(previous.body, current.body)
+  const fallback =
+    diff.outline.length === 0 || diff.tree.length === 0 ? outlineAndTreeFromBody(current.body) : undefined
   return {
     cause: diff.cause,
     ...(diff.breakPoint === undefined ? {} : { breakPoint: diff.breakPoint }),
     ...(diff.appended === undefined ? {} : { appended: diff.appended }),
-    outline: diff.outline.length === 0 ? outline : diff.outline,
-    tree: diff.tree.length === 0 ? treeFromBody(current.body) : diff.tree,
+    outline: diff.outline.length === 0 ? (fallback?.outline ?? []) : diff.outline,
+    tree: diff.tree.length === 0 ? (fallback?.tree ?? []) : diff.tree,
     request: diff.request ?? requestPreview(current.body),
   }
 }

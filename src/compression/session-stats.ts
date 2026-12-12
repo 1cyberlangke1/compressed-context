@@ -85,11 +85,25 @@ export interface RecomputeStatsOptions {
   readonly summaryOverride?: string | undefined
 }
 
+/** 输入：前后两份统计；输出：七类计数与总量是否完全一致（忽略时间戳）。 */
+function sameStatsValues(left: ContextStats, right: ContextStats): boolean {
+  return (
+    left.system === right.system &&
+    left.tools === right.tools &&
+    left.tool === right.tool &&
+    left.text === right.text &&
+    left.recent === right.recent &&
+    left.summaries === right.summaries &&
+    left.media === right.media &&
+    left.estimatedTotal === right.estimatedTotal
+  )
+}
+
 /**
  * 输入：服务端插件上下文 + sessionID + 可选覆盖参数。
  * 输出：重算后的 ContextStats（失败或会话已删除时 undefined）。
- * 预期：在 compaction 结束、消息回退或块编辑后立即更新 session metadata，
- *       不必等到下一次 LLM 请求触发 context 钩子。
+ * 预期：在 compaction 结束、消息回退或块编辑后立即更新 session metadata；
+ *       若所有计数均未变化且无摘要覆盖，则跳过无意义的 metadata 写盘与事件广播。
  */
 export async function recomputeSessionStats(
   ctx: Plugin.Context,
@@ -121,10 +135,14 @@ export async function recomputeSessionStats(
     },
     Date.now(),
   )
-  try {
-    await updateSessionMetadata(ctx, sessionID, (metadata) => mergeMetadata(metadata, stats))
-  } catch {
-    // metadata 更新失败仍返回重算结果供 RPC 直接使用
+  const shouldWrite =
+    options?.summaryOverride !== undefined || previous === undefined || !sameStatsValues(previous, stats)
+  if (shouldWrite) {
+    try {
+      await updateSessionMetadata(ctx, sessionID, (metadata) => mergeMetadata(metadata, stats))
+    } catch {
+      // metadata 更新失败仍返回重算结果供 RPC 直接使用
+    }
   }
   return stats
 }

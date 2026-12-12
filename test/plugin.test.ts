@@ -102,18 +102,13 @@ const emptyContext = {
 }
 
 describe("服务端插件入口", () => {
-  it("setup 注册 context / compaction / generate / http 钩子与 compress / decompress 工具", async () => {
+  it("setup 注册 context / compaction / generate 钩子与 compress / decompress 工具", async () => {
     const { ctx, hooks, tools } = createFakeContext()
 
     await plugin.setup(ctx)
 
-    expect(hooks.map((hook) => hook.name)).toEqual([
-      "context",
-      "compaction",
-      "generate",
-      "http.request",
-      "http.response",
-    ])
+    // http 钩子按 cacheDropsEnabled 懒注册：默认关闭时不应给每次模型请求增加克隆开销。
+    expect(hooks.map((hook) => hook.name)).toEqual(["context", "compaction", "generate"])
     expect(tools).toEqual(["compress", "decompress", "checkpoint_tree"])
   })
 
@@ -161,13 +156,15 @@ describe("服务端插件入口", () => {
     })
 
     await vi.waitFor(() => {
-      expect(data.get("cache:history:ses_test")).toBeDefined()
+      expect(data.get("cache:samples:ses_test")).toBeDefined()
     })
-    const history = data.get("cache:history:ses_test") as {
-      readonly samples: readonly { readonly input: number; readonly cached: number; readonly hitRate: number }[]
-    }
-    expect(history.samples).toHaveLength(1)
-    expect(history.samples[0]).toMatchObject({ input: 100, cached: 90, hitRate: 90 })
+    const samples = data.get("cache:samples:ses_test") as readonly {
+      readonly input: number
+      readonly cached: number
+      readonly hitRate: number
+    }[]
+    expect(samples).toHaveLength(1)
+    expect(samples[0]).toMatchObject({ input: 100, cached: 90, hitRate: 90 })
   })
 
   it("context 钩子把统计合并进 session metadata", async () => {
