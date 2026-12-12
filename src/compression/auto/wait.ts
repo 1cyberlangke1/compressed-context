@@ -1,0 +1,77 @@
+import type { Plugin } from "@opencode/plugin"
+
+import { endCompactionRequest, isCompactionInFlight, tryBeginCompactionRequest } from "../inflight.ts"
+import { loadState } from "../state.ts"
+
+/** 入队后等待压缩完成的最大时长；OpenCode 原生压缩在 step 循环里同步等，这里对齐该语义。 */
+export const COMPACTION_WAIT_MS = 5 * 60_000
+/** pending 已生成后，等事件转正的额外窗口；事件丢失时不至于卡满 5 分钟。 */
+const COMPACTION_COMMIT_WAIT_MS = 10_000
+/** 等待轮询初始间隔与上限；早期快检，长等待轻度退避以减少无效存储读取。 */
+const COMPACTION_POLL_INITIAL_MS = 150
+const COMPACTION_POLL_MAX_MS = 400
+/** 钩子从头到尾未接手时的放行判定时长。 */
+const COMPACTION_HANDOFF_GRACE_MS = 600
+
+/**
+ * 输入：服务端上下文 + sessionID + 入队前的 state 快照。
+ * 输出：无。
+ * 预期：阻塞直到该次 compaction 落地——blocks 增多、lastError 出现或变化、或等待超时。
+ *       超时不抛错，放行请求；失败由调用方的 catch 记进 lastError。
+ */
+export async function waitForCompaction(
+  ctx: Plugin.Context,
+  sessionID: string,
+  before: { blocks: number; lastError: string | undefined },
+): Promise<void> {
+  const started = Date.now()
+  const deadline = started + COMPACTION_WAIT_MS
+  let pendingSince: number | undefined
+  let sawInFlight = false
+  let pollMs = COMPACTION_POLL_INITIAL_MS
+  while (Date.now() < deadline) {
+    const state = await loadState(ctx.storage, sessionID)
+    const settled = state.blocks.length > before.blocks
+    const failed = state.lastError !== undefined && state.lastError !== before.lastError
+    if (settled || failed) {
+      // 钩子的 finally 可能还没清 in-flight；等它清掉再放行。
+      while (isCompactionInFlight(sessionID) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, COMPACTION_POLL_INITIAL_MS))
+      }
+      return
+    }
+    if (isCompactionInFlight(sessionID)) {
+      sawInFlight = true
+    } else if (!sawInFlight && Date.now() - started > COMPACTION_HANDOFF_GRACE_MS) {
+      // 钩子从头到尾没接手（宿主拒绝空压缩、别的实例已处理）：立刻放行，
+      // 否则会占着发起权、并把该会话的事件队列串行阻塞 5 分钟。
+      return
+    }
+    if (state.pending !== undefined) {
+      pendingSince ??= Date.now()
+      if (Date.now() - pendingSince > COMPACTION_COMMIT_WAIT_MS) return
+    }
+    await new Promise((resolve) => setTimeout(resolve, pollMs))
+    if (sawInFlight) pollMs = Math.min(COMPACTION_POLL_MAX_MS, pollMs + 50)
+  }
+}
+
+/**
+ * 输入：服务端上下文 + sessionID + 可选压缩前快照。
+ * 输出：是否真的发起了 compaction。
+ * 预期：抢到发起权才入队；失败原样抛给调用方记录，finally 一定释放发起权。
+ */
+export async function requestCompaction(
+  ctx: Plugin.Context,
+  sessionID: string,
+  before?: { blocks: number; lastError: string | undefined },
+): Promise<boolean> {
+  if (!tryBeginCompactionRequest(sessionID)) return false
+  try {
+    await ctx.session.compact({ sessionID })
+    if (before !== undefined) await waitForCompaction(ctx, sessionID, before)
+    return true
+  } finally {
+    endCompactionRequest(sessionID)
+  }
+}
