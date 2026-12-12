@@ -8,7 +8,7 @@
  */
 
 import type { Context } from "@opencode/plugin/tui/context"
-import { createMemo, For, Show } from "solid-js"
+import { createMemo, createSignal, For, Show } from "solid-js"
 
 import { resolveMessages } from "../../i18n/index.ts"
 import type { CacheDrop, CacheDropBodies } from "../../shared/cache-drops.ts"
@@ -43,6 +43,8 @@ export function DropCompare(props: {
   readonly onBack: () => void
 }) {
   const theme = props.context.theme
+  const [hovered, setHovered] = createSignal(false)
+  const escColor = () => (hovered() ? theme.text.feedback.error.base : theme.text.muted)
 
   const viewportHeight = createMemo(() => {
     const height = props.context.renderer.height
@@ -93,8 +95,8 @@ export function DropCompare(props: {
     const limit = Number.isFinite(terminal) && terminal > 0 ? terminal - 2 : DIALOG_WIDTH
     return Math.max(40, Math.min(DIALOG_WIDTH, limit) - 6)
   })
-  /** 每栏宽度：弹窗一半减去中间分隔线。 */
-  const columnWidth = createMemo(() => Math.max(20, Math.floor((dialogWidth() - 1) / 2)))
+  /** 每栏宽度：弹窗一半减去中间竖线（1）与左右两个 gap（共 3），确保两栏总宽不溢出弹窗。 */
+  const columnWidth = createMemo(() => Math.max(20, Math.floor((dialogWidth() - 3) / 2)))
 
   /** 输入：行；输出：该行颜色。预期：相同绿色、不同红色。 */
   const rowColor = (row: LineDiffRow): Context["theme"]["text"]["base"] =>
@@ -143,29 +145,38 @@ export function DropCompare(props: {
 
   return (
     <box flexDirection="column" width="100%" height={fixedHeight()} flexShrink={0} gap={1}>
-      <box flexDirection="row" height={1} flexShrink={0} flexWrap="no-wrap">
-        <text fg={theme.text.base} wrapMode="none" flexShrink={0}>
-          {`${props.copy.drops.compareTitle}  -${props.drop.dropPp.toFixed(1)}pp  ·  ${props.copy.drops.kind[props.drop.kind ?? "unknown"]}  ·  ${props.copy.drops.causeIcon[props.drop.cause]} ${props.copy.drops.cause[props.drop.cause]}  ·  `}
+      <box flexDirection="row" justifyContent="space-between" gap={1} height={1} flexShrink={0} flexWrap="no-wrap">
+        <text fg={theme.text.base} wrapMode="none">
+          {`${props.copy.drops.compareTitle}  -${props.drop.dropPp.toFixed(1)}pp  ·  ${props.copy.drops.kind[props.drop.kind ?? "unknown"]}  ·  ${props.copy.drops.causeIcon[props.drop.cause]} ${props.copy.drops.cause[props.drop.cause]}`}
         </text>
-        <box onMouseUp={props.onBack}>
-          <text fg={theme.text.muted} wrapMode="none">
-            {props.copy.drops.closeLabel}
-          </text>
-        </box>
+        <text
+          fg={escColor()}
+          flexShrink={0}
+          wrapMode="none"
+          onMouseOver={() => {
+            setHovered(true)
+          }}
+          onMouseOut={() => {
+            setHovered(false)
+          }}
+          onMouseUp={props.onBack}
+        >
+          {props.copy.drops.closeLabel}
+        </text>
       </box>
 
       <Show
         when={rows().length > 0}
         fallback={<text fg={theme.text.feedback.warning.base}>{props.copy.drops.fileMissing}</text>}
       >
-        <box flexDirection="row" gap={1} height={1}>
+        <box flexDirection="row" gap={1} height={1} flexShrink={0}>
           <text fg={theme.text.feedback.success.base} width={columnWidth()} flexShrink={0}>
             {props.copy.drops.prevColumn}
           </text>
           <text fg={theme.text.muted} width={1} flexShrink={0}>
             {"│"}
           </text>
-          <text fg={theme.text.feedback.success.base} flexShrink={0}>
+          <text fg={theme.text.feedback.success.base} width={columnWidth()} flexShrink={0}>
             {props.copy.drops.curColumn}
           </text>
         </box>
