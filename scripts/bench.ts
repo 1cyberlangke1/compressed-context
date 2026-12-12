@@ -13,6 +13,7 @@ import { join, resolve } from "node:path"
 import { performance } from "node:perf_hooks"
 
 import plugin from "../src/index.ts"
+import { rememberPromptTokens } from "../src/compression/auto.ts"
 import { dropTracker } from "../src/compression/cache-drops.ts"
 import {
   cacheDropBodiesKey,
@@ -371,6 +372,36 @@ async function runBench() {
     ctxTimes.sort((a, b) => a - b)
     const contextCounters = { ...counters }
 
+    // 同一个 40 次 context 基准: 预置最近 step 的真实 prompt, 验证热路径不再读 session.context。
+    Object.assign(counters, {
+      storageGet: 0,
+      storageSet: 0,
+      storageSetBytes: 0,
+      sessionGet: 0,
+      sessionContext: 0,
+      sessionUpdate: 0,
+      modelList: 0,
+    })
+    rememberPromptTokens(ctx as never, "ses_bench", {
+      input: 50_000,
+      cache: { read: 0, write: 0 },
+    })
+    const cachedTimes: number[] = []
+    for (let i = 0; i < 40; i += 1) {
+      const s = performance.now()
+      const event = {
+        sessionID: "ses_bench",
+        model: { providerID: "anthropic", id: "claude-sonnet" },
+        system: conv.system,
+        tools: { ...conv.tools },
+        messages: [...conv.messages],
+      }
+      for (const fn of ctxHooks) await fn(event)
+      cachedTimes.push(performance.now() - s)
+    }
+    cachedTimes.sort((a, b) => a - b)
+    const cachedContextCounters = { ...counters }
+
     // 4. 20 次只读 statsGet RPC（无上下文变化）
     Object.assign(counters, {
       storageGet: 0,
@@ -580,6 +611,14 @@ async function runBench() {
         sessionGet: contextCounters.sessionGet,
         sessionContext: contextCounters.sessionContext,
         sessionUpdate: contextCounters.sessionUpdate,
+      },
+      contextHook40Cached: {
+        avgMs: round(cachedTimes.reduce((a, b) => a + b, 0) / cachedTimes.length),
+        p95Ms: round(percentile(cachedTimes, 95)),
+        storageGet: cachedContextCounters.storageGet,
+        storageSet: cachedContextCounters.storageSet,
+        sessionGet: cachedContextCounters.sessionGet,
+        sessionContext: cachedContextCounters.sessionContext,
       },
       statsGet20: {
         totalMs: round(statsMs),
