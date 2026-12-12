@@ -1,0 +1,236 @@
+/**
+ * 请求报文的 JSON 结构提取。
+ *
+ * 输入：原始请求体字符串或已解析的 JSON 值。
+ * 输出：结构树、段轮廓、段原文与路径取值；解析失败时为空集合或 undefined。
+ * 预期：每份报文只反序列化一次；键序规范化，避免序列化差异误判为前缀断点。
+ */
+
+import {
+  NODE_TEXT_MAX_CHARS,
+  REQUEST_TEXT_MAX_CHARS,
+  TREE_MAX_DEPTH,
+  TREE_MAX_NODES,
+  TREE_TEXT_BUDGET,
+  type CacheDropNode,
+  type CacheDropRequest,
+  type CacheDropSegment,
+} from "./cache-drops-types.ts"
+import { codePointLength, sliceCodePoints } from "./cache-drops-text.ts"
+
+/**
+ * 请求体的一个顶层字段。
+ * 数组按元素拆成多段（`messages[3]`），其余字段整体一段（`system` / `temperature`）。
+ */
+export interface Field {
+  readonly key: string
+  readonly array: boolean
+  readonly items: readonly string[]
+}
+
+/** 输入：原始请求体；输出：顶层 JSON 对象，不是对象或解析失败时 undefined。 */
+export function parseJsonObject(body: string): Record<string, unknown> | undefined {
+  let value: unknown
+  try {
+    value = JSON.parse(body)
+  } catch {
+    return undefined
+  }
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined
+  return value as Record<string, unknown>
+}
+
+/**
+ * 输入：任意 JSON 值。
+ * 输出：键按字典序排列的规范字符串。
+ * 预期：同一对象不同键顺序得到同一字符串，避免把序列化差异误判成前缀断点。
+ */
+export function canonicalJson(value: unknown): string {
+  if (value === undefined) return "null"
+  if (value === null || typeof value !== "object") return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`
+  const record = value as Record<string, unknown>
+  const keys = Object.keys(record).sort()
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(",")}}`
+}
+
+/**
+ * 输入：任意 JSON 值 + 当前层级 + 剩余节点预算 + 剩余原文预算。
+ * 输出：这一层的子节点；没有子节点时返回 undefined。
+ * 预期：按 JSON 实际嵌套层级生成，数组元素键是 `[i]`，对象用字段名；
+ *       叶子存一份截断原文，供弹窗里点开查看；每个节点只序列化一次。
+ */
+function childNodes(
+  value: unknown,
+  depth: number,
+  budget: { left: number },
+  textBudget: { left: number },
+): readonly CacheDropNode[] | undefined {
+  if (depth >= TREE_MAX_DEPTH || budget.left <= 0) return undefined
+  const entries: readonly (readonly [string, unknown])[] = Array.isArray(value)
+    ? value.map((item, index) => [`[${index.toString()}]`, item] as const)
+    : typeof value === "object" && value !== null
+      ? Object.entries(value as Record<string, unknown>)
+      : []
+  if (entries.length === 0) return undefined
+  const nodes: CacheDropNode[] = []
+  for (const [key, item] of entries) {
+    if (budget.left <= 0) break
+    budget.left -= 1
+    const children = childNodes(item, depth + 1, budget, textBudget)
+    const full = canonicalJson(item)
+    const chars = codePointLength(full)
+    if (children !== undefined) {
+      nodes.push({ key, chars, children })
+      continue
+    }
+    const text = leafTextFromJson(full, chars, textBudget)
+    nodes.push({
+      key,
+      chars,
+      ...(text === undefined ? {} : { text: text.text, truncated: text.truncated }),
+    })
+  }
+  return nodes.length === 0 ? undefined : nodes
+}
+
+/** 输入：已规范化的 JSON 文本 + 码点数 + 剩余原文预算；输出：截断后的原文；预算用完时 undefined。 */
+function leafTextFromJson(
+  full: string,
+  totalChars: number,
+  budget: { left: number },
+): { text: string; truncated: boolean } | undefined {
+  if (budget.left <= 0) return undefined
+  const size = Math.min(totalChars, NODE_TEXT_MAX_CHARS, budget.left)
+  budget.left -= size
+  const sliced = sliceCodePoints(full, 0, size)
+  return { text: sliced.text, truncated: size < totalChars }
+}
+
+/** 输入：已解析的 JSON 顶层对象；输出：结构树。 */
+export function treeFromObject(record: Record<string, unknown>): readonly CacheDropNode[] {
+  return childNodes(record, 0, { left: TREE_MAX_NODES }, { left: TREE_TEXT_BUDGET }) ?? []
+}
+
+/** 输入：原始请求体；输出：按 JSON 层级展开的结构树；解析失败时为空数组。 */
+export function treeFromBody(body: string): readonly CacheDropNode[] {
+  const record = parseJsonObject(body)
+  return record === undefined ? [] : treeFromObject(record)
+}
+
+/**
+ * 输入：已解析的顶层 JSON 对象。
+ * 输出：按顶层字段出现顺序拆开的段。
+ * 预期：数组逐元素、其余字段整体一段，任意厂商请求形状都能拆。
+ */
+export function fieldsFromObject(record: Record<string, unknown>): readonly Field[] {
+  return Object.entries(record).map(([key, item]) =>
+    Array.isArray(item)
+      ? { key, array: true, items: item.map(canonicalJson) }
+      : { key, array: false, items: [canonicalJson(item)] },
+  )
+}
+
+/** 输入：顶层字段；输出：请求结构轮廓（段标识 + 字符数）。 */
+export function outlineOf(fields: readonly Field[]): readonly CacheDropSegment[] {
+  const segments: CacheDropSegment[] = []
+  for (const field of fields) {
+    if (!field.array) {
+      segments.push({ key: field.key, chars: codePointLength(field.items[0] ?? "") })
+      continue
+    }
+    field.items.forEach((text, index) => {
+      segments.push({ key: `${field.key}[${index.toString()}]`, chars: codePointLength(text) })
+    })
+  }
+  return segments
+}
+
+/** 输入：段标识 + 原文；输出：截断后的原始请求片段。 */
+export function requestOf(segment: string, text: string): CacheDropRequest {
+  const sliced = sliceCodePoints(text, 0, REQUEST_TEXT_MAX_CHARS)
+  return {
+    segment,
+    text: sliced.text,
+    truncated: sliced.truncated,
+  }
+}
+
+/** 输入：原始请求体；输出：请求结构轮廓；解析失败时为空数组。 */
+export function outlineFromBody(body: string): readonly CacheDropSegment[] {
+  const record = parseJsonObject(body)
+  return record === undefined ? [] : outlineOf(fieldsFromObject(record))
+}
+
+/**
+ * 输入：原始请求体。
+ * 输出：单次 `JSON.parse` 同时生成的结构轮廓与结构树。
+ * 预期：供对比路径降级回退使用，避免同一报文重复反序列化。
+ */
+export function outlineAndTreeFromBody(body: string): {
+  readonly outline: readonly CacheDropSegment[]
+  readonly tree: readonly CacheDropNode[]
+} {
+  const record = parseJsonObject(body)
+  if (record === undefined) return { outline: [], tree: [] }
+  return {
+    outline: outlineOf(fieldsFromObject(record)),
+    tree: treeFromObject(record),
+  }
+}
+
+/** 输入：整段原始请求；输出：可直接展示的请求片段；用于没有断点的 unknown 记录。 */
+export function requestPreview(body: string, segment = "request"): CacheDropRequest {
+  return requestOf(segment, body)
+}
+
+/**
+ * 输入：原始请求体 + 段标识（`system` / `messages[7]`）。
+ * 输出：该段的规范 JSON；找不到段或报文不是 JSON 时返回 undefined。
+ * 预期：对比视图拿两份同一段标识的原文做行级差异。
+ */
+export function segmentTextOf(body: string, segment: string): string | undefined {
+  const record = parseJsonObject(body)
+  if (record === undefined) return undefined
+  const match = /^(.*)\[(\d+)\]$/.exec(segment)
+  const key = match === null ? segment : (match[1] ?? "")
+  const index = match === null ? undefined : Number(match[2])
+  if (!Object.prototype.hasOwnProperty.call(record, key)) return undefined
+  const value = record[key]
+  if (Array.isArray(value)) {
+    const targetIndex = index ?? 0
+    if (targetIndex < 0 || targetIndex >= value.length) return undefined
+    return canonicalJson(value[targetIndex])
+  }
+  if (index !== undefined && index !== 0) return undefined
+  return canonicalJson(value)
+}
+
+/**
+ * 输入：JSON 值 + 键路径（对象用字段名，数组用 `[i]`）。
+ * 输出：路径命中的值与是否找到。
+ * 预期：任何一段缺失都返回未找到，不抛异常。
+ */
+export function valueAtPath(
+  root: unknown,
+  path: readonly string[],
+): { readonly ok: boolean; readonly value?: unknown } {
+  let current: unknown = root
+  for (const key of path) {
+    if (Array.isArray(current)) {
+      const match = /^\[(\d+)\]$/.exec(key)
+      const index = match === null ? Number.NaN : Number(match[1])
+      if (!Number.isInteger(index) || index < 0 || index >= current.length) return { ok: false }
+      current = current[index]
+      continue
+    }
+    if (typeof current === "object" && current !== null) {
+      const record = current as Record<string, unknown>
+      if (!Object.prototype.hasOwnProperty.call(record, key)) return { ok: false }
+      current = record[key]
+      continue
+    }
+    return { ok: false }
+  }
+  return { ok: true, value: current }
+}

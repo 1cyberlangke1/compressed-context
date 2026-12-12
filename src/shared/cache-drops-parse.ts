@@ -15,7 +15,7 @@ import type {
   CacheDropRequest,
   CacheDropSegment,
   CacheRequestKind,
-} from "./cache-drops.ts"
+} from "./cache-drops-types.ts"
 
 /** 输入：上一轮与这一轮的命中率（0..100）；输出：跌幅（百分点），保留两位小数。 */
 export function dropPercent(prevHitRate: number, hitRate: number): number {
