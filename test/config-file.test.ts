@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, it } from "vitest"
@@ -54,6 +54,7 @@ describe("config-file 末尾 NUL 自愈", () => {
     const reread = await readMergedConfig([path])
     expect(reread.errors).toEqual([])
     expect(reread.values["triggerPercent"]).toBe(70)
+    expect((await readdir(directory)).filter((name) => name.endsWith(".tmp"))).toEqual([])
   })
 
   it("removeConfigValues 在带 NUL 的文件上也能工作", async () => {

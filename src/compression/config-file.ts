@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { copyFile, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises"
+import { chmod, mkdir, open, readFile, rename, rm, stat } from "node:fs/promises"
 import { dirname } from "node:path"
 import { applyEdits, modify, parse, printParseErrorCode, type ParseError } from "jsonc-parser"
 
@@ -204,6 +204,8 @@ export async function removeConfigValues(
   for (const keyPath of paths) {
     text = applyEdits(text, modify(text, [...keyPath], undefined, { formattingOptions: { insertSpaces: true, tabSize: 2 } }))
   }
+  const validated = parseConfig(text, path)
+  if (validated.error !== undefined) return { ok: false, error: validated.error.message }
   return writeTextAtomic(path, text)
 }
 
@@ -227,6 +229,8 @@ export async function writeConfigValues(path: string, patch: ConfigValues): Prom
       }),
     )
   }
+  const validated = parseConfig(text, path)
+  if (validated.error !== undefined) return { ok: false, error: validated.error.message }
   return writeTextAtomic(path, text)
 }
 
@@ -236,26 +240,54 @@ export async function writeConfigValues(path: string, patch: ConfigValues): Prom
  *       写完读回比对做完整性校验，不一致时直接覆写重试一次，仍失败就报错，绝不静默留下坏文件。
  */
 async function writeTextAtomic(path: string, text: string): Promise<ConfigWriteResult> {
-  try {
-    await mkdir(dirname(path), { recursive: true })
+  for (let attempt = 0; attempt < 2; attempt += 1) {
     const temp = `${path}.${process.pid.toString()}.${randomUUID()}.tmp`
-    await writeFile(temp, text, "utf8")
     try {
-      await renameWithRetry(temp, path)
-    } catch {
-      // rename 被持续占用拒绝时退回复制：非原子，但下面的写后校验兜住完整性。
-      await copyFile(temp, path)
-      await rm(temp, { force: true })
-    }
-    if (!(await writtenMatches(path, text))) {
-      await writeFile(path, text, "utf8")
-      if (!(await writtenMatches(path, text))) {
-        return { ok: false, error: `config write verification failed: ${path}` }
+      await mkdir(dirname(path), { recursive: true })
+      let mode: number | undefined
+      try {
+        mode = (await stat(path)).mode
+      } catch {
+        // 目标不存在：使用系统默认权限。
       }
+      await writeSynced(temp, text, mode)
+      await renameWithRetry(temp, path)
+      await syncDirectory(path)
+      if (await writtenMatches(path, text)) return { ok: true }
+    } catch (error) {
+      if (attempt === 1) return { ok: false, error: errorMessage(error) }
+    } finally {
+      await rm(temp, { force: true }).catch(() => undefined)
     }
-    return { ok: true }
-  } catch (error) {
-    return { ok: false, error: errorMessage(error) }
+  }
+  return { ok: false, error: `config write verification failed: ${path}` }
+}
+
+/** 输入：临时文件 + 文本 + 可选权限；输出：无；预期：写完并 fsync 后才返回。 */
+async function writeSynced(temp: string, text: string, mode?: number): Promise<void> {
+  const handle = await open(temp, "w")
+  try {
+    await handle.writeFile(text, "utf8")
+    await handle.sync()
+  } finally {
+    await handle.close()
+  }
+  if (mode !== undefined) {
+    await chmod(temp, mode).catch(() => undefined)
+  }
+}
+
+/** 输入：目标路径；输出：无；预期：尽力 fsync 目录，平台不支持时静默跳过。 */
+async function syncDirectory(path: string): Promise<void> {
+  try {
+    const handle = await open(dirname(path), "r")
+    try {
+      await handle.sync()
+    } finally {
+      await handle.close()
+    }
+  } catch {
+    // Windows 对目录句柄支持不完整；文件本身已 fsync。
   }
 }
 
