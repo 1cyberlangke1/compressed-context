@@ -34,6 +34,9 @@ const REQUEST_CACHE_MAX_ENTRIES = 64
 
 /** 并发挂载的多个侧栏分区共享同一次 RPC，短暂窗口内复用结果。 */
 const REQUEST_CACHE_TTL_MS = 750
+/** 旧 history 后台迁移可能耗时数十秒；期间轻量重试，完成后自动显示。 */
+const MIGRATION_RETRY_LIMIT = 20
+const MIGRATION_RETRY_DELAY_MS = 2_000
 
 const statsRequests = new WeakMap<object, Map<string, CacheEntry<ContextStats>>>()
 const cacheRequests = new WeakMap<
@@ -153,13 +156,17 @@ export function usePanelData(input: {
       setCache(got.samples)
       setDrops(got.drops)
       // 旧 history 正在后台拆表：短暂重试几次，让完整历史自动出现，不需要用户重开面板。
-      if (got.migrating === true && got.samples.length === 0 && cacheRetryCount < 3) {
+      if (
+        got.migrating === true &&
+        got.samples.length === 0 &&
+        cacheRetryCount < MIGRATION_RETRY_LIMIT
+      ) {
         cacheRetryCount += 1
         if (cacheRetryTimer !== undefined) clearTimeout(cacheRetryTimer)
         cacheRetryTimer = setTimeout(() => {
           invalidate(historyCache, cacheKey)
           void refreshCache()
-        }, 1_500)
+        }, MIGRATION_RETRY_DELAY_MS)
       } else if (got.migrating !== true) {
         cacheRetryCount = 0
         if (cacheRetryTimer !== undefined) {
