@@ -6,6 +6,7 @@ import { DEFAULT_SETTINGS } from "../src/shared/settings.ts"
 import { PLUGIN_VERSION } from "../src/shared/version.ts"
 import {
   SETTINGS_ACTIONS,
+  SETTING_UI_BINDINGS,
   buildModelSectionOptions,
   buildSectionOptions,
   buildSettingsOptions,
@@ -64,6 +65,18 @@ describe("buildSettingsOptions", () => {
     expect(values).toContain("showCacheChart")
     expect(values).toContain("showCacheLog")
     expect(values).toContain("showSummaries")
+  })
+
+  it("SETTING_UI_BINDINGS 键与 DEFAULT_SETTINGS 完全一致", () => {
+    expect(Object.keys(SETTING_UI_BINDINGS).sort()).toEqual(Object.keys(DEFAULT_SETTINGS).sort())
+  })
+
+  it("SETTING_UI_BINDINGS 的 action 项与 SETTINGS_ACTIONS 双向一致", () => {
+    const boundActions = Object.values(SETTING_UI_BINDINGS)
+      .filter((binding) => binding.kind === "action")
+      .map((binding) => binding.action)
+    expect(new Set(boundActions)).toEqual(new Set(SETTINGS_ACTIONS))
+    expect(boundActions).toHaveLength(SETTINGS_ACTIONS.length)
   })
 
   it("SETTINGS_ACTIONS 与菜单项完全一致", () => {

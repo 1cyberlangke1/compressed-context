@@ -1,0 +1,14 @@
+#!/bin/sh
+# 合并后若 TUI 源码 / 版本文件 / 构建脚本有变化，自动重编 dist/tui.js，
+# 避免热加载时跑到过期的预编译产物；失败只提示、不改动 merge 结果。
+if git rev-parse --verify ORIG_HEAD >/dev/null 2>&1; then
+    changed=$(git diff --name-only ORIG_HEAD HEAD)
+    case "$changed" in
+        *"src/tui/"*|*"src/shared/version.ts"*|*"scripts/build-tui.mjs"*|*"package.json"*)
+            echo "检测到 TUI 相关文件变更，正在执行 pnpm build:tui ..."
+            if ! pnpm build:tui; then
+                echo "警告：pnpm build:tui 失败，dist/tui.js 可能已过期，请手动重编" >&2
+            fi
+            ;;
+    esac
+fi
