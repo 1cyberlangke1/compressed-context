@@ -130,18 +130,19 @@ export function itemsOfGroup(
   return options.filter((option) => ACTION_GROUPS[option.value] === group)
 }
 
-/** 输入：布尔开关值 + 文案；输出：「开」或「关」。 */
-function onOff(value: boolean, copy: Messages): string {
-  return value ? copy.settings.on : copy.settings.off
-}
-
 /**
- * 输入：若干开关状态 + 文案。
- * 输出：纯粹的「开 · 关 · 开」状态流，不拼接任何功能名字。
- * 预期：简洁直观，全部项一一对应当前状态。
+ * 输入：分组与全部设置选项。
+ * 输出：按子菜单顺序自动拼接的「项1 · 项2 · …」摘要文本。
+ * 预期：第一层摘要与第二层子菜单共享同一数据源，新增开关/选项时无需手动同步列表。
  */
-function statesFooter(states: readonly boolean[], copy: Messages): string {
-  return states.map((value) => onOff(value, copy)).join(" · ")
+function groupFooter(
+  allOptions: readonly DialogSelectOption<SettingsAction>[],
+  group: SettingsGroup,
+): string {
+  return itemsOfGroup(allOptions, group)
+    .map((option) => option.footer ?? "")
+    .filter((text) => text.length > 0)
+    .join(" · ")
 }
 
 /**
@@ -157,6 +158,7 @@ export function buildSectionOptions(input: {
   readonly currentModel?: string
 }): readonly DialogSelectOption<SettingsSection>[] {
   const { settings, copy } = input
+  const allOptions = buildSettingsOptions({ settings, copy, window: undefined })
   const block = effectiveSummaryBlockPercent(settings)
   const total = effectiveSummaryTotalPercent(settings)
   const nudge = settings.nudgeGrowthTokens === 0 ? copy.settings.off : formatTokens(settings.nudgeGrowthTokens)
@@ -174,40 +176,22 @@ export function buildSectionOptions(input: {
     {
       title: copy.settings.categories.summary,
       value: "summary",
-      footer: `${summaryLanguageLabel(settings, copy)} · ${summaryFormatLabel(settings, copy)} · ${onOff(settings.showTimeline, copy)} · ${onOff(settings.showBlockTokens, copy)}`,
+      footer: groupFooter(allOptions, "summary"),
     },
     {
       title: copy.settings.categories.switches,
       value: "switches",
-      footer: statesFooter(
-        [
-          settings.autoCompress,
-          settings.enableCompressTool,
-          settings.enableDecompressTool,
-          settings.enableCheckpointTreeTool,
-          settings.cacheDropsEnabled,
-        ],
-        copy,
-      ),
+      footer: groupFooter(allOptions, "switches"),
     },
     {
       title: copy.settings.categories.decompress,
       value: "decompress",
-      footer: `${formatTokens(effectiveDecompressInlineMax(settings))} · ${effectiveDecompressTempCap(settings).toString()} · ${effectiveDecompressTempMaxAgeHours(settings).toString()}h · ${onOff(settings.decompressShowTokens, copy)}`,
+      footer: groupFooter(allOptions, "decompress"),
     },
     {
       title: copy.settings.categories.interface,
       value: "interface",
-      footer: `${statesFooter(
-        [
-          settings.enabled,
-          settings.showCacheChart,
-          settings.showCacheLog,
-          settings.showSummaries,
-          settings.showCacheDrops,
-        ],
-        copy,
-      )} · ${localeLabel(settings, copy)}`,
+      footer: groupFooter(allOptions, "interface"),
     },
     { value: "update", ...input.updateEntry },
   ]

@@ -114,8 +114,8 @@ describe("三层菜单", () => {
     expect(sections[1]?.footer).toBe("[google]gemini-3-pro")
     // 摘要分类包含完整四项（语言 · 格式 · 时间线 · 块头估算）
     expect(sections[2]?.footer).toBe("自动 · Markdown · 关 · 关")
-    // 开关分类与界面分类只输出纯粹状态流，不拼接任何冗长功能名字
-    expect(sections[3]?.footer).toBe("开 · 开 · 开 · 开 · 关")
+    // 开关分类与界面分类从子菜单自动推导状态流，保证新增开关不会漏项
+    expect(sections[3]?.footer).toBe("开 · 开 · 开 · 开 · 关 · 关")
     // 解压分类完整包含四项（内联上限 · 临时文件上限 · 保留时间 · 估算标记）
     expect(sections[4]?.footer).toBe("10k · 50 · 24h · 开")
     expect(sections[5]?.footer).toBe("开 · 开 · 关 · 开 · 开 · 自动")
