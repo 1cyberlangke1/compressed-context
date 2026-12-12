@@ -1,6 +1,11 @@
 import { Plugin } from "@opencode/plugin"
 
-import { maybeAutoCompress, maybeAutoCompressStep, maybeNudge } from "./compression/auto.ts"
+import {
+  forgetPromptTokens,
+  maybeAutoCompress,
+  maybeAutoCompressStep,
+  maybeNudge,
+} from "./compression/auto.ts"
 import { recordCacheHistoryStep, recordCacheHistoryUsage } from "./compression/cache-history.ts"
 import { dropTracker } from "./compression/cache-drops.ts"
 import { adoptNativeCheckpoint } from "./compression/adopt.ts"
@@ -80,6 +85,7 @@ export default Plugin.define({
       published.delete(sessionID)
       pendingSamples.delete(sessionID)
       forgetSessionRole(ctx, sessionID)
+      forgetPromptTokens(ctx, sessionID)
       dropTracker().forget(sessionID)
     }
 
@@ -301,6 +307,8 @@ export default Plugin.define({
       await ctx.session.hook("compaction", async (event) => {
         // 原生压缩请求走这里而非 context：同样的隐藏逻辑必须生效。
         await applyToolPolicy({ sessionID: event.sessionID, tools: event.tools })
+        // 压缩会改写真实上下文，旧的 step prompt 统计不再代表下一次请求。
+        forgetPromptTokens(ctx, event.sessionID)
         return handleCompaction(ctx, event)
       }),
     )

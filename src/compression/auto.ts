@@ -297,22 +297,69 @@ function promptTokens(tokens: {
   return tokens.input + tokens.cache.read + tokens.cache.write
 }
 
+/** 每个插件实例最近一次 step 的真实 prompt token；避免每次 context 都读整段历史。 */
+const promptTokenCache = new WeakMap<Plugin.Context, Map<string, number>>()
+
+/** 单实例最多缓存多少个会话；超出按插入顺序淘汰。 */
+const PROMPT_TOKEN_CACHE_MAX = 128
+
+/** 输入：插件上下文；输出：该实例的 prompt token 缓存。 */
+function promptTokenMap(ctx: Plugin.Context): Map<string, number> {
+  let map = promptTokenCache.get(ctx)
+  if (map === undefined) {
+    map = new Map<string, number>()
+    promptTokenCache.set(ctx, map)
+  }
+  return map
+}
+
+/** 输入：插件上下文 + 会话 + 本次真实 tokens；输出：无；预期：有正 prompt 时更新并限量。 */
+export function rememberPromptTokens(
+  ctx: Plugin.Context,
+  sessionID: string,
+  tokens: {
+    readonly input: number
+    readonly cache: { readonly read: number; readonly write: number }
+  },
+): void {
+  const total = promptTokens(tokens)
+  if (total <= 0) return
+  const map = promptTokenMap(ctx)
+  map.delete(sessionID)
+  map.set(sessionID, total)
+  while (map.size > PROMPT_TOKEN_CACHE_MAX) {
+    const oldest = map.keys().next().value
+    if (oldest === undefined) break
+    map.delete(oldest)
+  }
+}
+
+/** 输入：插件上下文 + 会话；输出：无；预期：会话删除或压缩后丢掉过期真实值。 */
+export function forgetPromptTokens(ctx: Plugin.Context, sessionID: string): void {
+  promptTokenCache.get(ctx)?.delete(sessionID)
+}
+
 /**
  * 输入：服务端上下文 + sessionID。
  * 输出：最后一个 assistant 的真实 prompt token；没有 usage 时 undefined。
- * 预期：从历史末尾取最新 assistant。
+ * 预期：优先用 step 事件缓存的真实值；缓存缺失时才从历史末尾取最新 assistant。
  */
 export async function measuredPromptTokens(
   ctx: Plugin.Context,
   sessionID: string,
 ): Promise<number | undefined> {
+  const cached = promptTokenCache.get(ctx)?.get(sessionID)
+  if (cached !== undefined) return cached
   try {
     const messages = await ctx.session.context({ sessionID })
     for (let index = messages.length - 1; index >= 0; index -= 1) {
       const message = messages[index]
       if (message?.type !== "assistant" || message.tokens === undefined) continue
       const total = promptTokens(message.tokens)
-      if (total > 0) return total
+      if (total > 0) {
+        rememberPromptTokens(ctx, sessionID, message.tokens)
+        return total
+      }
     }
   } catch {
     // 没有 session.context 或 provider 没返回 usage：调用方回退到估算
@@ -466,6 +513,7 @@ export async function maybeAutoCompressStep(input: {
     const session = await input.ctx.session.get({ sessionID: input.sessionID }).catch(() => undefined)
     if (session === undefined || !sameLocation(session.location, input.ctx.location)) return
     if (isCompactionInFlight(input.sessionID)) return
+    rememberPromptTokens(input.ctx, input.sessionID, input.tokens)
     const state = await expireStalePendingStorage(input.ctx, input.sessionID)
     if (blockedByState(state)) return
 
