@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  addAppendedText,
   BUCKET_NAMES,
   bucketize,
   contentCategories,
@@ -9,6 +10,7 @@ import {
   emptyBuckets,
   estimateBuckets,
   estimateCategories,
+  estimateContext,
   priceBuckets,
   priceText,
 } from "../src/shared/tokens.ts"
@@ -266,3 +268,44 @@ describe("estimateBuckets", () => {
   })
 })
 
+
+describe("addAppendedText", () => {
+  it("等价于把这段文本作为一条普通 user 消息重新全量估算", () => {
+    const base = {
+      system: [{ type: "text" as const, text: "You are a coding assistant.".repeat(20) }],
+      tools: {
+        read: { description: "Read a file from disk.", input: { type: "object", properties: {} } },
+      },
+      messages: [
+        { role: "user" as const, content: [{ type: "text" as const, text: "请检查 src/a.ts 的缓存逻辑。" }] },
+        {
+          role: "assistant" as const,
+          content: [{ type: "text" as const, text: "已定位到 prefix cache 相关代码。" }],
+        },
+      ],
+    }
+    const notice = "[context] 自动压缩提醒：上下文已接近预算，请尽快整理。".repeat(3)
+    const full = estimateContext(base)
+    const appended = estimateContext({
+      ...base,
+      messages: [...base.messages, { role: "user", content: [{ type: "text", text: notice }] }],
+    })
+
+    const delta = addAppendedText(full, notice)
+
+    expect(delta.categories).toEqual(appended.categories)
+    expect(delta.buckets).toEqual(appended.buckets)
+  })
+
+  it("不修改传入的测量结果", () => {
+    const input = {
+      system: [],
+      tools: {},
+      messages: [{ role: "user" as const, content: [{ type: "text" as const, text: "hello" }] }],
+    }
+    const measured = estimateContext(input)
+    const before = JSON.stringify(measured)
+    addAppendedText(measured, "提醒")
+    expect(JSON.stringify(measured)).toBe(before)
+  })
+})

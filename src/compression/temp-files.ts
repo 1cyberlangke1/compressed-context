@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
-import { readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs"
+import { readdir, stat, unlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
@@ -23,10 +23,10 @@ export interface TempFileStoreOptions {
   readonly now?: () => number
 }
 
-/** 解压临时文件的读写、按会话删除和过期清理。 */
+/** 解压临时文件的读写、按会话删除和过期清理；全部异步，避免大文件阻塞事件循环。 */
 export interface TempFileStore {
   /** 输入：会话 + 块 + 正文 + 上限；输出：临时文件路径。 */
-  writeText(sessionID: string, blockID: string, body: string, cap?: number): string
+  writeText(sessionID: string, blockID: string, body: string, cap?: number): Promise<string>
   /** 输入：会话 + 块 + 序号 + base64 + 文件名 + 上限；输出：临时文件路径。 */
   writeMedia(
     sessionID: string,
@@ -35,11 +35,11 @@ export interface TempFileStore {
     data: string,
     filename: string | undefined,
     cap?: number,
-  ): string
+  ): Promise<string>
   /** 输入：会话；输出：删除的文件数；预期：跨进程也能按文件名前缀找到该会话的文件。 */
-  deleteSession(sessionID: string): number
+  deleteSession(sessionID: string): Promise<number>
   /** 输入：无；输出：删除的文件数；预期：只删 mtime 超过 maxAgeMs 的残留文件。 */
-  sweep(): number
+  sweep(): Promise<number>
 }
 
 /** 输入：会话；输出：短且稳定的文件名标记；预期：不把原始 sessionID 写进磁盘。 */
@@ -65,9 +65,9 @@ export function createTempFileStore(options: TempFileStoreOptions = {}): TempFil
   const now = options.now ?? Date.now
 
   /** 输入：可选前缀；输出：当前目录下匹配前缀的文件路径；目录不可读时返回空数组。 */
-  const listFiles = (matchPrefix = prefix): string[] => {
+  const listFiles = async (matchPrefix = prefix): Promise<string[]> => {
     try {
-      const entries = readdirSync(directory, { withFileTypes: true })
+      const entries = await readdir(directory, { withFileTypes: true })
       const out: string[] = []
       for (const entry of entries) {
         if (entry.isFile() && entry.name.startsWith(matchPrefix)) {
@@ -81,14 +81,14 @@ export function createTempFileStore(options: TempFileStoreOptions = {}): TempFil
   }
 
   /** 输入：会话；输出：属于该会话的临时文件路径。预期：单次目录扫描按前缀直接过滤。 */
-  const sessionFiles = (sessionID: string): string[] => listFiles(`${prefix}${sessionToken(sessionID)}-`)
+  const sessionFiles = (sessionID: string): Promise<string[]> => listFiles(`${prefix}${sessionToken(sessionID)}-`)
 
   /** 输入：文件路径；输出：成功删除的数量。预期：单个文件失败不影响其余。 */
-  const removeFiles = (paths: readonly string[]): number => {
+  const removeFiles = async (paths: readonly string[]): Promise<number> => {
     let removed = 0
     for (const path of paths) {
       try {
-        unlinkSync(path)
+        await unlink(path)
         removed += 1
       } catch {
         // best effort
@@ -100,62 +100,71 @@ export function createTempFileStore(options: TempFileStoreOptions = {}): TempFil
   /**
    * 输入：会话 ID + 上限。
    * 输出：无。
-   * 预期：只淘汰该会话自己的文件；未超限时直接跳过所有 statSync 系统调用。
+   * 预期：只淘汰该会话自己的文件；未超限时直接跳过所有 stat 系统调用。
    */
-  const enforceCap = (sessionID: string, cap: number): void => {
+  const enforceCap = async (sessionID: string, cap: number): Promise<void> => {
     if (cap <= 0) return
-    const paths = sessionFiles(sessionID)
+    const paths = await sessionFiles(sessionID)
     if (paths.length <= cap) return
-    const entries: { path: string; mtimeMs: number }[] = []
-    for (const path of paths) {
-      try {
-        entries.push({ path, mtimeMs: statSync(path).mtimeMs })
-      } catch {
-        // 已被外部清理或权限问题：跳过
-      }
-    }
+    const stats = await Promise.all(
+      paths.map(async (path) => {
+        try {
+          return { path, mtimeMs: (await stat(path)).mtimeMs }
+        } catch {
+          // 已被外部清理或权限问题：跳过
+          return undefined
+        }
+      }),
+    )
+    const entries = stats.filter((entry): entry is { path: string; mtimeMs: number } => entry !== undefined)
     if (entries.length <= cap) return
     entries.sort((left, right) => left.mtimeMs - right.mtimeMs)
-    removeFiles(entries.slice(0, entries.length - cap).map((entry) => entry.path))
+    await removeFiles(entries.slice(0, entries.length - cap).map((entry) => entry.path))
   }
 
-  const writeText = (sessionID: string, blockID: string, body: string, cap = defaultCap): string => {
+  const writeText = async (
+    sessionID: string,
+    blockID: string,
+    body: string,
+    cap = defaultCap,
+  ): Promise<string> => {
     const name = `${prefix}${sessionToken(sessionID)}-${safePart(blockID)}-${randomUUID()}.txt`
     const path = join(directory, name)
-    writeFileSync(path, body, { encoding: "utf8", mode: 0o600 })
-    enforceCap(sessionID, cap)
+    await writeFile(path, body, { encoding: "utf8", mode: 0o600 })
+    await enforceCap(sessionID, cap)
     return path
   }
 
-  const writeMedia = (
+  const writeMedia = async (
     sessionID: string,
     blockID: string,
     index: number,
     data: string,
     filename: string | undefined,
     cap = defaultCap,
-  ): string => {
+  ): Promise<string> => {
     const safeName = (filename ?? "").replace(/[^a-zA-Z0-9._-]/g, "-")
     const suffix = safeName.length > 0 ? `-${safeName}` : ""
     const name =
       `${prefix}${sessionToken(sessionID)}-${safePart(blockID)}-media-${index.toString()}` +
       `${suffix}-${randomUUID()}.bin`
     const path = join(directory, name)
-    writeFileSync(path, Buffer.from(data, "base64"), { mode: 0o600 })
-    enforceCap(sessionID, cap)
+    await writeFile(path, Buffer.from(data, "base64"), { mode: 0o600 })
+    await enforceCap(sessionID, cap)
     return path
   }
 
   /** 输入：会话；输出：删除的文件数；预期：跨进程也能按文件名前缀找到该会话的文件。 */
-  const deleteSession = (sessionID: string): number => removeFiles(sessionFiles(sessionID))
+  const deleteSession = async (sessionID: string): Promise<number> =>
+    removeFiles(await sessionFiles(sessionID))
 
-  const sweep = (): number => {
+  const sweep = async (): Promise<number> => {
     const cutoff = now() - maxAgeMs
     let removed = 0
-    for (const path of listFiles()) {
+    for (const path of await listFiles()) {
       try {
-        if (statSync(path).mtimeMs >= cutoff) continue
-        unlinkSync(path)
+        if ((await stat(path)).mtimeMs >= cutoff) continue
+        await unlink(path)
         removed += 1
       } catch {
         // best effort

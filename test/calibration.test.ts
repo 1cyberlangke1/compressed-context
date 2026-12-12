@@ -8,6 +8,7 @@ import {
   coefsToArray,
   DEFAULT_CALIBRATION,
   effectiveCoefsOf,
+  flushCalibration,
   isCoefArrayInRange,
   loadCalibration,
   loadEffectiveCalibration,
@@ -318,3 +319,79 @@ describe("calibration 两层键", () => {
   })
 })
 
+
+describe("校准写合并", () => {
+  /** 输入：底层 storage；输出：统计 set 次数的包装。 */
+  function countingStorage(inner: StorageLike): { readonly storage: StorageLike; readonly sets: () => number } {
+    let sets = 0
+    return {
+      storage: {
+        get: (key) => inner.get(key),
+        set: (key, value) => {
+          sets += 1
+          return inner.set(key, value)
+        },
+        remove: (key) => inner.remove(key),
+      },
+      sets: () => sets,
+    }
+  }
+
+  it("多次观测只写一次盘，读路径在 flush 前就能看到最新状态", async () => {
+    const inner = memoryStorage()
+    const counting = countingStorage(inner)
+    const model = freshModel()
+    const buckets = asciiBuckets(60_000)
+    const realTokens = Math.round(priceBuckets(buckets, DEFAULT_BUCKET_COEFS))
+
+    for (let i = 0; i < 3; i += 1) {
+      await recordCalibration(counting.storage, model, { buckets, realTokens, mediaTokens: 0 })
+    }
+
+    expect(counting.sets()).toBe(0)
+    expect((await loadCalibration(counting.storage, model)).samples).toBeGreaterThanOrEqual(1)
+
+    await flushCalibration(counting.storage)
+    expect(counting.sets()).toBe(1)
+    expect(parseCalibration(await inner.get(modelCalibrationKey(model)))?.samples).toBe(
+      (await loadCalibration(inner, model)).samples,
+    )
+
+    // 已落盘且状态不再变化时，再 flush 不应产生额外写入。
+    await flushCalibration(counting.storage)
+    expect(counting.sets()).toBe(1)
+  })
+
+  it("手填系数前先落掉未写盘的学习值，最终以手填值为准", async () => {
+    const inner = memoryStorage()
+    const counting = countingStorage(inner)
+    const model = freshModel()
+    const buckets = asciiBuckets(60_000)
+    const realTokens = Math.round(priceBuckets(buckets, DEFAULT_BUCKET_COEFS))
+    await recordCalibration(counting.storage, model, { buckets, realTokens, mediaTokens: 0 })
+
+    const manual = coefsToArray(DEFAULT_BUCKET_COEFS).map((value) => value * 1.1)
+    expect(await setManualCalibration(counting.storage, model, manual, "model")).toBe(true)
+    await flushCalibration(counting.storage)
+
+    const stored = parseCalibration(await inner.get(modelCalibrationKey(model)))
+    expect(stored?.manual).toBe(true)
+    expect(stored?.coefs).toEqual(manual)
+  })
+
+  it("重置前先落盘再删除，之后的 flush 不会把旧值写回来", async () => {
+    const inner = memoryStorage()
+    const counting = countingStorage(inner)
+    const model = freshModel()
+    const buckets = asciiBuckets(60_000)
+    const realTokens = Math.round(priceBuckets(buckets, DEFAULT_BUCKET_COEFS))
+    await recordCalibration(counting.storage, model, { buckets, realTokens, mediaTokens: 0 })
+
+    await resetCalibration(counting.storage, model, "all")
+    await flushCalibration(counting.storage)
+
+    expect(await inner.get(modelCalibrationKey(model))).toBeUndefined()
+    expect(await inner.get(calibrationKey(model))).toBeUndefined()
+    expect(await calibrationCoefs(inner, model)).toEqual(DEFAULT_BUCKET_COEFS)
+  })
+})

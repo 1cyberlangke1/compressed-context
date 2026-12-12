@@ -689,6 +689,27 @@ export function estimateBuckets(input: {
 }
 
 /**
+ * 输入：已有测量结果 + 追加的一段纯文本 + 系数。
+ * 输出：增量更新后的分类与桶计数。
+ * 预期：只扫描新增文本，等价于把这段文本作为一条普通 user 消息重新全量估算；
+ *       用于 context 钩子追加提醒后避免整段上下文二次扫描。
+ */
+export function addAppendedText(
+  measured: { readonly categories: TokenCategories; readonly buckets: BucketCounts },
+  text: string,
+  coefs: BucketCoefs = DEFAULT_BUCKET_COEFS,
+): { readonly categories: TokenCategories; readonly buckets: BucketCounts } {
+  const appended = bucketize(text)
+  const tokens = priceBuckets(appended, coefs)
+  const buckets = { ...measured.buckets }
+  for (const name of BUCKET_NAMES) buckets[name] += appended[name]
+  return {
+    categories: { ...measured.categories, text: measured.categories.text + tokens },
+    buckets,
+  }
+}
+
+/**
  * 输入：分类估算。
  * 输出：真正会随对话推进增长、也是压缩要折叠的内容 token：工具定义 + 工具结果 + 文本 + 媒体。
  * 预期：提醒只该看这部分；系统提示词、已有摘要块、最近保留区都不算「新长出来的内容」。

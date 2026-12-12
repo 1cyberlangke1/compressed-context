@@ -9,7 +9,7 @@
  * - copy-paste 语义：不修改任何块状态；块保持折叠，内容只是 tool result 文本。
  */
 
-import { appendFileSync } from "node:fs"
+import { appendFile } from "node:fs/promises"
 
 import { diagnostic, type Diagnostic } from "../shared/diagnostic.ts"
 import { stringify } from "../shared/parts.ts"
@@ -82,24 +82,24 @@ const defaultTempFiles = createTempFileStore({ cap: DEFAULT_TEMP_FILE_CAP })
  * 输出：删除的过期文件数。
  * 预期：启动时清理上一个进程留下的 compressed-context-* 文件；只删超过保留期的。
  */
-export function cleanupStaleTempFiles(options: TempFileStoreOptions = {}): number {
+export async function cleanupStaleTempFiles(options: TempFileStoreOptions = {}): Promise<number> {
   return createTempFileStore(options).sweep()
 }
 
 /** 输入：会话；输出：删除的文件数；预期：按文件名里的会话标记跨进程删除。 */
-export function deleteSessionTempFiles(sessionID: string): number {
+export async function deleteSessionTempFiles(sessionID: string): Promise<number> {
   return defaultTempFiles.deleteSession(sessionID)
 }
 
 /** 输入：落盘 part + 上下文；输出：可读文本；不可还原的媒体输出占位符。 */
-function renderStoredPart(
+async function renderStoredPart(
   part: StoredPart,
   sessionID: string,
   blockID: string,
   index: number,
   tempFiles: TempFileStore,
   cap: number,
-): string {
+): Promise<string> {
   if (part.type === "text") return part.text ?? ""
   if (part.type === "tool-call") {
     return `[Tool call ${part.name ?? "?"}] ${stringify(part.input)}`
@@ -111,7 +111,7 @@ function renderStoredPart(
   const filename = part.filename === undefined ? "" : ` "${part.filename}"`
   const mime = source?.mediaType ?? "unknown"
   if (source?.type === "base64" && source.data !== undefined && source.data.length > 0) {
-    const path = tempFiles.writeMedia(sessionID, blockID, index, source.data, part.filename, cap)
+    const path = await tempFiles.writeMedia(sessionID, blockID, index, source.data, part.filename, cap)
     return `[media ${mime}${filename} saved to: ${path}]`
   }
   const kind = source?.type ?? "unknown"
@@ -119,17 +119,17 @@ function renderStoredPart(
 }
 
 /** 输入：落盘消息 + 上下文；输出：带角色前缀的文本。 */
-function renderStoredMessage(
+async function renderStoredMessage(
   message: StoredMessage,
   sessionID: string,
   blockID: string,
   messageIndex: number,
   tempFiles: TempFileStore,
   cap: number,
-): string {
+): Promise<string> {
   const lines: string[] = []
   for (const [partIndex, part] of message.content.entries()) {
-    const text = renderStoredPart(
+    const text = await renderStoredPart(
       part,
       sessionID,
       blockID,
@@ -154,21 +154,21 @@ async function appendStoredTranscript(
   block: Block,
   tempFiles: TempFileStore,
   cap: number,
-  append: (text: string) => void,
+  append: (text: string) => Promise<void>,
 ): Promise<void> {
   const manifest = await loadTranscriptManifest(storage, sessionID, block.id)
   if (manifest === undefined) {
-    append(`[original transcript for ${block.id} is unavailable]`)
+    await append(`[original transcript for ${block.id} is unavailable]`)
     return
   }
   for (let index = 0; index < manifest.count; index += 1) {
     const message = await loadTranscriptMessage(storage, sessionID, block.id, index)
     if (message === undefined) {
-      append(`[missing transcript message ${index.toString()} for ${block.id}]`)
+      await append(`[missing transcript message ${index.toString()} for ${block.id}]`)
       continue
     }
-    const text = renderStoredMessage(message, sessionID, block.id, index, tempFiles, cap)
-    if (text.length > 0) append(text)
+    const text = await renderStoredMessage(message, sessionID, block.id, index, tempFiles, cap)
+    if (text.length > 0) await append(text)
   }
 }
 
@@ -239,7 +239,7 @@ export async function resolveDecompress(
   let first = true
 
   /** 追加一段文本；超过内联上限后转为临时文件，避免全文常驻内存。 */
-  const append = (text: string): void => {
+  const append = async (text: string): Promise<void> => {
     if (text.length === 0) return
     const separator = first ? "" : "\n\n"
     first = false
@@ -247,12 +247,12 @@ export async function resolveDecompress(
     chars += payload.length
     tokens += countText(payload)
     if (filePath !== undefined) {
-      appendFileSync(filePath, payload)
+      await appendFile(filePath, payload)
       return
     }
     chunks.push(payload)
     if (chars > limits.inlineMax) {
-      filePath = tempFiles.writeText(sessionID, blockId, chunks.join(""), limits.tempCap)
+      filePath = await tempFiles.writeText(sessionID, blockId, chunks.join(""), limits.tempCap)
       chunks.length = 0
     }
   }
@@ -282,7 +282,7 @@ export async function resolveDecompress(
       // 到达深度上限：渲染直接子块的摘要，不再下探。
       for (const sourceId of sources) {
         const source = byId.get(sourceId)
-        if (source !== undefined) append(renderBlock(source))
+        if (source !== undefined) await append(renderBlock(source))
       }
       return
     }
@@ -294,7 +294,7 @@ export async function resolveDecompress(
   }
 
   await walk(target, 0)
-  if (chars === 0) append("(no restorable content for this block)")
+  if (chars === 0) await append("(no restorable content for this block)")
 
   const tokenLabel = limits.showTokens ? ` · ≈${tokens.toString()} tok` : ""
   const depthLabel = full ? ", full" : depth === undefined ? "" : `, depth ${depth.toString()}`

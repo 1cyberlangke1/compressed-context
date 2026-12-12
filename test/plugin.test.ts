@@ -5,6 +5,10 @@ import type { Plugin } from "@opencode/plugin"
 import { describe, expect, it, vi } from "vitest"
 
 import plugin from "../src/index.ts"
+import {
+  flushAllCacheHistorySamples,
+  loadCacheHistoryLight,
+} from "../src/compression/cache-history.ts"
 import { STATS_KEY } from "../src/shared/stats.ts"
 
 interface RecordedHook {
@@ -155,9 +159,13 @@ describe("服务端插件入口", () => {
       ),
     })
 
-    await vi.waitFor(() => {
-      expect(data.get("cache:samples:ses_test")).toBeDefined()
+    // 写入先合并进内存缓冲：读路径立刻可见，但不该每个 step 都落盘。
+    await vi.waitFor(async () => {
+      const light = await loadCacheHistoryLight(storage, "ses_test")
+      expect(light.samples).toHaveLength(1)
     })
+    expect(data.get("cache:samples:ses_test")).toBeUndefined()
+    await flushAllCacheHistorySamples(storage)
     const samples = data.get("cache:samples:ses_test") as readonly {
       readonly input: number
       readonly cached: number

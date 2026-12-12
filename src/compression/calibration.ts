@@ -253,8 +253,85 @@ function invalidateCache(model: ModelIdentity, includeShared: boolean): void {
   }
 }
 
-/** 输入：storage + 键；输出：解析后的状态；读盘失败返回 undefined。 */
+/** 校准待写状态的合并延迟；毫秒。 */
+const WRITE_FLUSH_DELAY_MS = 1_000
+
+/** 每个 storage 实例的待写层；写入合并后按 key 覆盖，只有最新状态有意义。 */
+interface PendingWrites {
+  readonly layers: Map<string, CalibrationState>
+  timer: ReturnType<typeof setTimeout> | undefined
+}
+
+const pendingWrites = new WeakMap<StorageLike, PendingWrites>()
+
+/** 输入：storage；输出：待写容器（按需创建）。 */
+function pendingFor(storage: StorageLike): PendingWrites {
+  let pending = pendingWrites.get(storage)
+  if (pending === undefined) {
+    pending = { layers: new Map<string, CalibrationState>(), timer: undefined }
+    pendingWrites.set(storage, pending)
+  }
+  return pending
+}
+
+/** 输入：storage + 待写容器；输出：无；预期：已有定时器时不重复排期。 */
+function scheduleFlush(storage: StorageLike, pending: PendingWrites): void {
+  if (pending.timer !== undefined) return
+  pending.timer = setTimeout(() => {
+    pending.timer = undefined
+    void flushCalibration(storage)
+  }, WRITE_FLUSH_DELAY_MS)
+  pending.timer.unref()
+}
+
+/** 输入：storage + 键 + 状态；输出：无；预期：留在内存，同键后写覆盖前写。 */
+function stageLayer(storage: StorageLike, key: string, state: CalibrationState): void {
+  const pending = pendingFor(storage)
+  pending.layers.set(key, state)
+  scheduleFlush(storage, pending)
+}
+
+/** 输入：storage + 键；输出：尚未落盘的状态；没有时 undefined。 */
+function stagedLayer(storage: StorageLike, key: string): CalibrationState | undefined {
+  return pendingWrites.get(storage)?.layers.get(key)
+}
+
+/**
+ * 输入：storage。
+ * 输出：无。
+ * 预期：把内存里所有待写校准状态落盘；期间被覆盖的键保留新值等待下一轮。
+ */
+export async function flushCalibration(storage: StorageLike): Promise<void> {
+  const pending = pendingWrites.get(storage)
+  if (pending === undefined) return
+  if (pending.timer !== undefined) {
+    clearTimeout(pending.timer)
+    pending.timer = undefined
+  }
+  const entries = [...pending.layers.entries()]
+  await Promise.all(
+    entries.map(async ([key, state]) => {
+      try {
+        await storage.set(key, state as unknown as Parameters<StorageLike["set"]>[1])
+      } catch {
+        // best effort：写失败保留内存值，下次 flush 再试
+        return
+      }
+      if (pending.layers.get(key) === state) pending.layers.delete(key)
+    }),
+  )
+}
+
+/** 输入：storage；输出：无；预期：覆盖写/删除前先落掉所有待写状态，避免旧值回写。 */
+async function flushStaged(storage: StorageLike): Promise<void> {
+  if (pendingWrites.get(storage) === undefined) return
+  await flushCalibration(storage)
+}
+
+/** 输入：storage + 键；输出：解析后的状态；待写层优先，读盘失败返回 undefined。 */
 async function readLayer(storage: StorageLike, key: string): Promise<CalibrationState | undefined> {
+  const staged = stagedLayer(storage, key)
+  if (staged !== undefined) return staged
   try {
     return parseCalibration(await storage.get(key))
   } catch {
@@ -500,7 +577,8 @@ export async function recordCalibration(
     const next = applyObservation(effective.state, sample)
     if (next === effective.state) return
     const key = effective.scope === "exact" ? calibrationKey(model) : modelCalibrationKey(model)
-    await writeLayer(storage, key, next)
+    // 观测先留在内存：同一轮里多次 step 只产生一次写盘，读路径由 readLayer 覆盖。
+    stageLayer(storage, key, next)
     invalidateCache(model, effective.scope !== "exact")
   })
 }
@@ -533,6 +611,8 @@ export async function setManualCalibration(
   if (!isCoefArrayInRange(values)) return false
   await withSessionLock(chains, lockKey(model), async () => {
     const key = scope === "exact" ? calibrationKey(model) : modelCalibrationKey(model)
+    // 手填值必须成为最新状态：先落掉内存值，再覆盖写盘。
+    await flushStaged(storage)
     const current = (await readLayer(storage, key)) ?? DEFAULT_CALIBRATION
     await writeLayer(storage, key, {
       ...current,
@@ -563,6 +643,8 @@ export async function resetCalibration(
       : [scope === "exact" ? calibrationKey(model) : modelCalibrationKey(model)]
   invalidateCache(model, scope !== "exact")
   await withSessionLock(chains, lockKey(model), async () => {
+    // 先落掉待写状态，否则随后的 flush 会把刚删掉的层重新写回来。
+    await flushStaged(storage)
     for (const key of keys) {
       try {
         await storage.remove(key)

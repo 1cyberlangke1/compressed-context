@@ -15,6 +15,7 @@ import { isCompactionInFlight } from "./inflight.ts"
 import { disableNativeCompaction } from "./native-compaction.ts"
 import { activeBlocks, renderAll, renderSummary } from "./render.ts"
 import { isBabelSummary, isMarkdownSummary } from "./schema.ts"
+import { readSessionSnapshot } from "./session-ownership.ts"
 import { recomputeSessionStats } from "./session-stats.ts"
 import { parseStats, STATS_KEY } from "../shared/stats.ts"
 import { loadState } from "./state.ts"
@@ -111,7 +112,8 @@ async function checkSessionOwnership(
   | { readonly owned: true; readonly session: Awaited<ReturnType<Plugin.Context["session"]["get"]>> }
   | { readonly owned: false; readonly exists: boolean }
 > {
-  const session = await ctx.session.get({ sessionID }).catch(() => undefined)
+  // 1 秒内复用同一份快照：TUI 轮询 statsGet 时不再每次都打宿主 RPC。
+  const session = await readSessionSnapshot(ctx, sessionID, 1_000)
   if (session === undefined) return { owned: false, exists: false }
   if (!sameLocation(session.location, ctx.location)) return { owned: false, exists: true }
   return { owned: true, session }
@@ -171,7 +173,10 @@ export async function registerSettingsRpc(
       const previous = parseStats(ownership.session.metadata?.[STATS_KEY])
       // 打开 TUI 是高频只读路径：metadata 已有统计时直接返回，避免每次重读整段会话历史。
       if (previous !== undefined) return { stats: previous }
-      const stats = await recomputeSessionStats(ctx, sessionID, { previous })
+      const stats = await recomputeSessionStats(ctx, sessionID, {
+        previous,
+        ...(ownership.session.metadata === undefined ? {} : { metadata: ownership.session.metadata }),
+      })
       const resolved = stats ?? previous
       return resolved === undefined ? {} : { stats: resolved }
     },

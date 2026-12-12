@@ -4,8 +4,10 @@ import type { Schema } from "effect"
 
 import { clearDeletedSessions, isSessionDeleted } from "../src/compression/deleted-sessions.ts"
 import { hasBlockInLatestCompaction, startSessionEvents } from "../src/compression/events.ts"
+import { flushCacheHistorySamples, recordCacheHistory } from "../src/compression/cache-history.ts"
 import { stateStore } from "../src/compression/state-store.ts"
-import { stateKey, type StorageLike } from "../src/compression/state.ts"
+import { loadState, saveState, stateKey, type StorageLike } from "../src/compression/state.ts"
+import { ownedSession, peekSessionSnapshot } from "../src/compression/session-ownership.ts"
 import { cacheHistoryKey } from "../src/shared/cache.ts"
 
 /** 测试里的会话 location：只写目录时等价于无 workspaceID。 */
@@ -537,5 +539,113 @@ describe("压缩与回退后的统计刷新", () => {
     expect(stats.tools).toBe(200)
     expect(stats.summaries).toBe(0)
     expect(stats.text).toBeGreaterThan(0)
+  })
+})
+describe("会话快照失效", () => {
+  it("session.model.selected 丢掉快照，下一次归属判断重新查询宿主", async () => {
+    const storage = memoryStorage()
+    let gets = 0
+    const ctx = {
+      location: { directory: "/work" },
+      storage,
+      event: {
+        subscribe: async function* () {
+          await Promise.resolve()
+          yield { type: "session.model.selected", data: { sessionID: "ses_model" } }
+        },
+      },
+      session: {
+        get: ({ sessionID }: { sessionID: string }) => {
+          gets += 1
+          return Promise.resolve({ sessionID, location: { directory: "/work" } })
+        },
+      },
+    } as unknown as Plugin.Context
+
+    expect(await ownedSession(ctx, "ses_model")).toBe(true)
+    const primed = gets
+
+    startSessionEvents(ctx, {})
+    await waitFor(() => peekSessionSnapshot(ctx, "ses_model") === undefined)
+
+    expect(await ownedSession(ctx, "ses_model")).toBe(true)
+    expect(gets).toBeGreaterThan(primed)
+  })
+
+  it("session.deleted 丢弃缓存历史与状态内存值", async () => {
+    const storage = memoryStorage()
+    const ctx = {
+      location: { directory: "/work" },
+      storage,
+      event: {
+        subscribe: async function* () {
+          await Promise.resolve()
+          yield { type: "session.deleted", data: { sessionID: "ses_gone" } }
+        },
+      },
+      session: {
+        get: ({ sessionID }: { sessionID: string }) =>
+          Promise.resolve({ sessionID, location: { directory: "/work" } }),
+        context: () =>
+          Promise.resolve([
+            {
+              id: "m1",
+              type: "assistant",
+              time: { created: 1 },
+              tokens: { input: 10, output: 1, reasoning: 0, cache: { read: 90, write: 0 } },
+            },
+          ]),
+      },
+    } as unknown as Plugin.Context
+
+    await saveState(storage, "ses_gone", { blocks: [], attempts: 3 })
+    await recordCacheHistory(ctx, "ses_gone")
+
+    startSessionEvents(ctx, {})
+    await waitFor(() => isSessionDeleted("ses_gone"))
+
+    // 内存状态已被丢弃：重新读盘看到的是空状态（key 已删除）。
+    expect((await loadState(storage, "ses_gone")).attempts).toBe(0)
+    // 缓存历史缓冲也被丢弃：flush 不会再写出该会话的样本。
+    await flushCacheHistorySamples(storage, "ses_gone")
+    expect(await storage.get("cache:samples:ses_gone")).toBeUndefined()
+  })
+
+  it("session.moved 丢弃状态快照，下一次读盘看到新 location 写入的值", async () => {
+    const storage = memoryStorage()
+    const ctx = {
+      location: { directory: "/work" },
+      storage,
+      event: {
+        subscribe: async function* () {
+          await Promise.resolve()
+          yield {
+            type: "session.moved",
+            data: { sessionID: "ses_moved", location: { directory: "/elsewhere" } },
+          }
+        },
+      },
+      session: {
+        get: ({ sessionID }: { sessionID: string }) =>
+          Promise.resolve({ sessionID, location: { directory: "/work" } }),
+      },
+    } as unknown as Plugin.Context
+
+    // 先写入 3 并触发一次读，把 3 放进进程内状态缓存。
+    await saveState(storage, "ses_moved", { blocks: [], attempts: 3 })
+    expect((await loadState(storage, "ses_moved")).attempts).toBe(3)
+    // 绕过 saveState 直接改盘，模拟另一个 location 写入新状态；缓存仍是 3。
+    await storage.set(stateKey("ses_moved"), { blocks: [], attempts: 7 })
+    expect((await loadState(storage, "ses_moved")).attempts).toBe(3)
+
+    const cancel = startSessionEvents(ctx, {})
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if ((await loadState(storage, "ses_moved")).attempts === 7) break
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+    cancel()
+
+    // moved 已丢弃缓存，读到的是新 location 落盘的值而不是旧的 5s 快照。
+    expect((await loadState(storage, "ses_moved")).attempts).toBe(7)
   })
 })

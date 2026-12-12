@@ -12,7 +12,10 @@ import type { CacheDrop } from "../src/shared/cache-drops.ts"
 import {
   cacheDropBodiesKey,
   cacheDropsKey,
+  flushCacheHistorySamples,
+  forgetCacheHistorySession,
   loadCacheHistory,
+  loadCacheHistoryLight,
   migrateLegacyCacheHistory,
   recordCacheHistory,
   saveCacheHistory,
@@ -239,5 +242,73 @@ describe("recordCacheHistory", () => {
       "b1",
     ])
     expect(await storage.get(cacheHistoryKey("ses_a"))).toBeUndefined()
+  })
+})
+
+describe("样本写合并", () => {
+  it("record 后读路径立即可见，flush 前不落盘", async () => {
+    const storage = createStorage()
+    const ctx = createContext(new Map([["ses_buf", [message("m1", 10)]]]), storage)
+
+    await recordCacheHistory(ctx, "ses_buf")
+
+    expect(storage.data.has(cacheSamplesKey("ses_buf"))).toBe(false)
+    const light = await loadCacheHistoryLight(storage, "ses_buf")
+    expect(light.samples.map((item) => item.messageID)).toEqual(["m1"])
+
+    await flushCacheHistorySamples(storage, "ses_buf")
+    expect(storage.data.get(cacheSamplesKey("ses_buf"))).toEqual(light.samples)
+  })
+
+  it("多次 record 只产生一次写盘", async () => {
+    const storage = createStorage()
+    let sets = 0
+    const counting: StorageLike = {
+      get: (key) => storage.get(key),
+      set: (key, value) => {
+        sets += 1
+        return storage.set(key, value)
+      },
+      remove: (key) => storage.remove(key),
+    }
+    const messages = new Map([
+      ["ses_buf", [message("m1", 10), message("m2", 20)]],
+    ])
+    const ctx = createContext(messages, counting)
+
+    await recordCacheHistory(ctx, "ses_buf")
+    messages.set("ses_buf", [message("m1", 10), message("m2", 20), message("m3", 30)])
+    await recordCacheHistory(ctx, "ses_buf")
+    expect(sets).toBe(0)
+
+    await flushCacheHistorySamples(counting, "ses_buf")
+    expect(sets).toBe(1)
+    expect(
+      (await loadCacheHistory(counting, "ses_buf")).samples.map((item) => item.messageID),
+    ).toEqual(["m1", "m2", "m3"])
+  })
+
+  it("flush 与磁盘上的旧样本合并，不丢已有记录", async () => {
+    const storage = createStorage()
+    await storage.set(cacheSamplesKey("ses_buf"), [sample("disk", 1)] as unknown as Schema.Json)
+    const ctx = createContext(new Map([["ses_buf", [message("m_new", 10)]]]), storage)
+
+    await recordCacheHistory(ctx, "ses_buf")
+    await flushCacheHistorySamples(storage, "ses_buf")
+
+    expect(
+      (await loadCacheHistory(storage, "ses_buf")).samples.map((item) => item.messageID),
+    ).toEqual(["disk", "m_new"])
+  })
+
+  it("forgetCacheHistorySession 丢弃内存样本，之后的 flush 不再写盘", async () => {
+    const storage = createStorage()
+    const ctx = createContext(new Map([["ses_buf", [message("m1", 10)]]]), storage)
+
+    await recordCacheHistory(ctx, "ses_buf")
+    forgetCacheHistorySession(storage, "ses_buf")
+    await flushCacheHistorySamples(storage, "ses_buf")
+
+    expect(storage.data.has(cacheSamplesKey("ses_buf"))).toBe(false)
   })
 })

@@ -27,14 +27,14 @@ function ageFile(path: string, hoursAgo: number): void {
 }
 
 describe("createTempFileStore", () => {
-  it("按会话删除，换一个 store 实例也能删掉同一个会话的文件", () => {
+  it("按会话删除，换一个 store 实例也能删掉同一个会话的文件", async () => {
     const directory = tempDirectory()
     try {
       const writer = createTempFileStore({ directory })
-      const first = writer.writeText("ses_a", "b1", "A")
-      const second = writer.writeText("ses_b", "b2", "B")
+      const first = await writer.writeText("ses_a", "b1", "A")
+      const second = await writer.writeText("ses_b", "b2", "B")
       const reader = createTempFileStore({ directory })
-      expect(reader.deleteSession("ses_a")).toBe(1)
+      expect(await reader.deleteSession("ses_a")).toBe(1)
       expect(existsSync(first)).toBe(false)
       expect(existsSync(second)).toBe(true)
     } finally {
@@ -42,17 +42,17 @@ describe("createTempFileStore", () => {
     }
   })
 
-  it("sweep 只删超过保留期的文件，不碰无关文件", () => {
+  it("sweep 只删超过保留期的文件，不碰无关文件", async () => {
     const directory = tempDirectory()
     try {
       const store = createTempFileStore({ directory, maxAgeMs: 24 * 60 * 60 * 1000 })
-      const old = store.writeText("ses_a", "b1", "old")
-      const fresh = store.writeText("ses_a", "b2", "fresh")
+      const old = await store.writeText("ses_a", "b1", "old")
+      const fresh = await store.writeText("ses_a", "b2", "fresh")
       const unrelated = join(directory, "other-file.txt")
       writeFileSync(unrelated, "keep")
       ageFile(old, 25)
       ageFile(unrelated, 25)
-      expect(store.sweep()).toBe(1)
+      expect(await store.sweep()).toBe(1)
       expect(existsSync(old)).toBe(false)
       expect(existsSync(fresh)).toBe(true)
       expect(existsSync(unrelated)).toBe(true)
@@ -61,41 +61,41 @@ describe("createTempFileStore", () => {
     }
   })
 
-  it("保留期可配置：1 小时时 2 小时前的文件会被清掉", () => {
+  it("保留期可配置：1 小时时 2 小时前的文件会被清掉", async () => {
     const directory = tempDirectory()
     try {
       const store = createTempFileStore({ directory, maxAgeMs: 60 * 60 * 1000 })
-      const old = store.writeText("ses_a", "b1", "old")
+      const old = await store.writeText("ses_a", "b1", "old")
       ageFile(old, 2)
-      expect(store.sweep()).toBe(1)
+      expect(await store.sweep()).toBe(1)
       expect(existsSync(old)).toBe(false)
     } finally {
       rmSync(directory, { recursive: true, force: true })
     }
   })
 
-  it("启动清理入口按配置的保留期清理残留文件", () => {
+  it("启动清理入口按配置的保留期清理残留文件", async () => {
     const directory = tempDirectory()
     try {
       const store = createTempFileStore({ directory })
-      const old = store.writeText("ses_a", "b1", "old")
+      const old = await store.writeText("ses_a", "b1", "old")
       ageFile(old, 30)
-      expect(cleanupStaleTempFiles({ directory, maxAgeMs: 24 * 60 * 60 * 1000 })).toBe(1)
+      expect(await cleanupStaleTempFiles({ directory, maxAgeMs: 24 * 60 * 60 * 1000 })).toBe(1)
       expect(existsSync(old)).toBe(false)
     } finally {
       rmSync(directory, { recursive: true, force: true })
     }
   })
 
-  it("写入后按 cap 删最老，只保留最新的 N 个", () => {
+  it("写入后按 cap 删最老，只保留最新的 N 个", async () => {
     const directory = tempDirectory()
     try {
       const store = createTempFileStore({ directory, cap: 2 })
-      const oldest = store.writeText("ses_a", "b1", "oldest")
-      const middle = store.writeText("ses_a", "b2", "middle")
+      const oldest = await store.writeText("ses_a", "b1", "oldest")
+      const middle = await store.writeText("ses_a", "b2", "middle")
       ageFile(oldest, 3)
       ageFile(middle, 2)
-      const fresh = store.writeText("ses_a", "b3", "fresh")
+      const fresh = await store.writeText("ses_a", "b3", "fresh")
       expect(tempNames(directory)).toHaveLength(2)
       expect(existsSync(oldest)).toBe(false)
       expect(existsSync(middle)).toBe(true)
@@ -105,14 +105,14 @@ describe("createTempFileStore", () => {
     }
   })
 
-  it("cap 只淘汰同一会话的文件，不删别的会话", () => {
+  it("cap 只淘汰同一会话的文件，不删别的会话", async () => {
     const directory = tempDirectory()
     try {
       const store = createTempFileStore({ directory, cap: 1 })
-      const other = store.writeText("ses_b", "b1", "keep me")
+      const other = await store.writeText("ses_b", "b1", "keep me")
       ageFile(other, 5)
-      store.writeText("ses_a", "b1", "a1")
-      const newest = store.writeText("ses_a", "b2", "a2")
+      await store.writeText("ses_a", "b1", "a1")
+      const newest = await store.writeText("ses_a", "b2", "a2")
       expect(existsSync(other)).toBe(true)
       expect(existsSync(newest)).toBe(true)
       expect(tempNames(directory)).toHaveLength(2)

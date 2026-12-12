@@ -1,5 +1,6 @@
 import type { Plugin } from "@opencode/plugin"
 
+import { rememberSessionSnapshot } from "./session-ownership.ts"
 import { sessionChains, withSessionLock } from "./session-lock.ts"
 
 /** 宿主 session.metadata 的类型；写入是整体替换，读改写必须先合并。 */
@@ -22,6 +23,9 @@ export async function updateSessionMetadata(
 ): Promise<void> {
   await withSessionLock(sessionChains(CHAINS_KEY), sessionID, async () => {
     const session = await ctx.session.get({ sessionID })
-    await ctx.session.update({ sessionID, metadata: merge(session.metadata) })
+    const metadata = merge(session.metadata)
+    await ctx.session.update({ sessionID, metadata })
+    // metadata 是插件自己写的热数据：写穿快照，statsGet 不必为一个已知值再查宿主。
+    if (metadata !== undefined) rememberSessionSnapshot(ctx, sessionID, { ...session, metadata })
   })
 }

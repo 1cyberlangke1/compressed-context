@@ -220,7 +220,7 @@ describe("decompress from transcript store", () => {
       expect(readFileSync(mediaPath, "utf8")).toBe("hello")
       expect(existsSync(mediaPath)).toBe(true)
     }
-    deleteSessionTempFiles("ses_a")
+    await deleteSessionTempFiles("ses_a")
     if (mediaPath !== undefined) expect(existsSync(mediaPath)).toBe(false)
   })
 

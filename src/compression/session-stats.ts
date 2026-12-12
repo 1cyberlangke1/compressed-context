@@ -81,6 +81,10 @@ function activeWindowMessages(
 export interface RecomputeStatsOptions {
   /** 已知的上一份统计；缺省时从 session.metadata 读取，用于保留 system 与 tools。 */
   readonly previous?: ContextStats | undefined
+  /** 调用方已经拿到的 session.metadata；给出时不再重复查询宿主。 */
+  readonly metadata?: Record<string, unknown> | undefined
+  /** 调用方已经读取的会话消息；给出时不再重复调用 session.context。 */
+  readonly messages?: readonly unknown[] | undefined
   /** 块编辑后用最新渲染的摘要正文覆盖旧 compaction 摘要。 */
   readonly summaryOverride?: string | undefined
 }
@@ -112,16 +116,20 @@ export async function recomputeSessionStats(
 ): Promise<ContextStats | undefined> {
   if (isSessionDeleted(sessionID)) return undefined
   let rawMessages: readonly unknown[]
-  try {
-    rawMessages = await ctx.session.context({ sessionID })
-  } catch {
-    return undefined
+  if (options?.messages !== undefined) {
+    rawMessages = options.messages
+  } else {
+    try {
+      rawMessages = await ctx.session.context({ sessionID })
+    } catch {
+      return undefined
+    }
   }
   const previous =
     options?.previous ??
-    parseStats(
-      (await ctx.session.get({ sessionID }).catch(() => undefined))?.metadata?.[STATS_KEY],
-    )
+    (options?.metadata !== undefined
+      ? parseStats(options.metadata[STATS_KEY])
+      : parseStats((await ctx.session.get({ sessionID }).catch(() => undefined))?.metadata?.[STATS_KEY]))
   const model = latestModelFromMessages(rawMessages)
   const coefs =
     model === undefined ? DEFAULT_BUCKET_COEFS : await calibrationCoefs(ctx.storage, model)

@@ -4,45 +4,97 @@
  * 同一插件会按 location 加载多份实例；模块内的 Map 无法跨实例共享。
  * 这里把“正在执行 compaction”和“已发起但钩子还没接手”的状态挂到 `globalThis`
  * 的 Symbol 上，保证同一会话在进程内只入队一次压缩。
+ * 所有条目都带时间戳：钩子异常退出留下、永远不会释放的旧条目会按 TTL 自动失效。
  */
-interface Registry {
-  /** 正在执行 compaction 钩子的会话和嵌套深度。 */
-  readonly running: Map<string, number>
-  /** 已调用 `session.compact`、钩子尚未接手的会话。 */
-  readonly requested: Set<string>
+interface RunningEntry {
+  /** 嵌套深度：钩子重入时最后一个离开者才真正清除。 */
+  readonly depth: number
+  /** 最近一次进入/刷新时间；用于 TTL 清理。 */
+  readonly at: number
 }
 
-const REGISTRY_KEY = Symbol.for("compressed-context.inflight")
+interface Registry {
+  /** 正在执行 compaction 钩子的会话。 */
+  readonly running: Map<string, RunningEntry>
+  /** 已调用 `session.compact`、钩子尚未接手的会话 → 发起时间。 */
+  readonly requested: Map<string, number>
+}
+
+const REGISTRY_KEY = Symbol.for("compressed-context.inflight.v2")
+
+/** running 条目最长保留时间；超过视为崩溃残留。 */
+const RUNNING_TTL_MS = 30 * 60_000
+
+/** requested 条目最长保留时间；入队到钩子接手通常只有几秒。 */
+const REQUESTED_TTL_MS = 10 * 60_000
+
+/** 注册表条目上限，防止异常会话无限堆积。 */
+const MAX_INFLIGHT_ENTRIES = 2_000
 
 /** 输入：无；输出：进程级共享注册表。预期：同一个进程只创建一次。 */
 function registry(): Registry {
   const holder = globalThis as unknown as Record<symbol, Registry | undefined>
   const existing = holder[REGISTRY_KEY]
   if (existing !== undefined) return existing
-  const created: Registry = { running: new Map(), requested: new Set() }
+  const created: Registry = { running: new Map(), requested: new Map() }
   holder[REGISTRY_KEY] = created
   return created
+}
+
+/** 输入：Map；输出：无；预期：超过上限时按插入顺序丢最老的条目。 */
+function trimSize(map: Map<string, unknown>): void {
+  while (map.size > MAX_INFLIGHT_ENTRIES) {
+    const oldest = map.keys().next().value
+    if (oldest === undefined) return
+    map.delete(oldest)
+  }
+}
+
+/** 输入：sessionID；输出：未过期的 running 条目；过期条目顺手删掉。 */
+function liveRunning(sessionID: string): RunningEntry | undefined {
+  const running = registry().running
+  const entry = running.get(sessionID)
+  if (entry === undefined) return undefined
+  if (Date.now() - entry.at > RUNNING_TTL_MS) {
+    running.delete(sessionID)
+    return undefined
+  }
+  return entry
+}
+
+/** 输入：sessionID；输出：仍在有效期内的发起记录；过期条目顺手删掉。 */
+function liveRequested(sessionID: string): boolean {
+  const requested = registry().requested
+  const at = requested.get(sessionID)
+  if (at === undefined) return false
+  if (Date.now() - at > REQUESTED_TTL_MS) {
+    requested.delete(sessionID)
+    return false
+  }
+  return true
 }
 
 /**
  * 输入：sessionID + 是否进入压缩。
  * 输出：无。
- * 预期：active=true 时深度 +1；false 时 -1，最后一个离开者才真正清除。
+ * 预期：active=true 时深度 +1 并刷新时间；false 时 -1，最后一个离开者才真正清除。
  */
 export function markCompactionInFlight(sessionID: string, active: boolean): void {
   const running = registry().running
   if (active) {
-    running.set(sessionID, (running.get(sessionID) ?? 0) + 1)
+    const current = liveRunning(sessionID)?.depth ?? 0
+    running.set(sessionID, { depth: current + 1, at: Date.now() })
+    trimSize(running)
     return
   }
-  const current = running.get(sessionID) ?? 0
+  const current = liveRunning(sessionID)?.depth ?? 0
   if (current <= 1) running.delete(sessionID)
-  else running.set(sessionID, current - 1)
+  else running.set(sessionID, { depth: current - 1, at: Date.now() })
 }
 
 /** 输入：sessionID；输出：是否正在压缩。 */
 export function isCompactionInFlight(sessionID: string): boolean {
-  return (registry().running.get(sessionID) ?? 0) > 0
+  return liveRunning(sessionID) !== undefined
 }
 
 /**
@@ -50,9 +102,10 @@ export function isCompactionInFlight(sessionID: string): boolean {
  * 预期：另一个实例已经在生成摘要时返回 false；抢到后必须调用 `endCompaction`。
  */
 export function tryBeginCompaction(sessionID: string): boolean {
+  if (liveRunning(sessionID) !== undefined) return false
   const running = registry().running
-  if ((running.get(sessionID) ?? 0) > 0) return false
-  running.set(sessionID, 1)
+  running.set(sessionID, { depth: 1, at: Date.now() })
+  trimSize(running)
   return true
 }
 
@@ -66,9 +119,10 @@ export function endCompaction(sessionID: string): void {
  * 预期：另一个实例已经发起、钩子尚未接手时返回 false；抢到后必须释放。
  */
 export function tryBeginCompactionRequest(sessionID: string): boolean {
+  if (liveRequested(sessionID) || liveRunning(sessionID) !== undefined) return false
   const requested = registry().requested
-  if (requested.has(sessionID) || isCompactionInFlight(sessionID)) return false
-  requested.add(sessionID)
+  requested.set(sessionID, Date.now())
+  trimSize(requested)
   return true
 }
 

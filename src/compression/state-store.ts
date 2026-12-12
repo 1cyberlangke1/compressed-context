@@ -2,7 +2,7 @@ import type { Schema } from "effect"
 
 import { isSessionDeleted } from "./deleted-sessions.ts"
 import { sessionChains, withSessionLock } from "./session-lock.ts"
-import { parseState, stateKey, type State, type StorageLike } from "./state.ts"
+import { loadState, rememberStateCache, stateKey, type State, type StorageLike } from "./state.ts"
 
 /** 一次状态事务的结果；next 缺省表示只读，不写回。 */
 export interface StateMutation<T> {
@@ -54,8 +54,7 @@ export function createStateStore(storage: StorageLike): StateStore {
    */
   const tails = sessionChains(CHAINS_KEY)
 
-  const read = async (sessionID: string): Promise<State> =>
-    parseState(await storage.get(stateKey(sessionID)))
+  const read = async (sessionID: string): Promise<State> => loadState(storage, sessionID)
 
   const transact = async <T>(
     sessionID: string,
@@ -66,6 +65,7 @@ export function createStateStore(storage: StorageLike): StateStore {
       const mutation = await mutate(state)
       if (mutation.next !== undefined && mutation.next !== state && !isSessionDeleted(sessionID)) {
         await storage.set(stateKey(sessionID), mutation.next as unknown as Schema.Json)
+        rememberStateCache(storage, sessionID, mutation.next)
       }
       return mutation.result
     })

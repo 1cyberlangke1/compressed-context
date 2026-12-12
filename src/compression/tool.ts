@@ -156,6 +156,9 @@ export async function registerCompressTool(
       output: CompressOutput,
       execute: async (input, toolCtx) => {
         const sessionID = toolCtx.sessionID
+        // 把工具调用的取消信号传给宿主请求；测试替身没有这个字段时退回普通调用。
+        // 用 hasOwn 判断而不是比较 undefined：类型上 signal 必填，只有测试替身会缺。
+        const requestOptions = Object.hasOwn(toolCtx, "signal") ? { signal: toolCtx.signal } : undefined
         // 第二道防线：context 钩子已经对子代理隐藏工具，这里再挡一次直接调用。
         if (await isSubagentSession(ctx, sessionID)) {
           return failure("SUBAGENT_DENIED", "compress is unavailable in subagent sessions", {
@@ -187,7 +190,7 @@ export async function registerCompressTool(
           let eligible: readonly MessageLike[] | undefined
           let contextReadError: string | undefined
           try {
-            const raw = await ctx.session.context({ sessionID })
+            const raw = await ctx.session.context({ sessionID }, requestOptions)
             messages = sessionMessagesToMessageLikes(raw)
             eligible = eligibleMessages(messages)
           } catch (error) {
@@ -323,7 +326,7 @@ export async function registerCompressTool(
           }
 
           try {
-            await ctx.session.compact({ sessionID })
+            await ctx.session.compact({ sessionID }, requestOptions)
           } catch (error) {
             await stateStore(ctx.storage).transact(sessionID, (fresh) => ({
               next: { ...fresh, lastError: String(error) },
@@ -351,6 +354,8 @@ export async function registerCompressTool(
   return {
     dispose: () => registration.dispose(),
     setFormat: async (next) => {
+      // 格式没变就不 reload：宿主重算工具列表会让工具前缀抖动，造成无谓的缓存失效。
+      if (next === format) return
       format = next
       await ctx.tool.reload()
     },

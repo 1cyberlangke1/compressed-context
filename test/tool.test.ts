@@ -109,9 +109,11 @@ async function setup(input: {
   reads: string[]
   handle: CompressToolHandle
   tool: () => CapturedTool
+  reloads: () => number
 }> {
   const captured: { current?: CapturedTool } = {}
   let render: (() => void) | undefined
+  let reloadCount = 0
   const ctx = {
     storage: input.storage,
     location: { directory: configDirectories.get(input.storage) ?? tmpdir() },
@@ -128,6 +130,7 @@ async function setup(input: {
         return Promise.resolve({ dispose: () => Promise.resolve() })
       },
       reload: () => {
+        reloadCount += 1
         render?.()
         return Promise.resolve()
       },
@@ -149,7 +152,7 @@ async function setup(input: {
     if (current === undefined) throw new Error("compress tool was not registered")
     return current
   }
-  return { execute: tool().execute, reads: input.storage.reads, handle, tool }
+  return { execute: tool().execute, reads: input.storage.reads, handle, tool, reloads: () => reloadCount }
 }
 
 /** 输入：storage；输出：decompress 工具的 execute；预期：捕获 transform 注册的定义。 */
@@ -273,5 +276,21 @@ describe("compress 工具随摘要格式变化", () => {
     expect(tool().description).toContain("Return ONLY Babel text")
     expect(decodes(tool().input, { babel: "T=t|G=g" })).toBe(true)
     expect(decodes(tool().input, { markdown: "# t" })).toBe(false)
+  })
+
+  it("setFormat 传入相同格式时不 reload 工具表", async () => {
+    const storage = createStorage()
+    await storage.set("window:fake/model", 100_000)
+    const { handle, reloads } = await setup({ storage })
+    const before = reloads()
+
+    await handle.setFormat("markdown")
+    expect(reloads()).toBe(before)
+
+    await handle.setFormat("babel")
+    expect(reloads()).toBe(before + 1)
+
+    await handle.setFormat("babel")
+    expect(reloads()).toBe(before + 1)
   })
 })

@@ -12,7 +12,7 @@ import {
 } from "../src/compression/inflight.ts"
 import type { SummaryFields } from "../src/compression/schema.ts"
 import type { MessageLike } from "../src/compression/select.ts"
-import { stateKey, type StorageLike } from "../src/compression/state.ts"
+import { forgetStateCache, stateKey, type StorageLike } from "../src/compression/state.ts"
 import { registerCompressTool } from "../src/compression/tool.ts"
 
 /** 输入：无；输出：内存 storage。预期：所有 key 读写都不落盘。 */
@@ -242,7 +242,7 @@ describe("手动 compress 并发锁", () => {
       storage,
       context: () => {
         contextCalls += 1
-        return Promise.resolve(contextCalls <= 2 ? autoContext(45_000) : rawSessionMessages())
+        return Promise.resolve(contextCalls <= 1 ? autoContext(45_000) : rawSessionMessages())
       },
       compact: () => {
         compacts += 1
@@ -359,6 +359,7 @@ describe("手动 compress 并发锁", () => {
     expect(failed.output.error).toContain("failed to start compaction")
 
     // 工具在失败时保留 pending；清掉它模拟下一轮正常状态。
+    forgetStateCache(storage, sessionID)
     await storage.remove(stateKey(sessionID))
     const queued = await tool().execute(summary(), { sessionID })
     expect(queued.output.status).toBe("queued")

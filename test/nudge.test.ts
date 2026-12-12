@@ -6,6 +6,7 @@ import type { Plugin } from "@opencode/plugin"
 import { describe, expect, it } from "vitest"
 
 import { buildNudgeText, maybeNudge } from "../src/compression/auto.ts"
+import { NUDGE_PREFIX } from "../src/compression/nudge.ts"
 import { DEFAULT_SERVER_SETTINGS, loadServerSettings } from "../src/compression/settings.ts"
 import { loadState, saveState, type Block, type StorageLike } from "../src/compression/state.ts"
 import type { MessageLike } from "../src/compression/select.ts"
@@ -459,3 +460,36 @@ describe("主动压缩提醒", () => {
   })
 })
 
+
+describe("提醒去重", () => {
+  it("请求最后一条已经是本插件的提醒时不再追加，也不改状态", async () => {
+    const storage = memoryStorage({ [SETTINGS_KEY]: settings(1_000) })
+    const messages = context("x".repeat(20_000))
+    messages.push({
+      id: "m3",
+      role: "user",
+      content: [{ type: "text", text: `${NUDGE_PREFIX} Context: 12k text.` }],
+    })
+
+    expect(await maybeNudge(input(storage, messages))).toBeUndefined()
+    expect(messages).toHaveLength(4)
+    expect((await loadState(storage, "ses_test")).nudgeBaselineTokens).toBeUndefined()
+  })
+
+  it("追加过提醒的请求再次进入时不会重复追加", async () => {
+    const storage = memoryStorage({ [SETTINGS_KEY]: settings(1_000) })
+    const messages = context("x".repeat(4_000))
+    await maybeNudge(input(storage, messages))
+
+    messages[1] = { id: "m1", role: "assistant", content: [{ type: "text", text: "x".repeat(12_000) }] }
+    const notice = await maybeNudge(input(storage, messages))
+    expect(notice).toBeTypeOf("string")
+    expect(messages).toHaveLength(4)
+    expect((await loadState(storage, "ses_test")).nudgeCount).toBe(1)
+
+    // 宿主把同一条请求再送一次：最后一条已是提醒，直接跳过。
+    expect(await maybeNudge(input(storage, messages))).toBeUndefined()
+    expect(messages).toHaveLength(4)
+    expect((await loadState(storage, "ses_test")).nudgeCount).toBe(1)
+  })
+})

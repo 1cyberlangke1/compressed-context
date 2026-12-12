@@ -1,5 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
 
+import { getBounded, setBounded } from "../shared/bounded.ts"
+
 /** 单实例缓存上限；超出按 LRU 淘汰最老会话，避免长跑进程无界增长。 */
 const MAX_ROLE_CACHE = 512
 
@@ -24,22 +26,13 @@ function cacheOf(ctx: Plugin.Context): Map<string, boolean> {
  */
 export async function isSubagentSession(ctx: Plugin.Context, sessionID: string): Promise<boolean> {
   const cache = cacheOf(ctx)
-  const hit = cache.get(sessionID)
-  if (hit !== undefined) {
-    cache.delete(sessionID)
-    cache.set(sessionID, hit)
-    return hit
-  }
+  const hit = getBounded(cache, sessionID)
+  if (hit !== undefined) return hit
   const session = await ctx.session.get({ sessionID }).catch(() => undefined)
   if (session === undefined) return true
   const parentID = session.parentID
   const subagent = typeof parentID === "string" && parentID.length > 0
-  cache.set(sessionID, subagent)
-  while (cache.size > MAX_ROLE_CACHE) {
-    const oldest = cache.keys().next()
-    if (oldest.done === true) break
-    cache.delete(oldest.value)
-  }
+  setBounded(cache, sessionID, subagent, MAX_ROLE_CACHE)
   return subagent
 }
 

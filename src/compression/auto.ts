@@ -1,5 +1,6 @@
 import type { Plugin } from "@opencode/plugin"
 
+import { setBounded } from "../shared/bounded.ts"
 import { sameLocation, type LocationLike } from "../shared/location.ts"
 import { resolveForModel, resolveSummaryLimits, triggerTokens } from "../shared/settings.ts"
 import {
@@ -17,6 +18,7 @@ import { pickMergeGroup } from "./distill.ts"
 import { NUDGE_PREFIX } from "./nudge.ts"
 import { activeBlocks, renderAll } from "./render.ts"
 import { eligibleMessages, type MessageLike } from "./select.ts"
+import { readSessionSnapshot } from "./session-ownership.ts"
 import { loadServerSettings, type ServerSettings } from "./settings.ts"
 import {
   MAX_DISTILL_ROUNDS,
@@ -198,17 +200,20 @@ function messageTextOf(message: unknown): string {
 }
 
 /**
- * 输入：插件上下文 + sessionID + 判定模式（`user`：新用户消息；`content`：任意可压新内容）。
+ * 输入：插件上下文 + sessionID + 判定模式（`user`：新用户消息；`content`：任意可压新内容）
+ *       + 可选已读取的消息列表。
  * 输出：最近一次 completed compaction 之后是否满足条件。
  * 预期：没有 compaction 或读不到历史时返回 true；过滤掉本插件自己注入的提醒消息。
+ *       调用方已读取历史时直接复用，避免同一轮重复调用 session.context。
  */
 async function hasSinceCompaction(
   ctx: Plugin.Context,
   sessionID: string,
   mode: "user" | "content",
+  cachedMessages?: readonly ContextMessage[],
 ): Promise<boolean> {
   try {
-    const messages = await ctx.session.context({ sessionID })
+    const messages = cachedMessages ?? (await ctx.session.context({ sessionID }))
     let latest = -1
     for (let index = 0; index < messages.length; index += 1) {
       const message = messages[index]
@@ -303,6 +308,9 @@ const promptTokenCache = new WeakMap<Plugin.Context, Map<string, number>>()
 /** 单实例最多缓存多少个会话；超出按插入顺序淘汰。 */
 const PROMPT_TOKEN_CACHE_MAX = 128
 
+/** session.context 单条消息的最小类型。 */
+type ContextMessage = Awaited<ReturnType<Plugin.Context["session"]["context"]>>[number]
+
 /** 输入：插件上下文；输出：该实例的 prompt token 缓存。 */
 function promptTokenMap(ctx: Plugin.Context): Map<string, number> {
   let map = promptTokenCache.get(ctx)
@@ -324,14 +332,23 @@ export function rememberPromptTokens(
 ): void {
   const total = promptTokens(tokens)
   if (total <= 0) return
-  const map = promptTokenMap(ctx)
-  map.delete(sessionID)
-  map.set(sessionID, total)
-  while (map.size > PROMPT_TOKEN_CACHE_MAX) {
-    const oldest = map.keys().next().value
-    if (oldest === undefined) break
-    map.delete(oldest)
+  setBounded(promptTokenMap(ctx), sessionID, total, PROMPT_TOKEN_CACHE_MAX)
+}
+
+/** 输入：插件上下文 + 会话；输出：缓存的真实 prompt token；没有时 undefined。 */
+export function cachedPromptTokens(ctx: Plugin.Context, sessionID: string): number | undefined {
+  return promptTokenCache.get(ctx)?.get(sessionID)
+}
+
+/** 输入：会话消息列表；输出：最后一条带正 usage 的 assistant prompt token。 */
+function promptTokensFrom(messages: readonly ContextMessage[]): number | undefined {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]
+    if (message?.type !== "assistant" || message.tokens === undefined) continue
+    const total = promptTokens(message.tokens)
+    if (total > 0) return total
   }
+  return undefined
 }
 
 /** 输入：插件上下文 + 会话；输出：无；预期：会话删除或压缩后丢掉过期真实值。 */
@@ -340,27 +357,22 @@ export function forgetPromptTokens(ctx: Plugin.Context, sessionID: string): void
 }
 
 /**
- * 输入：服务端上下文 + sessionID。
+ * 输入：服务端上下文 + sessionID + 可选已读取的消息列表。
  * 输出：最后一个 assistant 的真实 prompt token；没有 usage 时 undefined。
- * 预期：优先用 step 事件缓存的真实值；缓存缺失时才从历史末尾取最新 assistant。
+ * 预期：优先用 step 事件缓存的真实值；调用方已读取历史时复用同一份消息，避免同轮重复 RPC。
  */
 export async function measuredPromptTokens(
   ctx: Plugin.Context,
   sessionID: string,
+  messages?: readonly ContextMessage[],
 ): Promise<number | undefined> {
-  const cached = promptTokenCache.get(ctx)?.get(sessionID)
+  const cached = cachedPromptTokens(ctx, sessionID)
   if (cached !== undefined) return cached
   try {
-    const messages = await ctx.session.context({ sessionID })
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-      const message = messages[index]
-      if (message?.type !== "assistant" || message.tokens === undefined) continue
-      const total = promptTokens(message.tokens)
-      if (total > 0) {
-        rememberPromptTokens(ctx, sessionID, message.tokens)
-        return total
-      }
-    }
+    const list = messages ?? (await ctx.session.context({ sessionID }))
+    const total = promptTokensFrom(list)
+    if (total !== undefined) rememberPromptTokens(ctx, sessionID, { input: total, cache: { read: 0, write: 0 } })
+    return total
   } catch {
     // 没有 session.context 或 provider 没返回 usage：调用方回退到估算
   }
@@ -454,7 +466,7 @@ export async function maybeAutoCompress(input: AutoInput): Promise<void> {
   try {
     // 插件按 location 各加载一份：只让会话所属 location 处理，否则会用错项目的设置压别人的会话。
     const session =
-      input.session ?? (await input.ctx.session.get({ sessionID: input.sessionID }).catch(() => undefined))
+      input.session ?? (await readSessionSnapshot(input.ctx, input.sessionID, Number.POSITIVE_INFINITY))
     if (session === undefined || !sameLocation(session.location, input.ctx.location)) return
     if (isCompactionInFlight(input.sessionID)) return
 
@@ -480,10 +492,29 @@ export async function maybeAutoCompress(input: AutoInput): Promise<void> {
               coefs,
             ),
           )
-    const total = (await measuredPromptTokens(input.ctx, input.sessionID)) ?? estimated
+    // 真实 usage 缺失时才读一次历史；读到的消息同时供 hasSinceCompaction 复用。
+    let sessionMessages: readonly ContextMessage[] | undefined
+    let measured = cachedPromptTokens(input.ctx, input.sessionID)
+    if (measured === undefined) {
+      try {
+        sessionMessages = await input.ctx.session.context({ sessionID: input.sessionID })
+      } catch {
+        sessionMessages = undefined
+      }
+      if (sessionMessages !== undefined) {
+        measured = promptTokensFrom(sessionMessages)
+        if (measured !== undefined) {
+          rememberPromptTokens(input.ctx, input.sessionID, {
+            input: measured,
+            cache: { read: 0, write: 0 },
+          })
+        }
+      }
+    }
+    const total = measured ?? estimated
     const threshold = triggerTokens(settings, limit)
     if (threshold === undefined || total < threshold) return
-    if (!(await hasSinceCompaction(input.ctx, input.sessionID, "user"))) return
+    if (!(await hasSinceCompaction(input.ctx, input.sessionID, "user", sessionMessages))) return
     const eligible = eligibleMessages(input.messages)
     if (eligible.length === 0) return
     if (buildTranscript(eligible).length < MIN_SOURCE_CHARS) return
@@ -510,7 +541,7 @@ export async function maybeAutoCompressStep(input: {
 }): Promise<void> {
   try {
     // 插件按 location 各加载一份；只让 session 所属 location 处理。
-    const session = await input.ctx.session.get({ sessionID: input.sessionID }).catch(() => undefined)
+    const session = await readSessionSnapshot(input.ctx, input.sessionID, Number.POSITIVE_INFINITY)
     if (session === undefined || !sameLocation(session.location, input.ctx.location)) return
     if (isCompactionInFlight(input.sessionID)) return
     rememberPromptTokens(input.ctx, input.sessionID, input.tokens)

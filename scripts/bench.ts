@@ -18,16 +18,25 @@ import { dropTracker } from "../src/compression/cache-drops.ts"
 import {
   cacheDropBodiesKey,
   cacheDropsKey,
+  flushAllCacheHistorySamples,
   loadCacheHistory,
   loadCacheDropBodies,
   loadCacheHistoryLight,
   recordCacheHistoryStep,
 } from "../src/compression/cache-history.ts"
+import { flushCalibration, recordCalibration } from "../src/compression/calibration.ts"
 import { clearDeletedSessions } from "../src/compression/deleted-sessions.ts"
 import { clearConfigCache } from "../src/compression/settings.ts"
 import { cacheHistoryKey, cacheSamplesKey, type CacheSample } from "../src/shared/cache.ts"
 import { diffRequests } from "../src/shared/cache-drops.ts"
-import { countText, estimateBuckets, estimateCategories, type MessageLike } from "../src/shared/tokens.ts"
+import {
+  addAppendedText,
+  countText,
+  estimateBuckets,
+  estimateCategories,
+  estimateContext,
+  type MessageLike,
+} from "../src/shared/tokens.ts"
 import { checkLatestVersion } from "../src/shared/update.ts"
 
 function percentile(sorted: readonly number[], p: number): number {
@@ -484,8 +493,68 @@ async function runBench() {
       })
     }
     const chMs = performance.now() - chStart
+    // 稳态写入应全部留在内存；显式 flush 一次才落盘。
+    const chBeforeFlush = { get: chCounters.get, set: chCounters.set, setBytes: chCounters.setBytes }
+    const flushStart = performance.now()
+    await flushAllCacheHistorySamples(chCtx.storage as never)
+    const chFlushMs = performance.now() - flushStart
+    const chAfterFlush = { get: chCounters.get, set: chCounters.set, setBytes: chCounters.setBytes }
     tracker.forget("ses_drop")
     rmSync(dropDir, { recursive: true, force: true })
+
+    // 5b. Calibration 写合并：10 次同模型观测只应在 flush 时写一次。
+    const calStore = new Map<string, unknown>()
+    const calCounters = { get: 0, set: 0 }
+    const calStorage = {
+      async get(key: string) {
+        calCounters.get += 1
+        return calStore.get(key)
+      },
+      async set(key: string, value: unknown) {
+        calCounters.set += 1
+        calStore.set(key, value)
+      },
+      async remove(key: string) {
+        calStore.delete(key)
+      },
+    }
+    const calModel = { providerID: "anthropic", id: "claude-sonnet" }
+    const calBuckets = estimateBuckets(conv)
+    const calSample = { buckets: calBuckets, mediaTokens: 0, realTokens: 120_000 }
+    const calStart = performance.now()
+    for (let i = 0; i < 10; i += 1) await recordCalibration(calStorage as never, calModel, calSample)
+    const calMs = performance.now() - calStart
+    const calBeforeFlush = { ...calCounters }
+    const calFlushStart = performance.now()
+    await flushCalibration(calStorage as never)
+    const calFlushMs = performance.now() - calFlushStart
+    const calAfterFlush = { ...calCounters }
+
+    // 5c. Nudge 增量估算：追加一条提醒不应重新全量扫描整个上下文。
+    const measuredFull = estimateContext({ system: conv.system, tools: conv.tools, messages: conv.messages })
+    const nudgeText = "[context] 自动压缩提醒：上下文已接近预算，请尽快整理。".repeat(4)
+    const appendedMessage: MessageLike = { role: "user", content: [{ type: "text", text: nudgeText }] }
+    const fullTimes: number[] = []
+    const deltaTimes: number[] = []
+    for (let i = 0; i < 20; i += 1) {
+      const fullStart = performance.now()
+      estimateContext({ system: conv.system, tools: conv.tools, messages: [...conv.messages, appendedMessage] })
+      fullTimes.push(performance.now() - fullStart)
+      const deltaStart = performance.now()
+      addAppendedText(measuredFull, nudgeText)
+      deltaTimes.push(performance.now() - deltaStart)
+    }
+    fullTimes.sort((a, b) => a - b)
+    deltaTimes.sort((a, b) => a - b)
+    const fullTotal = estimateContext({
+      system: conv.system,
+      tools: conv.tools,
+      messages: [...conv.messages, appendedMessage],
+    })
+    const deltaTotal = addAppendedText(measuredFull, nudgeText)
+    const incrementalEquivalent =
+      fullTotal.categories.text === deltaTotal.categories.text &&
+      JSON.stringify(fullTotal.buckets) === JSON.stringify(deltaTotal.buckets)
 
     // 6. 网络请求：5 并发 + 3 连续 update 检查
     let fetchCalls = 0
@@ -627,9 +696,28 @@ async function runBench() {
       },
       cacheHistory30SteadySteps: {
         totalMs: round(chMs),
-        storageGet: chCounters.get,
-        storageSet: chCounters.set,
-        storageSetBytes: chCounters.setBytes,
+        storageGet: chBeforeFlush.get,
+        storageSet: chBeforeFlush.set,
+        storageSetBytes: chBeforeFlush.setBytes,
+        flushMs: round(chFlushMs),
+        storageGetAfterFlush: chAfterFlush.get,
+        storageSetAfterFlush: chAfterFlush.set,
+        storageSetBytesAfterFlush: chAfterFlush.setBytes,
+      },
+      calibration10Writes: {
+        totalMs: round(calMs),
+        storageGet: calBeforeFlush.get,
+        storageSet: calBeforeFlush.set,
+        flushMs: round(calFlushMs),
+        storageGetAfterFlush: calAfterFlush.get,
+        storageSetAfterFlush: calAfterFlush.set,
+      },
+      nudgeIncrementalEstimate: {
+        fullAvgMs: round(fullTimes.reduce((a, b) => a + b, 0) / fullTimes.length),
+        fullP95Ms: round(percentile(fullTimes, 95)),
+        deltaAvgMs: round(deltaTimes.reduce((a, b) => a + b, 0) / deltaTimes.length),
+        deltaP95Ms: round(percentile(deltaTimes, 95)),
+        equivalent: incrementalEquivalent,
       },
       updateCheck8Calls: {
         networkFetchCalls: fetchCalls,

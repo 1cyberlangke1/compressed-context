@@ -1,12 +1,15 @@
 import type { Plugin } from "@opencode/plugin"
 
+import { addBounded } from "../shared/bounded.ts"
 import { sameLocation, type LocationLike } from "../shared/location.ts"
 import { forEachScannedEntry } from "../shared/scan.ts"
 import { clearActiveSummary } from "./active-summary-cache.ts"
-import { deleteCacheHistoryForSession, recordCacheHistory } from "./cache-history.ts"
+import { deleteCacheHistoryForSession, flushCacheHistorySamples, forgetCacheHistorySession, recordCacheHistory } from "./cache-history.ts"
+import { flushCalibration } from "./calibration.ts"
 import { deleteSessionTempFiles } from "./decompress.ts"
 import { markSessionDeleted } from "./deleted-sessions.ts"
 import { blockMarker } from "./render.ts"
+import { forgetSessionSnapshot } from "./session-ownership.ts"
 import {
   effectiveWindowKey,
   effectiveWindowModelKey,
@@ -19,6 +22,7 @@ import {
   STATE_PREFIX,
   commitPending,
   dropPending,
+  forgetStateCache,
   retryPending,
   stateKey,
   type State,
@@ -29,30 +33,33 @@ import { clearWindowWriteCache } from "./window-limit.ts"
 /** 归属/迁出集合的最大条目数，防止长生命周期进程内存无限增长。 */
 const MAX_OWNED_SESSIONS = 2000
 
-/** 输入：Set + 键 + 上限；输出：无；预期：超限时按插入顺序淘汰最旧键。 */
-function addBounded(set: Set<string>, key: string, max: number): void {
-  set.delete(key)
-  set.add(key)
-  while (set.size > max) {
-    const oldest = set.keys().next().value
-    if (oldest === undefined) break
-    set.delete(oldest)
+/** 输入：会话消息列表；输出：最后一条 completed compaction 的摘要；没有时 undefined。 */
+function latestCompletedSummary(messages: readonly unknown[]): string | undefined {
+  let latest: string | undefined
+  for (const message of messages) {
+    const record = message as { readonly type?: unknown; readonly status?: unknown; readonly summary?: unknown }
+    if (record.type === "compaction" && record.status === "completed" && typeof record.summary === "string") {
+      latest = record.summary
+    }
   }
+  return latest
 }
 
-/** 输入：服务端上下文 + sessionID + 块 id；输出：最新 compaction 是否包含该块。 */
+/**
+ * 输入：服务端上下文 + sessionID + 块 id + 可选已读取的消息列表。
+ * 输出：最新 compaction 是否包含该块。
+ * 预期：调用方已经读历史时直接复用，避免同一事件里重复调用 session.context。
+ */
 export async function hasBlockInLatestCompaction(
   ctx: Plugin.Context,
   sessionID: string,
   blockId: string,
+  messages?: readonly unknown[],
 ): Promise<boolean> {
   try {
-    const messages = await ctx.session.context({ sessionID })
+    const list = messages ?? (await ctx.session.context({ sessionID }))
     // 必须取「最后一条」completed compaction：历史里可能有多条，pending 的标记只在最新那条里。
-    let latestSummary: string | undefined
-    for (const message of messages) {
-      if (message.type === "compaction" && message.status === "completed") latestSummary = message.summary
-    }
+    const latestSummary = latestCompletedSummary(list)
     if (latestSummary === undefined) return false
     return latestSummary.includes(blockMarker(blockId))
   } catch {
@@ -81,6 +88,7 @@ export async function handleCompactionEvent(
   type: CompactionEventType,
   sessionID: string,
   eventError?: string,
+  messages?: readonly unknown[],
 ): Promise<void> {
   await stateStore(ctx.storage).transact(sessionID, async (state) => {
     if (type === "ended") {
@@ -89,7 +97,7 @@ export async function handleCompactionEvent(
       }
       // 事件可能晚到：只有最新 checkpoint 确实包含这个 pending 才转正，
       // 否则它属于下一层 compaction，留给下一次 ended。
-      if (await hasBlockInLatestCompaction(ctx, sessionID, state.pending.id)) {
+      if (await hasBlockInLatestCompaction(ctx, sessionID, state.pending.id, messages)) {
         const committed = commitPending(state)
         // 压缩成功后清掉提醒基线：下一次 maybeNudge 会用压缩后的内容量重新建立，
         // 不再拿整段 prompt 的旧口径当基线（否则新口径的内容量会被判成负增长）。
@@ -161,9 +169,13 @@ export interface SessionEventOptions {
  */
 export async function forgetSession(ctx: Plugin.Context, sessionID: string): Promise<void> {
   markSessionDeleted(sessionID)
+  // 进程内快照与缓冲必须先失效，避免删除后仍从内存读到旧 state / 缓存历史。
+  forgetStateCache(ctx.storage, sessionID)
+  forgetSessionSnapshot(ctx, sessionID)
+  forgetCacheHistorySession(ctx.storage, sessionID)
   clearActiveSummary(sessionID)
   clearWindowWriteCache(ctx.storage, sessionID)
-  deleteSessionTempFiles(sessionID)
+  await deleteSessionTempFiles(sessionID)
   try {
     await Promise.all([
       ctx.storage.remove(stateKey(sessionID)),
@@ -275,9 +287,17 @@ export function startSessionEvents(
           event.type === "session.compaction.failed"
             ? (data.error?.message ?? "compaction failed")
             : undefined
-        await handleCompactionEvent(ctx, type, data.sessionID, failure)
+        // 一次读取同时供应 pending 对账与统计刷新；统计不能再用压缩前的旧消息列表。
+        const messages = await ctx.session.context({ sessionID: data.sessionID }).catch(() => undefined)
+        await handleCompactionEvent(ctx, type, data.sessionID, failure, messages)
+        // 压缩收尾是天然 flush 点：把内存里攒的样本/校准一并落盘。
+        await Promise.all([
+          flushCacheHistorySamples(ctx.storage, data.sessionID),
+          flushCalibration(ctx.storage),
+        ])
         if (type === "ended") {
-          await recomputeSessionStats(ctx, data.sessionID)
+          const statsOptions = messages === undefined ? undefined : { messages }
+          await recomputeSessionStats(ctx, data.sessionID, statsOptions)
         }
         return
       }
@@ -294,7 +314,14 @@ export function startSessionEvents(
         // session.idle 在新版本里已标记 deprecated，usage.updated 每个 step 都会发；
         // 两个都接，谁先到都能补写（按 messageID 去重）。
         await recordCacheHistory(ctx, data.sessionID)
-        if (event.type === "session.idle") options.onSessionIdle?.(data.sessionID)
+        if (event.type === "session.idle") {
+          // 一轮结束：把内存里攒的样本与校准落盘（debounce 之外的最后一道保险）。
+          await Promise.all([
+            flushCacheHistorySamples(ctx.storage, data.sessionID),
+            flushCalibration(ctx.storage),
+          ])
+          options.onSessionIdle?.(data.sessionID)
+        }
         return
       }
       case "session.execution.succeeded": {
@@ -309,6 +336,11 @@ export function startSessionEvents(
         const data = event.data as { sessionID: string; location?: unknown }
         // 移动事件同时投给旧 location 与新 location 的实例：先让旧归属立即失效。
         owned.delete(data.sessionID)
+        forgetSessionSnapshot(ctx, data.sessionID)
+        // 归属切换前先失效进程内状态快照并落盘缓冲样本：
+        // 新 location 立即读盘，旧实例的 5s 缓存与未落盘样本不能跨 location 生效。
+        forgetStateCache(ctx.storage, data.sessionID)
+        await flushCacheHistorySamples(ctx.storage, data.sessionID)
         // payload 的 data.location 是真实目的地；信封 location 是源 location，不能拿来兜底。
         // 读不到目的地说明载荷缺失/损坏，按已迁走处理，宁可漏记也不能把旧会话重新认领。
         const destination = readLocation(data.location)
@@ -318,6 +350,12 @@ export function startSessionEvents(
         } else {
           addBounded(disowned, data.sessionID, MAX_OWNED_SESSIONS)
         }
+        return
+      }
+      case "session.model.selected": {
+        // 快照里带 model：换模型后统计/取值必须重新查询，不能继续用旧模型。
+        const data = event.data as { sessionID: string }
+        forgetSessionSnapshot(ctx, data.sessionID)
         return
       }
       case "session.deleted": {

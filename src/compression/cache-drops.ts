@@ -20,20 +20,10 @@ import {
   type CacheRequestKind,
   type RequestDiff,
 } from "../shared/cache-drops.ts"
+import { setBounded } from "../shared/bounded.ts"
 
 /** 追踪器最多在内存中保留的会话数；防止长期运行保留上百份超大请求体导致内存膨胀。 */
 export const MAX_TRACKED_SESSIONS = 32
-
-/** 输入：Map + 键 + 值 + 容量上限；输出：无；预期：按 LRU 刷新键顺序并淘汰最旧条目。 */
-function setBounded<V>(map: Map<string, V>, key: string, value: V, max: number): void {
-  map.delete(key)
-  map.set(key, value)
-  while (map.size > max) {
-    const oldest = map.keys().next().value
-    if (oldest === undefined) break
-    map.delete(oldest)
-  }
-}
 
 /** 抓到的上游原始请求；messageID 要等 usage 才能确定。 */
 export interface CapturedRequest {

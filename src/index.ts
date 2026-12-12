@@ -6,7 +6,7 @@ import {
   maybeAutoCompressStep,
   maybeNudge,
 } from "./compression/auto.ts"
-import { recordCacheHistoryStep, recordCacheHistoryUsage } from "./compression/cache-history.ts"
+import { recordCacheHistoryStep, recordCacheHistoryUsage, flushAllCacheHistorySamples } from "./compression/cache-history.ts"
 import { dropTracker } from "./compression/cache-drops.ts"
 import { adoptNativeCheckpoint } from "./compression/adopt.ts"
 import { handleCompaction } from "./compression/compaction.ts"
@@ -19,25 +19,15 @@ import { registerSettingsRpc, type Disposable } from "./compression/settings-rpc
 import { registerCompressTool } from "./compression/tool.ts"
 import { registerDecompressTool } from "./compression/decompress-tool.ts"
 import { registerCheckpointTreeTool } from "./compression/checkpoint-tree-tool.ts"
-import { calibrationCoefs, recordCalibration, type CalibrationSample } from "./compression/calibration.ts"
+import { calibrationCoefs, flushCalibration, recordCalibration, type CalibrationSample } from "./compression/calibration.ts"
+import { setBounded } from "./shared/bounded.ts"
 import { effectiveDecompressTempMaxAgeHours } from "./shared/settings.ts"
 import { usageFromWireBody } from "./shared/wire-usage.ts"
 import { createStats, mergeMetadata, shouldPublish, type ContextStats } from "./shared/stats.ts"
-import { estimateContext } from "./shared/tokens.ts"
+import { addAppendedText, estimateContext } from "./shared/tokens.ts"
 
 /** 进程内每实例缓存的最大会话条目数，防止长期运行内存无限增长。 */
 const MAX_MEMORY_SESSIONS = 128
-
-/** 输入：Map + 键 + 值 + 容量上限；输出：无；预期：按 LRU 刷新顺序并淘汰最旧条目。 */
-function setBounded<V>(map: Map<string, V>, key: string, value: V, max: number): void {
-  map.delete(key)
-  map.set(key, value)
-  while (map.size > max) {
-    const oldest = map.keys().next().value
-    if (oldest === undefined) break
-    map.delete(oldest)
-  }
-}
 
 export default Plugin.define({
   id: "compressed-context",
@@ -69,7 +59,7 @@ export default Plugin.define({
 
     // 清理上一个进程留下的解压临时文件；保留期由当前设置决定，默认 24 小时。
     const initialSettings = await loadServerSettings(ctx)
-    cleanupStaleTempFiles({
+    await cleanupStaleTempFiles({
       maxAgeMs: effectiveDecompressTempMaxAgeHours(initialSettings) * 60 * 60 * 1000,
     })
 
@@ -248,8 +238,7 @@ export default Plugin.define({
           { system: event.system, tools: event.tools, messages: event.messages },
           coefs,
         )
-        const beforeMessages = event.messages.length
-        await maybeNudge({
+        const notice = await maybeNudge({
           ctx,
           sessionID: event.sessionID,
           messages: event.messages,
@@ -261,12 +250,8 @@ export default Plugin.define({
           coefs,
           isSubagent,
         })
-        if (event.messages.length !== beforeMessages) {
-          measured = estimateContext(
-            { system: event.system, tools: event.tools, messages: event.messages },
-            coefs,
-          )
-        }
+        // 提醒只追加一条纯文本：只扫描这段新增文本，避免整段上下文二次全量遍历。
+        if (notice !== undefined) measured = addAppendedText(measured, notice, coefs)
 
         const now = Date.now()
         const stats = createStats(measured.categories, now)
@@ -327,6 +312,11 @@ export default Plugin.define({
     return async () => {
       disposed = true
       stopEvents()
+      // 卸载前把内存里合并的样本与校准落盘，否则最后一次 turn 的观测会丢。
+      await Promise.all([
+        flushAllCacheHistorySamples(ctx.storage),
+        flushCalibration(ctx.storage),
+      ])
       published.clear()
       pendingSamples.clear()
       await httpSyncChain.catch(() => undefined)

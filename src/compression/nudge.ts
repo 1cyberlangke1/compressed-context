@@ -36,6 +36,19 @@ function blockedByPending(state: State): boolean {
 }
 
 /**
+ * 输入：当前请求消息列表。
+ * 输出：最后一条消息是否已经是本插件的提醒。
+ * 预期：宿主重放或 synthetic 提醒已经被合入同一请求时直接跳过，避免同一段提醒追加两次。
+ */
+function lastMessageIsNudge(messages: readonly MessageLike[]): boolean {
+  const last = messages.at(-1)
+  if (last === undefined) return false
+  return last.content.some(
+    (part) => part.type === "text" && (part.text ?? "").trimStart().startsWith(NUDGE_PREFIX),
+  )
+}
+
+/**
  * 输入：本次增长量、当前上下文构成、是否已有压缩块、摘要格式、
  *       当前 prompt 全桶估算占用与本次请求模型的生效窗口。
  * 输出：提醒文本。
@@ -126,22 +139,25 @@ export interface NudgeInput {
 
 /**
  * 输入：服务端上下文 + 可追加消息（可选附带外层已算好的分类/设置/角色）。
- * 输出：无。
+ * 输出：本次实际追加的提醒文本；没有追加时 undefined。
  * 预期：按 nudgeGrowthTokens 的「对话内容增长量」在请求尾部追加一次提醒；压缩中、有 pending、
- *       或没有可压缩内容时跳过。支持复用外层单次 token 扫描结果，避免热路径重复遍历。
+ *       或没有可压缩内容时跳过。支持复用外层单次 token 扫描结果，避免热路径重复遍历；
+ *       返回文本供调用方做增量 token 估算，避免对整段上下文二次扫描。
  */
-export async function maybeNudge(input: NudgeInput): Promise<void> {
+export async function maybeNudge(input: NudgeInput): Promise<string | undefined> {
   try {
-    if (isCompactionInFlight(input.sessionID)) return
+    if (isCompactionInFlight(input.sessionID)) return undefined
     // 子代理会话短命：提醒它去考虑压缩纯属打扰。
     const subagent = input.isSubagent ?? (await isSubagentSession(input.ctx, input.sessionID))
-    if (subagent) return
+    if (subagent) return undefined
 
     const serverSettings = input.settings ?? (await loadServerSettings(input.ctx))
     const settings = resolveForModel(serverSettings, input.model)
-    if (settings.nudgeGrowthTokens <= 0) return
+    if (settings.nudgeGrowthTokens <= 0) return undefined
     // compress 工具被关闭时提醒没有意义：模型即使看到也调不动。
-    if (!settings.enableCompressTool) return
+    if (!settings.enableCompressTool) return undefined
+    // 请求尾部已经是同一条提醒：宿主重放或 synthetic 已合入时不再追加。
+    if (lastMessageIsNudge(input.messages)) return undefined
 
     // 只看会增长的内容（工具定义 + 工具结果 + 文本 + 媒体），不拿整段 prompt 做减法。
     const categories =
@@ -192,7 +208,7 @@ export async function maybeNudge(input: NudgeInput): Promise<void> {
         result: { growthTokens: cumulativeGrowth, categories, hasCompressed: state.blocks.length > 0 },
       }
     })
-    if (outcome === undefined) return
+    if (outcome === undefined) return undefined
 
     let contextLimit: number | undefined
     try {
@@ -227,7 +243,9 @@ export async function maybeNudge(input: NudgeInput): Promise<void> {
     } catch {
       // best effort
     }
+    return notice
   } catch {
     // 提醒是 best effort，不能影响模型请求。
+    return undefined
   }
 }

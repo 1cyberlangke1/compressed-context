@@ -1,10 +1,14 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 
 import type { SummaryFields } from "../src/compression/schema.ts"
 import {
   PENDING_TIMEOUT_MS,
   clearPhase,
+  forgetStateCache,
+  loadState,
+  saveState,
   sourceIdsOf,
+  stateKey,
   commitPending,
   dropPending,
   expireStalePending,
@@ -13,6 +17,7 @@ import {
   withPending,
   type Block,
   type State,
+  type StorageLike,
 } from "../src/compression/state.ts"
 
 /** 输入：标题；输出：最小合法摘要。 */
@@ -293,3 +298,64 @@ describe("expireStalePending", () => {
   })
 })
 
+
+describe("状态读缓存", () => {
+  /** 输入：无；输出：带读取计数的内存 storage。 */
+  function countingStorage() {
+    const values = new Map<string, unknown>()
+    let gets = 0
+    const storage: StorageLike = {
+      get: (key) => {
+        gets += 1
+        return Promise.resolve(values.get(key) as never)
+      },
+      set: (key, value) => {
+        values.set(key, value)
+        return Promise.resolve()
+      },
+      remove: (key) => {
+        values.delete(key)
+        return Promise.resolve()
+      },
+    }
+    return { storage, gets: () => gets, values }
+  }
+
+  it("saveState 之后 loadState 命中内存，不再读盘", async () => {
+    const { storage, gets } = countingStorage()
+    const state: State = { blocks: [block("b1", 1)], attempts: 0 }
+
+    await saveState(storage, "ses_cache_hit", state)
+    const afterSave = gets()
+    expect(afterSave).toBe(0)
+
+    expect(await loadState(storage, "ses_cache_hit")).toEqual(state)
+    expect(await loadState(storage, "ses_cache_hit")).toEqual(state)
+    expect(gets()).toBe(afterSave)
+  })
+
+  it("forgetStateCache 后重新读盘", async () => {
+    const { storage, gets, values } = countingStorage()
+    await saveState(storage, "ses_cache_forget", { blocks: [], attempts: 0 })
+    values.set(stateKey("ses_cache_forget"), { blocks: [], attempts: 7 })
+
+    expect((await loadState(storage, "ses_cache_forget")).attempts).toBe(0)
+    forgetStateCache(storage, "ses_cache_forget")
+    expect((await loadState(storage, "ses_cache_forget")).attempts).toBe(7)
+    expect(gets()).toBe(1)
+  })
+
+  it("缓存超过 TTL 后重新读盘", async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"))
+    const { storage, gets } = countingStorage()
+    await saveState(storage, "ses_cache_ttl", { blocks: [], attempts: 0 })
+    await loadState(storage, "ses_cache_ttl")
+    expect(gets()).toBe(0)
+
+    vi.setSystemTime(new Date("2026-01-01T00:00:06Z"))
+    await loadState(storage, "ses_cache_ttl")
+    expect(gets()).toBe(1)
+    vi.useRealTimers()
+  })
+})
