@@ -57,9 +57,14 @@ export const SETTINGS_ACTIONS = [
   "autoCompress",
   "enableCompressTool",
   "enableDecompressTool",
+  "enableCheckpointTreeTool",
+  "cacheDropsEnabled",
+  "cacheDropsIgnoreAppend",
   "blockPercent",
   "totalPercent",
   "recentT1Blocks",
+  "cacheDropsThreshold",
+  "cacheDropsMaxRecords",
   "summaryLanguage",
   "summaryFormat",
   "showTimeline",
@@ -68,73 +73,18 @@ export const SETTINGS_ACTIONS = [
   "showCacheChart",
   "showCacheLog",
   "showSummaries",
+  "showCacheDrops",
   "decompressInlineMax",
   "decompressTempCap",
   "decompressTempMaxAgeHours",
   "decompressShowTokens",
-  "cacheDropsEnabled",
-  "cacheDropsIgnoreAppend",
-  "showCacheDrops",
-  "cacheDropsThreshold",
-  "cacheDropsMaxRecords",
   "language",
-  "enableCheckpointTreeTool",
 ] as const
 
 export type SettingsAction = (typeof SETTINGS_ACTIONS)[number]
 
-/**
- * 输入：Settings 的任一键。
- * 输出：该键在 TUI 设置菜单中的绑定方式——普通动作、按模型分区入口，
- *       或仅本地 UI 状态（折叠态 / 已关闭提醒，不进设置菜单）。
- * 预期：与 `Settings` 穷举对应，新增 Settings 字段而漏登记时编译期报错。
- */
-export type SettingUiBinding =
-  | { readonly kind: "action"; readonly action: SettingsAction }
-  | { readonly kind: "section"; readonly section: "models" }
-  | { readonly kind: "ui-state"; readonly reason: string }
-
-/** `Settings` 每个键到 TUI 菜单的绑定；`satisfies` 保证与 `Settings` 键穷举一致。 */
-export const SETTING_UI_BINDINGS = {
-  triggerPercent: { kind: "action", action: "threshold" },
-  nudgeGrowthTokens: { kind: "action", action: "nudge" },
-  summaryBlockPercent: { kind: "action", action: "blockPercent" },
-  summaryTotalPercent: { kind: "action", action: "totalPercent" },
-  recentT1Blocks: { kind: "action", action: "recentT1Blocks" },
-  summaryLanguage: { kind: "action", action: "summaryLanguage" },
-  summaryFormat: { kind: "action", action: "summaryFormat" },
-  autoCompress: { kind: "action", action: "autoCompress" },
-  enableCompressTool: { kind: "action", action: "enableCompressTool" },
-  enableDecompressTool: { kind: "action", action: "enableDecompressTool" },
-  enableCheckpointTreeTool: { kind: "action", action: "enableCheckpointTreeTool" },
-  showTimeline: { kind: "action", action: "showTimeline" },
-  showBlockTokens: { kind: "action", action: "showBlockTokens" },
-  decompressInlineMax: { kind: "action", action: "decompressInlineMax" },
-  decompressTempCap: { kind: "action", action: "decompressTempCap" },
-  decompressTempMaxAgeHours: { kind: "action", action: "decompressTempMaxAgeHours" },
-  decompressShowTokens: { kind: "action", action: "decompressShowTokens" },
-  cacheDropsEnabled: { kind: "action", action: "cacheDropsEnabled" },
-  cacheDropsThreshold: { kind: "action", action: "cacheDropsThreshold" },
-  cacheDropsMaxRecords: { kind: "action", action: "cacheDropsMaxRecords" },
-  cacheDropsIgnoreAppend: { kind: "action", action: "cacheDropsIgnoreAppend" },
-  models: { kind: "section", section: "models" },
-  enabled: { kind: "action", action: "show" },
-  expanded: { kind: "ui-state", reason: "面板折叠态，仅控制侧栏展开/收起，不进设置菜单" },
-  locale: { kind: "action", action: "language" },
-  cacheExpanded: { kind: "ui-state", reason: "缓存记录区折叠态，仅控制侧栏该区展开/收起，不进设置菜单" },
-  showCacheChart: { kind: "action", action: "showCacheChart" },
-  cacheChartExpanded: { kind: "ui-state", reason: "缓存折线图折叠态，仅控制侧栏该区展开/收起，不进设置菜单" },
-  showCacheLog: { kind: "action", action: "showCacheLog" },
-  cacheLogExpanded: { kind: "ui-state", reason: "缓存日志折叠态，仅控制侧栏该区展开/收起，不进设置菜单" },
-  showSummaries: { kind: "action", action: "showSummaries" },
-  summariesExpanded: { kind: "ui-state", reason: "摘要区折叠态，仅控制侧栏该区展开/收起，不进设置菜单" },
-  cacheDropsExpanded: { kind: "ui-state", reason: "缓存突变区折叠态，仅控制侧栏该区展开/收起，不进设置菜单" },
-  showCacheDrops: { kind: "action", action: "showCacheDrops" },
-  nativeCompactionPromptDismissed: {
-    kind: "ui-state",
-    reason: "已关闭原生压缩提醒的一次性本地状态，关闭后不再弹出提示，不进设置菜单",
-  },
-} as const satisfies Record<keyof Settings, SettingUiBinding>
+/** `Settings` 每个键到 TUI 菜单的绑定；定义在 bindings.ts，此处再导出保持既有导入路径不变。 */
+export { SETTING_UI_BINDINGS, type SettingUiBinding } from "./bindings.ts"
 
 /** 设置分组：默认数值、摘要、开关、解压、界面。 */
 export const SETTINGS_GROUPS = ["defaults", "summary", "switches", "decompress", "interface"] as const
@@ -281,23 +231,13 @@ export function buildModelSectionOptions(input: {
   ]
 }
 
-/** 设置菜单里可切换的布尔项。 */
-export type ToggleSetting = Extract<
-  SettingsAction,
-  | "autoCompress"
-  | "enableCompressTool"
-  | "enableDecompressTool"
-  | "enableCheckpointTreeTool"
-  | "showTimeline"
-  | "showBlockTokens"
-  | "showCacheChart"
-  | "showCacheLog"
-  | "showSummaries"
-  | "decompressShowTokens"
-  | "cacheDropsEnabled"
-  | "cacheDropsIgnoreAppend"
-  | "showCacheDrops"
->
+/** `Settings` 的布尔键；从设置类型自动推导，新增布尔字段时无需手工同步开关列表。 */
+type BooleanSettingKey = {
+  [K in keyof Settings]-?: Settings[K] extends boolean ? K : never
+}[keyof Settings]
+
+/** 设置菜单里可切换的布尔项：动作名同时也是 `Settings` 布尔键的项。 */
+export type ToggleSetting = Extract<SettingsAction, BooleanSettingKey>
 
 /**
  * 输入：当前设置 + 文案 + 已解析窗口。
@@ -311,15 +251,15 @@ export function buildSettingsOptions(input: {
 }): readonly DialogSelectOption<SettingsAction>[] {
   const { settings, copy, window } = input
   const onOff = (value: boolean): string => (value ? copy.settings.on : copy.settings.off)
-  /** 输入：动作 + 标题 + 右侧值 + 分组；输出：一个布尔开关项。 */
-  const toggle = (
-    value: SettingsAction,
-    title: string,
-    footer: string,
-    category: string,
-  ): DialogSelectOption<SettingsAction> => ({ title, value, footer, category })
+  /** 输入：布尔动作 + 标题；输出：一个布尔开关项（右侧值取同名设置键，分组取 ACTION_GROUPS）。 */
+  const toggle = (value: ToggleSetting, title: string): DialogSelectOption<SettingsAction> => ({
+    title,
+    value,
+    footer: onOff(settings[value]),
+    category: copy.settings.categories[ACTION_GROUPS[value]],
+  })
   // 穷举校验：Record<SettingsAction, ...> 漏掉任一动作时编译期报错；
-  // 输出顺序由下方 order 数组决定，与重构前逐项一致。
+  // 输出顺序由 SETTINGS_ACTIONS 决定（该数组即菜单顺序），与重构前逐项一致。
   const byAction: Record<SettingsAction, DialogSelectOption<SettingsAction>> = {
     threshold: {
       title: copy.settings.threshold,
@@ -333,42 +273,12 @@ export function buildSettingsOptions(input: {
       footer: nudgeLabel(settings, copy),
       category: copy.settings.categories.defaults,
     },
-    autoCompress: toggle(
-      "autoCompress",
-      copy.settings.autoCompress,
-      onOff(settings.autoCompress),
-      copy.settings.categories.switches,
-    ),
-    enableCompressTool: toggle(
-      "enableCompressTool",
-      copy.settings.enableCompressTool,
-      onOff(settings.enableCompressTool),
-      copy.settings.categories.switches,
-    ),
-    enableDecompressTool: toggle(
-      "enableDecompressTool",
-      copy.settings.enableDecompressTool,
-      onOff(settings.enableDecompressTool),
-      copy.settings.categories.switches,
-    ),
-    enableCheckpointTreeTool: toggle(
-      "enableCheckpointTreeTool",
-      copy.settings.enableCheckpointTreeTool,
-      onOff(settings.enableCheckpointTreeTool),
-      copy.settings.categories.switches,
-    ),
-    cacheDropsEnabled: toggle(
-      "cacheDropsEnabled",
-      copy.settings.cacheDropsEnabled,
-      onOff(settings.cacheDropsEnabled),
-      copy.settings.categories.switches,
-    ),
-    cacheDropsIgnoreAppend: toggle(
-      "cacheDropsIgnoreAppend",
-      copy.settings.cacheDropsIgnoreAppend,
-      onOff(settings.cacheDropsIgnoreAppend),
-      copy.settings.categories.switches,
-    ),
+    autoCompress: toggle("autoCompress", copy.settings.autoCompress),
+    enableCompressTool: toggle("enableCompressTool", copy.settings.enableCompressTool),
+    enableDecompressTool: toggle("enableDecompressTool", copy.settings.enableDecompressTool),
+    enableCheckpointTreeTool: toggle("enableCheckpointTreeTool", copy.settings.enableCheckpointTreeTool),
+    cacheDropsEnabled: toggle("cacheDropsEnabled", copy.settings.cacheDropsEnabled),
+    cacheDropsIgnoreAppend: toggle("cacheDropsIgnoreAppend", copy.settings.cacheDropsIgnoreAppend),
     blockPercent: {
       title: copy.settings.summaryBlockPercent,
       value: "blockPercent",
@@ -411,43 +321,18 @@ export function buildSettingsOptions(input: {
       footer: summaryFormatLabel(settings, copy),
       category: copy.settings.categories.summary,
     },
-    showTimeline: toggle(
-      "showTimeline",
-      copy.settings.showTimeline,
-      onOff(settings.showTimeline),
-      copy.settings.categories.summary,
-    ),
-    showBlockTokens: toggle(
-      "showBlockTokens",
-      copy.settings.showBlockTokens,
-      onOff(settings.showBlockTokens),
-      copy.settings.categories.summary,
-    ),
-    show: toggle("show", copy.settings.show, onOff(settings.enabled), copy.settings.categories.interface),
-    showCacheChart: toggle(
-      "showCacheChart",
-      copy.settings.showCacheChart,
-      onOff(settings.showCacheChart),
-      copy.settings.categories.interface,
-    ),
-    showCacheLog: toggle(
-      "showCacheLog",
-      copy.settings.showCacheLog,
-      onOff(settings.showCacheLog),
-      copy.settings.categories.interface,
-    ),
-    showSummaries: toggle(
-      "showSummaries",
-      copy.settings.showSummaries,
-      onOff(settings.showSummaries),
-      copy.settings.categories.interface,
-    ),
-    showCacheDrops: toggle(
-      "showCacheDrops",
-      copy.settings.cacheDropsShow,
-      onOff(settings.showCacheDrops),
-      copy.settings.categories.interface,
-    ),
+    showTimeline: toggle("showTimeline", copy.settings.showTimeline),
+    showBlockTokens: toggle("showBlockTokens", copy.settings.showBlockTokens),
+    show: {
+      title: copy.settings.show,
+      value: "show",
+      footer: onOff(settings.enabled),
+      category: copy.settings.categories.interface,
+    },
+    showCacheChart: toggle("showCacheChart", copy.settings.showCacheChart),
+    showCacheLog: toggle("showCacheLog", copy.settings.showCacheLog),
+    showSummaries: toggle("showSummaries", copy.settings.showSummaries),
+    showCacheDrops: toggle("showCacheDrops", copy.settings.cacheDropsShow),
     decompressInlineMax: {
       title: copy.settings.decompressInlineMax,
       value: "decompressInlineMax",
@@ -466,12 +351,7 @@ export function buildSettingsOptions(input: {
       footer: `${effectiveDecompressTempMaxAgeHours(settings).toString()}h`,
       category: copy.settings.categories.decompress,
     },
-    decompressShowTokens: toggle(
-      "decompressShowTokens",
-      copy.settings.decompressShowTokens,
-      onOff(settings.decompressShowTokens),
-      copy.settings.categories.decompress,
-    ),
+    decompressShowTokens: toggle("decompressShowTokens", copy.settings.decompressShowTokens),
     language: {
       title: copy.settings.language,
       value: "language",
@@ -479,36 +359,7 @@ export function buildSettingsOptions(input: {
       category: copy.settings.categories.interface,
     },
   }
-  const order: readonly SettingsAction[] = [
-    "threshold",
-    "nudge",
-    "autoCompress",
-    "enableCompressTool",
-    "enableDecompressTool",
-    "enableCheckpointTreeTool",
-    "cacheDropsEnabled",
-    "cacheDropsIgnoreAppend",
-    "blockPercent",
-    "totalPercent",
-    "recentT1Blocks",
-    "cacheDropsThreshold",
-    "cacheDropsMaxRecords",
-    "summaryLanguage",
-    "summaryFormat",
-    "showTimeline",
-    "showBlockTokens",
-    "show",
-    "showCacheChart",
-    "showCacheLog",
-    "showSummaries",
-    "showCacheDrops",
-    "decompressInlineMax",
-    "decompressTempCap",
-    "decompressTempMaxAgeHours",
-    "decompressShowTokens",
-    "language",
-  ]
-  return order.map((action) => byAction[action]).map((option) => ({
+  return SETTINGS_ACTIONS.map((action) => byAction[action]).map((option) => ({
     ...option,
     // 分类按动作所属分组统一覆盖，避免某项被塞进错误的分区。
     category: copy.settings.categories[ACTION_GROUPS[option.value]],
