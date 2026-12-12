@@ -20,6 +20,11 @@ import { resolveMessages } from "../src/i18n/index.ts"
 const copies = [resolveMessages("zh"), resolveMessages("en")]
 /** 输入：屏幕 + 取文案的函数；输出：任一语言下该文案是否出现在屏幕上。 */
 const shows = (text, pick) => copies.some((copy) => text.includes(pick(copy)))
+/** 斜杠补全只显示描述前缀；12 个码点足以避开窄屏截断，同时保持各语言可识别。 */
+const commandVisible = (text) =>
+  copies.some((copy) =>
+    text.includes(Array.from(copy.drops.command.description).slice(0, 12).join("")),
+  )
 
 const repo = process.cwd()
 const root = await mkdtemp(join(tmpdir(), "opencode-e2e-drops-click-"))
@@ -302,10 +307,7 @@ try {
   // 用插件自身注册结果作为就绪状态，再清掉探测命令。
   proc.terminal?.write("/cache-drops")
   if (
-    !(await waitFor(
-      (text) => copies.some((copy) => text.includes(copy.drops.command.description)),
-      15_000,
-    ))
+    !(await waitFor(commandVisible, 15_000))
   ) {
     console.log("=== screen ===")
     console.log(plain())
@@ -316,7 +318,7 @@ try {
     !(await waitFor(
       (text) =>
         !text.includes("/cache-drops") &&
-        !copies.some((copy) => text.includes(copy.drops.command.description)),
+        !commandVisible(text),
       10_000,
     ))
   ) {
@@ -348,12 +350,7 @@ try {
   // 打开缓存突变弹窗。
   proc.terminal?.write("/cache-drops")
   // 插件命令层异步注册；等待当前语言的命令描述出现后再回车。
-  if (
-    !(await waitFor(
-      (text) => copies.some((copy) => text.includes(copy.drops.command.description)),
-      15_000,
-    ))
-  ) {
+  if (!(await waitFor(commandVisible, 15_000))) {
     console.log("=== screen ===")
     console.log(plain())
     throw new Error("/cache-drops command did not become reachable")
@@ -378,12 +375,7 @@ try {
 
   // 重新打开弹窗，测结构树标题的展开。
   proc.terminal?.write("/cache-drops")
-  if (
-    !(await waitFor(
-      (text) => copies.some((copy) => text.includes(copy.drops.command.description)),
-      15_000,
-    ))
-  ) {
+  if (!(await waitFor(commandVisible, 15_000))) {
     console.log("=== screen ===")
     console.log(plain())
     throw new Error("/cache-drops command did not become reachable on reopen")
