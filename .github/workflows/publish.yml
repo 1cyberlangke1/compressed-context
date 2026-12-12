@@ -110,7 +110,7 @@ jobs:
           git add -- package.json src/shared/version.ts
           git commit -m "构建: 发布 ${VERSION} 喵" \
             -m "GitHub Actions 自动同步版本、检查并发布喵" \
-            -m "Co-authored-by: codex-release-workflow-meow <312478326+nana-meow@users.noreply.github.com>"
+            -m "Co-authored-by: github-actions-release-meow <312478326+nana-meow@users.noreply.github.com>"
           git tag "$TAG"
       - name: Push release commit and tag
         env:
