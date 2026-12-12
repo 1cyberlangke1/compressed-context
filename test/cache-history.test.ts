@@ -42,6 +42,32 @@ function createStorage(): StorageLike & { readonly data: Map<string, unknown> } 
   }
 }
 
+/**
+ * 输入：无。
+ * 输出：额外统计 `cache:drop-bodies:` 写入次数与字节数的 storage 替身。
+ * 预期：报文键以 `cache:drop-bodies:` 开头，元数据键是 `cache:drops:`。
+ */
+function createCountingStorage(): StorageLike & {
+  readonly data: Map<string, unknown>
+  readonly bodySets: { count: number; bytes: number }
+} {
+  const base = createStorage()
+  const bodySets = { count: 0, bytes: 0 }
+  return {
+    data: base.data,
+    bodySets,
+    get: (key) => base.get(key),
+    set: (key, value) => {
+      if (key.startsWith("cache:drop-bodies:")) {
+        bodySets.count += 1
+        bodySets.bytes += JSON.stringify(value).length
+      }
+      return base.set(key, value)
+    },
+    remove: (key) => base.remove(key),
+  }
+}
+
 /** 输入：id + 时间；输出：合法样本。 */
 function sample(id: string, at: number): CacheSample {
   return { messageID: id, at, input: 100, output: 10, cached: 80, hitRate: 80 }
@@ -310,5 +336,122 @@ describe("样本写合并", () => {
     await flushCacheHistorySamples(storage, "ses_buf")
 
     expect(storage.data.has(cacheSamplesKey("ses_buf"))).toBe(false)
+  })
+})
+
+describe("saveCacheHistory 报文增量写", () => {
+  /** 输入：id + 时间 + 完整报文；输出：带内联 bodies 的突变记录。 */
+  function dropWithBodies(id: string, at: number, body: string): CacheDrop {
+    return { ...dropRecord(id, at), bodies: { body, previousBody: `PREV-${body}` } }
+  }
+
+  it("重复保存同一批突变不再重写已有报文", async () => {
+    const storage = createCountingStorage()
+    const longBody = "B".repeat(120_000)
+    const history = { v: 2 as const, samples: [sample("m1", 1)], drops: [dropWithBodies("d1", 1, longBody)] }
+
+    await saveCacheHistory(storage, "ses_split", history)
+    expect(storage.bodySets.count).toBe(1)
+    expect(storage.data.get(cacheDropBodiesKey("ses_split", "d1"))).toEqual({
+      body: longBody,
+      previousBody: `PREV-${longBody}`,
+    })
+
+    storage.bodySets.count = 0
+    storage.bodySets.bytes = 0
+    await saveCacheHistory(storage, "ses_split", history)
+    // 已有 messageID 的报文不再重写；元数据与样本仍会刷新。
+    expect(storage.bodySets.count).toBe(0)
+    expect(storage.data.get(cacheDropBodiesKey("ses_split", "d1"))).toEqual({
+      body: longBody,
+      previousBody: `PREV-${longBody}`,
+    })
+    const metas = storage.data.get(cacheDropsKey("ses_split")) as readonly CacheDrop[]
+    expect(metas[0]?.bodies).toBeUndefined()
+  })
+
+  it("新增突变只补写新增 messageID 的报文，旧报文保持完整", async () => {
+    const storage = createCountingStorage()
+    const bodyA = "A".repeat(90_000)
+    const bodyB = "C".repeat(110_000)
+    await saveCacheHistory(storage, "ses_split", {
+      v: 2,
+      samples: [],
+      drops: [dropWithBodies("d1", 1, bodyA)],
+    })
+
+    storage.bodySets.count = 0
+    storage.bodySets.bytes = 0
+    await saveCacheHistory(storage, "ses_split", {
+      v: 2,
+      samples: [],
+      drops: [dropWithBodies("d1", 1, bodyA), dropWithBodies("d2", 2, bodyB)],
+    })
+
+    expect(storage.bodySets.count).toBe(1)
+    expect(storage.data.get(cacheDropBodiesKey("ses_split", "d1"))).toEqual({
+      body: bodyA,
+      previousBody: `PREV-${bodyA}`,
+    })
+    expect(storage.data.get(cacheDropBodiesKey("ses_split", "d2"))).toEqual({
+      body: bodyB,
+      previousBody: `PREV-${bodyB}`,
+    })
+  })
+
+  it("保存时被移除的突变仍会清掉对应报文键", async () => {
+    const storage = createCountingStorage()
+    await saveCacheHistory(storage, "ses_split", {
+      v: 2,
+      samples: [],
+      drops: [dropWithBodies("d1", 1, "A".repeat(10)), dropWithBodies("d2", 2, "B".repeat(10))],
+    })
+
+    await saveCacheHistory(storage, "ses_split", {
+      v: 2,
+      samples: [],
+      drops: [dropWithBodies("d2", 2, "B".repeat(10))],
+    })
+
+    expect(storage.data.has(cacheDropBodiesKey("ses_split", "d1"))).toBe(false)
+    expect(storage.data.get(cacheDropBodiesKey("ses_split", "d2"))).toEqual({
+      body: "B".repeat(10),
+      previousBody: `PREV-${"B".repeat(10)}`,
+    })
+  })
+
+  it("samples 与 drops 独立写入并行启动", async () => {
+    const base = createStorage()
+    let releaseSamples: () => void = () => undefined
+    let releaseDrops: () => void = () => undefined
+    const samplesStarted = new Promise<void>((resolve) => {
+      releaseSamples = resolve
+    })
+    const dropsStarted = new Promise<void>((resolve) => {
+      releaseDrops = resolve
+    })
+    const gated: StorageLike = {
+      get: (key) => base.get(key),
+      set: async (key, value) => {
+        if (key.startsWith("cache:samples:")) {
+          releaseSamples()
+          await dropsStarted
+        } else if (key.startsWith("cache:drops:")) {
+          releaseDrops()
+          await samplesStarted
+        }
+        return base.set(key, value)
+      },
+      remove: (key) => base.remove(key),
+    }
+
+    await saveCacheHistory(gated, "ses_split", {
+      v: 2,
+      samples: [sample("m1", 1)],
+      drops: [dropRecord("d1", 1)],
+    })
+
+    expect(base.data.has(cacheSamplesKey("ses_split"))).toBe(true)
+    expect(base.data.has(cacheDropsKey("ses_split"))).toBe(true)
   })
 })

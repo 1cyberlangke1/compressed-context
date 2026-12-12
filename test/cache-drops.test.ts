@@ -122,6 +122,26 @@ describe("diffRequests", () => {
     expect(diffRequests(left, right).cause).toBe("none")
   })
 
+  it("前序元素只有键序不同时继续向后找到真实断点", () => {
+    const left = body({
+      model: "m",
+      messages: [
+        { role: "user", content: "a" },
+        { role: "assistant", content: "b" },
+      ],
+    })
+    const right = body({
+      messages: [
+        { content: "a", role: "user" },
+        { role: "assistant", content: "B" },
+      ],
+      model: "m",
+    })
+    const result = diffRequests(left, right)
+    expect(result.cause).toBe("history")
+    expect(result.breakPoint?.segment).toBe("messages[1]")
+  })
+
   it("非 JSON 请求体不声称断点", () => {
     expect(diffRequests("not-json", chat([{ role: "user", content: "a" }]))).toMatchObject({ cause: "none" })
   })

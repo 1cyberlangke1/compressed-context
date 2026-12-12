@@ -177,6 +177,72 @@ describe("transcript store", () => {
     await saveState(storage, "ses_a", { blocks: [], attempts: 0 })
     expect(storage.data.size).toBe(0)
   })
+
+  it("manifest 与消息并行写入", async () => {
+    const base = createStorage()
+    let releaseManifest: () => void = () => undefined
+    let releaseMessage: () => void = () => undefined
+    const manifestStarted = new Promise<void>((resolve) => {
+      releaseManifest = resolve
+    })
+    const messageStarted = new Promise<void>((resolve) => {
+      releaseMessage = resolve
+    })
+    const gated = {
+      ...base,
+      set: async (key: string, value: Schema.Json) => {
+        if (key.endsWith(":manifest")) {
+          releaseManifest()
+          await messageStarted
+        } else if (key.includes(":msg:")) {
+          releaseMessage()
+          await manifestStarted
+        }
+        return base.set(key, value)
+      },
+    }
+
+    await saveTranscript(gated, "ses_a", block("b1", "m1", "m2"), [user("m1", "a"), user("m2", "b")])
+
+    expect(base.data.has(transcriptManifestKey("ses_a", "b1"))).toBe(true)
+    expect(base.data.has(transcriptMessageKey("ses_a", "b1", 0))).toBe(true)
+    expect(base.data.has(transcriptMessageKey("ses_a", "b1", 1))).toBe(true)
+  })
+
+  it("manifest 失败后不继续启动后续消息批次，拒绝时在途写入已收尾", async () => {
+    const base = createStorage()
+    let releaseMessages: () => void = () => undefined
+    const messageGate = new Promise<void>((resolve) => {
+      releaseMessages = resolve
+    })
+    let messageAttempts = 0
+    const failing = {
+      ...base,
+      set: async (key: string, value: Schema.Json) => {
+        if (key.endsWith(":manifest")) throw new Error("manifest boom")
+        if (key.includes(":msg:")) {
+          messageAttempts += 1
+          await messageGate
+        }
+        return base.set(key, value)
+      },
+    }
+    const messages = Array.from({ length: 20 }, (_, index) => user(`m${index.toString()}`, `t${index.toString()}`))
+    const pending = saveTranscript(failing, "ses_a", block("b1", "m0", "m19"), messages)
+    // 等 manifest 的快速失败先落地（置中止标记），再放行首批在途消息写入。
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0)
+    })
+    releaseMessages()
+    await expect(pending).rejects.toThrow("manifest boom")
+    // 再等一拍：若退出后仍有后台批次启动，会在这里暴露为多余的写入尝试。
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0)
+    })
+    // 只允许首批 8 条（BATCH_CONCURRENCY）在途写入尝试，不应启动第 9 条及以后。
+    expect(messageAttempts).toBe(8)
+    expect(base.data.has(transcriptMessageKey("ses_a", "b1", 8))).toBe(false)
+  })
 })
 
 describe("decompress from transcript store", () => {

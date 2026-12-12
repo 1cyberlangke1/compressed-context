@@ -501,9 +501,15 @@ function edgeBreak(segment: string, before: string, after: string): CacheDropBre
 /**
  * 输入：上一轮与这一轮的原始请求体。
  * 输出：首个差异归类、断点摘录、当前请求轮廓与断点段原文。
- * 预期：按顶层字段逐段对比（数组逐元素），每份报文只反序列化一次；解析失败时不声称有断点。
+ * 预期：两份报文逐字相同（常见于重放/重试）时只反序列化一次并直接归为 none；
+ *       否则按顶层字段逐段对比（数组逐元素），每份报文只反序列化一次；解析失败时不声称有断点。
  */
 export function diffRequests(prevBody: string, nextBody: string): RequestDiff {
+  // 原文完全相等：结构轮廓与树必然一致，跳过第二次解析与逐段对比。
+  if (prevBody === nextBody) {
+    const parsed = outlineAndTreeFromBody(prevBody)
+    return { cause: "none", outline: parsed.outline, tree: parsed.tree }
+  }
   const prevObj = parseJsonObject(prevBody)
   const nextObj = parseJsonObject(nextBody)
   if (prevObj === undefined || nextObj === undefined) return { cause: "none", outline: [], tree: [] }

@@ -262,7 +262,8 @@ async function loadDropMetadata(
 /**
  * 输入：storage + sessionID + 完整突变列表（可能含 bodies）+ 此前存在的 messageID 集合。
  * 输出：无。
- * 预期：只把单条 bodies 写进独立 key，元数据写进 `cache:drops:<sessionID>`，并清理被淘汰的 bodies key。
+ * 预期：只把「尚未落盘」的 messageID 报文写进独立 key（同一 messageID 的报文捕获后不再变化），
+ *       元数据全量写进 `cache:drops:<sessionID>`，并清理被淘汰的 bodies key。
  */
 async function writeSplitDrops(
   storage: StorageLike,
@@ -280,7 +281,9 @@ async function writeSplitDrops(
     const { meta, bodies } = splitDropBodies(drop)
     metas.push(meta)
     const explicit = writeBodiesFor?.get(drop.messageID) ?? bodies
-    if (explicit !== undefined) bodiesToWrite.push({ id: drop.messageID, bodies: explicit })
+    // 已有 messageID 的完整报文不重写：单条可达数百 KB，重复写盘纯属放大。
+    const alreadyWritten = previousIDs?.has(drop.messageID) ?? false
+    if (explicit !== undefined && !alreadyWritten) bodiesToWrite.push({ id: drop.messageID, bodies: explicit })
   }
   for (let start = 0; start < bodiesToWrite.length; start += BODIES_BATCH_SIZE) {
     const batch = bodiesToWrite.slice(start, start + BODIES_BATCH_SIZE)
@@ -379,10 +382,27 @@ export async function loadCacheHistory(
 }
 
 /**
+ * 输入：storage + sessionID + 已存在的突变元数据。
+ * 输出：无。
+ * 预期：删掉元数据键与每条记录对应的报文键；用于历史被清空的场景。
+ */
+async function removeSplitDrops(
+  storage: StorageLike,
+  sessionID: string,
+  drops: readonly CacheDrop[],
+): Promise<void> {
+  await storage.remove(cacheDropsKey(sessionID))
+  for (let start = 0; start < drops.length; start += BODIES_BATCH_SIZE) {
+    const batch = drops.slice(start, start + BODIES_BATCH_SIZE)
+    await Promise.all(batch.map((drop) => storage.remove(cacheDropBodiesKey(sessionID, drop.messageID))))
+  }
+}
+
+/**
  * 输入：storage + sessionID + 历史。
  * 输出：无。
- * 预期：将 samples 与 drops/bodies 拆表写入；会话已删除（墓碑命中）时直接跳过，
- *       避免删除后迟到的 step/usage 再写下缓存 key。
+ * 预期：samples 与 drops 两条写链并行启动；drops 只补写新增 messageID 的报文，
+ *       已有报文原样保留，被淘汰记录的报文键随元数据一起清理；会话已删除（墓碑命中）时直接跳过。
  */
 export async function saveCacheHistory(
   storage: StorageLike,
@@ -390,20 +410,17 @@ export async function saveCacheHistory(
   history: CacheHistory,
 ): Promise<void> {
   if (isSessionDeleted(sessionID)) return
-  await writeSamplesOnly(storage, sessionID, history.samples)
+  // 先读旧元数据：它的 messageID 集合就是「报文已落盘」的判据。
+  const existingRaw = await storage.get(cacheDropsKey(sessionID))
+  const existingDrops = parseCacheDrops(existingRaw, MAX_CACHE_DROPS)
+  const previousIDs = new Set(existingDrops.map((drop) => drop.messageID))
+  const writes: Promise<void>[] = [writeSamplesOnly(storage, sessionID, history.samples)]
   if (history.drops.length > 0) {
-    await writeSplitDrops(storage, sessionID, history.drops)
-  } else {
-    const existingRaw = await storage.get(cacheDropsKey(sessionID))
-    if (existingRaw !== undefined) {
-      const oldDrops = parseCacheDrops(existingRaw, MAX_CACHE_DROPS)
-      await storage.remove(cacheDropsKey(sessionID))
-      for (let start = 0; start < oldDrops.length; start += BODIES_BATCH_SIZE) {
-        const batch = oldDrops.slice(start, start + BODIES_BATCH_SIZE)
-        await Promise.all(batch.map((drop) => storage.remove(cacheDropBodiesKey(sessionID, drop.messageID))))
-      }
-    }
+    writes.push(writeSplitDrops(storage, sessionID, history.drops, previousIDs))
+  } else if (existingRaw !== undefined) {
+    writes.push(removeSplitDrops(storage, sessionID, existingDrops))
   }
+  await Promise.all(writes)
 }
 
 /**

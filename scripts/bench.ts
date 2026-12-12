@@ -23,18 +23,21 @@ import {
   loadCacheDropBodies,
   loadCacheHistoryLight,
   recordCacheHistoryStep,
+  saveCacheHistory,
 } from "../src/compression/cache-history.ts"
 import { flushCalibration, recordCalibration } from "../src/compression/calibration.ts"
 import { clearDeletedSessions } from "../src/compression/deleted-sessions.ts"
 import { clearConfigCache } from "../src/compression/settings.ts"
-import { cacheHistoryKey, cacheSamplesKey, type CacheSample } from "../src/shared/cache.ts"
+import { cacheHistoryKey, cacheSamplesKey, type CacheHistory, type CacheSample } from "../src/shared/cache.ts"
 import { diffRequests } from "../src/shared/cache-drops.ts"
 import {
   addAppendedText,
+  clearTokenCaches,
   countText,
   estimateBuckets,
   estimateCategories,
   estimateContext,
+  tokenBucketCacheStats,
   type MessageLike,
 } from "../src/shared/tokens.ts"
 import { checkLatestVersion } from "../src/shared/update.ts"
@@ -556,6 +559,64 @@ async function runBench() {
       fullTotal.categories.text === deltaTotal.categories.text &&
       JSON.stringify(fullTotal.buckets) === JSON.stringify(deltaTotal.buckets)
 
+    // 5d. Wave 2A 重复场景：同一上下文重复估算 30 次应命中文本桶缓存；
+    // 同一条 drops 历史重复保存 10 次时，已落盘报文不应每轮重写（只剩元数据写入）。
+    clearTokenCaches()
+    const estimateRepeatStart = performance.now()
+    for (let i = 0; i < 30; i += 1) {
+      estimateContext({ system: conv.system, tools: conv.tools, messages: conv.messages })
+    }
+    const estimateContextRepeat30Ms = performance.now() - estimateRepeatStart
+    const estimateRepeatCacheStats = tokenBucketCacheStats()
+
+    const splitRepeatStore = new Map<string, unknown>()
+    const splitRepeatCounters = { get: 0, set: 0, setBytes: 0 }
+    const splitRepeatStorage = {
+      async get(key: string) {
+        splitRepeatCounters.get += 1
+        return splitRepeatStore.get(key)
+      },
+      async set(key: string, value: unknown) {
+        splitRepeatCounters.set += 1
+        splitRepeatCounters.setBytes += JSON.stringify(value).length
+        splitRepeatStore.set(key, value)
+      },
+      async remove(key: string) {
+        splitRepeatStore.delete(key)
+      },
+    }
+    const splitHistory: CacheHistory = {
+      v: 2,
+      samples: [{ messageID: "split-repeat-msg", at: 1, input: 100, output: 10, cached: 90, hitRate: 90 }],
+      drops: [0, 1, 2].map((index) => ({
+        messageID: `split-repeat-drop-${index}`,
+        at: index + 1,
+        prevMessageID: "split-repeat-msg",
+        prompt: 1_000,
+        hit: 400,
+        hitRate: 40,
+        prevPrompt: 1_000,
+        prevHit: 900,
+        prevHitRate: 90,
+        dropPp: 50,
+        cause: "system" as const,
+        bodies: { body: "B".repeat(50_000), previousBody: "P".repeat(50_000) },
+      })),
+    }
+    const splitFirstStart = performance.now()
+    await saveCacheHistory(splitRepeatStorage as never, "ses_split_repeat", splitHistory)
+    const splitDropsFirstSaveMs = performance.now() - splitFirstStart
+    const splitDropsFirstSetBytes = splitRepeatCounters.setBytes
+    splitRepeatCounters.get = 0
+    splitRepeatCounters.set = 0
+    splitRepeatCounters.setBytes = 0
+    const splitRepeatStart = performance.now()
+    for (let i = 0; i < 10; i += 1) {
+      await saveCacheHistory(splitRepeatStorage as never, "ses_split_repeat", splitHistory)
+    }
+    const splitDropsRepeatMs = performance.now() - splitRepeatStart
+    const splitDropsRepeatCounters = { ...splitRepeatCounters }
+
     // 6. 网络请求：5 并发 + 3 连续 update 检查
     let fetchCalls = 0
     const fakeFetch = async () => {
@@ -718,6 +779,22 @@ async function runBench() {
         deltaAvgMs: round(deltaTimes.reduce((a, b) => a + b, 0) / deltaTimes.length),
         deltaP95Ms: round(percentile(deltaTimes, 95)),
         equivalent: incrementalEquivalent,
+      },
+      estimateContextRepeat30: {
+        totalMs: round(estimateContextRepeat30Ms),
+        avgMs: round(estimateContextRepeat30Ms / 30),
+        cacheHits: estimateRepeatCacheStats.hits,
+        cacheMisses: estimateRepeatCacheStats.misses,
+        cacheEntries: estimateRepeatCacheStats.entries,
+        cacheChars: estimateRepeatCacheStats.chars,
+      },
+      splitDropsRepeat: {
+        firstSaveMs: round(splitDropsFirstSaveMs),
+        firstSetBytes: splitDropsFirstSetBytes,
+        repeat10TotalMs: round(splitDropsRepeatMs),
+        repeatAvgMs: round(splitDropsRepeatMs / 10),
+        repeatStorageSet: splitDropsRepeatCounters.set,
+        repeatSetBytes: splitDropsRepeatCounters.setBytes,
       },
       updateCheck8Calls: {
         networkFetchCalls: fetchCalls,

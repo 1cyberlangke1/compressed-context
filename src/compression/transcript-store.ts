@@ -159,7 +159,9 @@ const BATCH_CONCURRENCY = 8
 /**
  * 输入：storage + 会话 + T1 块 + 覆盖的消息。
  * 输出：无。
- * 预期：先写 manifest，再按固定并发批次写消息；删除墓碑存在时整体跳过。
+ * 预期：manifest 与消息批次并行启动；消息批次之间仍按固定并发上限推进；
+ *       任一写入失败后置中止标记，不再启动后续批次，并等全部在途写入收尾后抛首个错误，
+ *       保证返回的 Promise 拒绝时没有后台写入继续进行；删除墓碑存在时整体跳过。
  */
 export async function saveTranscript(
   storage: StorageLike,
@@ -177,18 +179,46 @@ export async function saveTranscript(
     count: messages.length,
     createdAt: Date.now(),
   }
-  await storage.set(transcriptManifestKey(sessionID, block.id), manifest as unknown as Schema.Json)
-  for (let start = 0; start < messages.length; start += BATCH_CONCURRENCY) {
-    const slice = messages.slice(start, start + BATCH_CONCURRENCY)
-    await Promise.all(
-      slice.map((message, offset) =>
-        storage.set(
-          transcriptMessageKey(sessionID, block.id, start + offset),
-          toStoredMessage(message) as unknown as Schema.Json,
-        ),
-      ),
-    )
+  // 中止标记与首个失败（按实际发生顺序）：任一写入失败后置位，
+  // 消息批次循环不再启动下一批；收尾后统一抛出首个错误，避免并发拒绝相互覆盖。
+  const writeState: {
+    aborted: boolean
+    firstFailure: { readonly error: unknown } | undefined
+  } = { aborted: false, firstFailure: undefined }
+  const recordFailure = (error: unknown): void => {
+    writeState.aborted = true
+    writeState.firstFailure ??= { error }
   }
+  const manifestWrite = (async (): Promise<void> => {
+    try {
+      await storage.set(transcriptManifestKey(sessionID, block.id), manifest as unknown as Schema.Json)
+    } catch (error) {
+      recordFailure(error)
+      throw error
+    }
+  })()
+  const messageWrites = (async (): Promise<void> => {
+    for (let start = 0; start < messages.length; start += BATCH_CONCURRENCY) {
+      if (writeState.aborted) return
+      const slice = messages.slice(start, start + BATCH_CONCURRENCY)
+      const results = await Promise.allSettled(
+        slice.map((message, offset) =>
+          storage.set(
+            transcriptMessageKey(sessionID, block.id, start + offset),
+            toStoredMessage(message) as unknown as Schema.Json,
+          ),
+        ),
+      )
+      const failed = results.find((result): result is PromiseRejectedResult => result.status === "rejected")
+      if (failed !== undefined) {
+        recordFailure(failed.reason)
+        throw failed.reason
+      }
+    }
+  })()
+  // 等两条写链全部收尾才拒绝：已启动的写入不会在 Promise 结算后继续在后台运行。
+  await Promise.allSettled([manifestWrite, messageWrites])
+  if (writeState.firstFailure !== undefined) throw writeState.firstFailure.error
 }
 
 /** 输入：storage + 会话 + 块；输出：合法 manifest 或 undefined。 */

@@ -1,3 +1,4 @@
+import { getBounded } from "./bounded.ts"
 import { attachmentTokens } from "./media.ts"
 import { formatTokens } from "./format.ts"
 import { CHECKPOINT_PREFIX, RECENT_TAG, SUMMARY_TAG, stringify, toolInput, toolResult, toolResultText } from "./parts.ts"
@@ -279,11 +280,96 @@ export function accumulateBuckets(text: string, b: Record<BucketName, number>): 
   }
 }
 
-/** 输入：文本；输出：桶计数；预期：单次左到右扫描，astral 字符按一个 `other` 计。 */
+/** 文本桶缓存最多驻留的条目数。 */
+const TEXT_CACHE_MAX_ENTRIES = 1_024
+
+/** 文本桶缓存所有键加起来的字符预算；超过后按 LRU 淘汰。 */
+const TEXT_CACHE_MAX_CHARS = 4_500_000
+
+/** 一条文本桶缓存：桶计数 + 该文本的字符数（用于字符预算记账）。 */
+interface TextBucketCacheEntry {
+  readonly counts: BucketCounts
+  readonly chars: number
+}
+
+/** 原文 -> 桶计数；Map 的插入顺序即 LRU 顺序。 */
+const textBucketCache = new Map<string, TextBucketCacheEntry>()
+
+/** 缓存计数器；`chars` 是当前驻留键的字符数总和。 */
+const textBucketStats = { hits: 0, misses: 0, chars: 0 }
+
+/**
+ * 输入：无。
+ * 输出：无。
+ * 预期：清空文本桶缓存与统计；用于测试隔离，也供长进程显式释放内存。
+ */
+export function clearTokenCaches(): void {
+  textBucketCache.clear()
+  textBucketStats.hits = 0
+  textBucketStats.misses = 0
+  textBucketStats.chars = 0
+}
+
+/**
+ * 输入：无。
+ * 输出：缓存命中/未命中、驻留条目数与字符数。
+ * 预期：`entries` 与 `chars` 是当前驻留量，不随历史调用单调增长。
+ */
+export function tokenBucketCacheStats(): {
+  readonly hits: number
+  readonly misses: number
+  readonly entries: number
+  readonly chars: number
+} {
+  return {
+    hits: textBucketStats.hits,
+    misses: textBucketStats.misses,
+    entries: textBucketCache.size,
+    chars: textBucketStats.chars,
+  }
+}
+
+/**
+ * 输入：文本 + 已算好的桶计数。
+ * 输出：无。
+ * 预期：写入缓存并按「条目数 + 字符预算」双重淘汰最旧条目；
+ *       超过整个字符预算的单条文本不驻留，避免一次巨型报文清空缓存。
+ */
+function cacheBuckets(text: string, counts: BucketCounts): void {
+  const chars = text.length
+  if (chars === 0 || chars > TEXT_CACHE_MAX_CHARS) return
+  const previous = textBucketCache.get(text)
+  if (previous !== undefined) {
+    textBucketStats.chars -= previous.chars
+    textBucketCache.delete(text)
+  }
+  textBucketCache.set(text, { counts, chars })
+  textBucketStats.chars += chars
+  while (textBucketCache.size > TEXT_CACHE_MAX_ENTRIES || textBucketStats.chars > TEXT_CACHE_MAX_CHARS) {
+    const oldest = textBucketCache.keys().next().value
+    if (oldest === undefined) break
+    const entry = textBucketCache.get(oldest)
+    textBucketCache.delete(oldest)
+    if (entry !== undefined) textBucketStats.chars -= entry.chars
+  }
+}
+
+/**
+ * 输入：文本。
+ * 输出：桶计数；命中时返回缓存里的只读计数。
+ * 预期：与 `accumulateBuckets` 冷扫描逐桶严格一致；命中刷新 LRU 顺序。
+ */
 export function bucketize(text: string): BucketCounts {
-  const b = emptyBuckets()
-  accumulateBuckets(text, b)
-  return b
+  const cached = getBounded(textBucketCache, text)
+  if (cached !== undefined) {
+    textBucketStats.hits += 1
+    return cached.counts
+  }
+  textBucketStats.misses += 1
+  const counts = emptyBuckets()
+  accumulateBuckets(text, counts)
+  cacheBuckets(text, counts)
+  return counts
 }
 
 /** 输入：码点；输出：是否空白。 */
@@ -383,10 +469,16 @@ function emptyAcc(): Acc {
   return { buckets: emptyBuckets(), extra: 0 }
 }
 
-/** 输入：累加器 + 文本；输出：无；预期：把文本的桶计数原地加进去，避免临时对象分配。 */
+/**
+ * 输入：累加器 + 文本。
+ * 输出：无。
+ * 预期：把文本的桶计数原地加进去；同一段 system/工具/消息文本重复估算时直接命中缓存，
+ *       不再二次扫描。相加而不是覆盖，checkpoint 的 recent 覆盖逻辑仍由调用方负责。
+ */
 function addText(acc: Acc, text: string): void {
   if (text.length === 0) return
-  accumulateBuckets(text, acc.buckets)
+  const counts = bucketize(text)
+  for (const name of BUCKET_NAMES) acc.buckets[name] += counts[name]
 }
 
 /** 输入：累加器 + 直接 token 数；输出：无。 */

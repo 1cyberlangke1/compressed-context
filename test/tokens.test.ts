@@ -4,6 +4,7 @@ import {
   addAppendedText,
   BUCKET_NAMES,
   bucketize,
+  clearTokenCaches,
   contentCategories,
   countText,
   DEFAULT_BUCKET_COEFS,
@@ -13,6 +14,8 @@ import {
   estimateContext,
   priceBuckets,
   priceText,
+  tokenBucketCacheStats,
+  type MessageLike,
 } from "../src/shared/tokens.ts"
 
 /** 输入：多段文本；输出：先合并桶计数再折算的 token 数（与一次扫描的估算口径一致）。 */
@@ -307,5 +310,164 @@ describe("addAppendedText", () => {
     const before = JSON.stringify(measured)
     addAppendedText(measured, "提醒")
     expect(JSON.stringify(measured)).toBe(before)
+  })
+})
+
+describe("token 缓存等价性与有界性", () => {
+  /**
+   * 输入：无。
+   * 输出：覆盖多轮、checkpoint、媒体、文件与工具定义的上下文。
+   * 预期：两类 checkpoint 的 recent 只保留最新一份；媒体 token 走独立路径。
+   */
+  function cachedInput(): {
+    system: { readonly type: "text"; readonly text: string }[]
+    tools: Record<string, { readonly description: string; readonly input: unknown }>
+    messages: MessageLike[]
+  } {
+    return {
+      system: [{ type: "text", text: "You are a coding assistant. ".repeat(40) }],
+      tools: {
+        read_file: {
+          description: "Read a file from disk with camelCase options.",
+          input: { type: "object", properties: { filePath: { type: "string" } } },
+        },
+        grep: {
+          description: "Search text in workspace.",
+          input: { type: "object", properties: { pattern: { type: "string" } } },
+        },
+      },
+      messages: [
+        {
+          role: "user",
+          content: [{ type: "text", text: "第一轮：检查 src/a.ts 的前缀缓存逻辑。" }],
+        },
+        {
+          role: "assistant",
+          content: [
+            { type: "reasoning", text: "先定位缓存键。" },
+            { type: "text", text: "已定位到 prefix cache。" },
+            { type: "tool-call", name: "read_file", input: { filePath: "src/a.ts" } },
+            {
+              type: "tool-result",
+              name: "read_file",
+              result: { content: [{ type: "text", text: 'export const CACHE_KEY = "k"' }] },
+            },
+          ],
+        },
+        {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: "<conversation-checkpoint>\n<summary>旧摘要内容</summary>\n<recent-context>旧最近上下文</recent-context>\n</conversation-checkpoint>",
+            },
+          ],
+        },
+        {
+          role: "user",
+          content: [
+            {
+              type: "media",
+              media: {
+                source: { type: "base64", mediaType: "image/png" },
+                info: { width: 1000, height: 1000 },
+              },
+            },
+          ],
+        },
+        {
+          role: "assistant",
+          content: [
+            { type: "file", file: { mime: "image/jpeg", data: "aGVsbG8=" } },
+            {
+              type: "text",
+              text: "<conversation-checkpoint>\n<summary>新摘要内容</summary>\n<recent-context>新最近上下文</recent-context>\n</conversation-checkpoint>",
+            },
+            { type: "compaction", text: "原生压缩摘要" },
+          ],
+        },
+        {
+          role: "assistant",
+          text: "扁平文本消息",
+          content: [
+            {
+              type: "tool",
+              name: "shell",
+              state: { input: "ls", content: [{ type: "text", text: "file.txt" }] },
+            },
+          ],
+        },
+      ],
+    }
+  }
+
+  it("热缓存与冷扫描结果逐字段一致（多轮 + checkpoint + 媒体）", () => {
+    const input = cachedInput()
+
+    clearTokenCaches()
+    const coldContext = estimateContext(input)
+    clearTokenCaches()
+    const coldCategories = estimateCategories(input)
+    clearTokenCaches()
+    const coldBuckets = estimateBuckets(input)
+
+    clearTokenCaches()
+    const firstWarm = estimateContext(input)
+    const secondWarm = estimateContext(input)
+    const warmCategories = estimateCategories(input)
+    const warmBuckets = estimateBuckets(input)
+
+    expect(firstWarm).toEqual(coldContext)
+    expect(secondWarm).toEqual(coldContext)
+    expect(warmCategories).toEqual(coldCategories)
+    expect(warmBuckets).toEqual(coldBuckets)
+    // 多个 checkpoint 只保留最新 recent：缓存不能把旧 recent 累加回来。
+    expect(coldContext.categories.recent).toBe(priceText("新最近上下文"))
+    expect(coldContext.categories.media).toBeGreaterThan(0)
+    expect(tokenBucketCacheStats().hits).toBeGreaterThan(0)
+  })
+
+  it("追加消息与新增 checkpoint 后热缓存仍与冷扫描一致", () => {
+    const input = cachedInput()
+    const extended: {
+      system: { readonly type: "text"; readonly text: string }[]
+      tools: Record<string, { readonly description: string; readonly input: unknown }>
+      messages: MessageLike[]
+    } = {
+      ...input,
+      messages: [
+        ...input.messages,
+        { role: "user", content: [{ type: "text", text: "追加：继续检查窗口逻辑。" }] },
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "text",
+              text: "<conversation-checkpoint>\n<summary>追加摘要</summary>\n<recent-context>追加最近上下文</recent-context>\n</conversation-checkpoint>",
+            },
+          ],
+        },
+      ],
+    }
+
+    clearTokenCaches()
+    const cold = estimateContext(extended)
+    estimateContext(input)
+    const hitsBefore = tokenBucketCacheStats().hits
+    const warm = estimateContext(extended)
+    expect(warm).toEqual(cold)
+    expect(warm.categories.recent).toBe(priceText("追加最近上下文"))
+    expect(tokenBucketCacheStats().hits).toBeGreaterThan(hitsBefore)
+  })
+
+  it("文本桶缓存按条目与字符数有界", () => {
+    clearTokenCaches()
+    bucketize("hot ".repeat(40))
+    for (let i = 0; i < 2_000; i += 1) bucketize(`unique-${i.toString()}-word`)
+    expect(tokenBucketCacheStats().entries).toBeLessThanOrEqual(1_024)
+
+    const wide = "缓存".repeat(100_000)
+    for (let i = 0; i < 30; i += 1) bucketize(`${i.toString()}${wide}`)
+    expect(tokenBucketCacheStats().chars).toBeLessThanOrEqual(4_500_000)
   })
 })
