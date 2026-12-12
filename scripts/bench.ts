@@ -27,6 +27,7 @@ import {
 } from "../src/compression/cache-history.ts"
 import { flushCalibration, recordCalibration } from "../src/compression/calibration.ts"
 import { clearDeletedSessions } from "../src/compression/deleted-sessions.ts"
+import { HANDLED_EVENT_TYPES, isHandledEventType } from "../src/compression/events.ts"
 import { clearConfigCache } from "../src/compression/settings.ts"
 import { cacheHistoryKey, cacheSamplesKey, type CacheHistory, type CacheSample } from "../src/shared/cache.ts"
 import { diffRequests } from "../src/shared/cache-drops.ts"
@@ -245,6 +246,9 @@ async function runBench() {
     const hooks = new Map<string, ((event: unknown) => Promise<void>)[]>()
     let rpcHandlers: Record<string, (input: unknown) => Promise<unknown>> = {}
     let sessionMetadata: Record<string, unknown> = {}
+    // 输入：插件实际传给 event.subscribe 的选项；输出：供 eventFiltering 段核对宿主过滤是否生效。
+    let eventSubscribeTypes: readonly string[] | undefined
+    let eventSubscribeSignalIsAbortSignal = false
 
     const ctx = {
       location: { directory: tempDir },
@@ -338,7 +342,10 @@ async function runBench() {
         },
       },
       event: {
-        subscribe({ signal }: { signal: AbortSignal }) {
+        subscribe(options: { signal: AbortSignal; types?: readonly string[] }) {
+          eventSubscribeTypes = options.types
+          eventSubscribeSignalIsAbortSignal = options.signal instanceof AbortSignal
+          const { signal } = options
           return {
             async *[Symbol.asyncIterator]() {
               await new Promise<void>((resolveWait) => {
@@ -717,6 +724,20 @@ async function runBench() {
     const oneBody = await loadCacheDropBodies(splitStorage as never, "ses_cold", "cold-drop")
     const bodyMs = performance.now() - bodyStart
 
+    // 9. 宿主事件过滤：核对 subscribe 实际收到的 types，并测 isHandledEventType 热路径成本。
+    const filterProbeTypes: readonly string[] = [...HANDLED_EVENT_TYPES, "session.created", "session.step.started"]
+    const filterStart = performance.now()
+    let filterHits = 0
+    for (let i = 0; i < 10_000; i += 1) {
+      const probe = filterProbeTypes[i % filterProbeTypes.length] ?? ""
+      if (isHandledEventType(probe)) filterHits += 1
+    }
+    const filterMs = performance.now() - filterStart
+    const subscribeTypesMatchHandled =
+      eventSubscribeTypes !== undefined &&
+      eventSubscribeTypes.length === HANDLED_EVENT_TYPES.length &&
+      eventSubscribeTypes.every((type, index) => type === HANDLED_EVENT_TYPES[index])
+
     const structure = measureStructure(repoRoot)
 
     const report = {
@@ -822,6 +843,15 @@ async function runBench() {
         maxLines: structure.maxLines,
         filesOver450Lines: structure.filesOver450Lines,
         tuiBundleBytes: structure.tuiBundleBytes,
+      },
+      eventFiltering: {
+        handledEventTypes: [...HANDLED_EVENT_TYPES],
+        handledEventTypeCount: HANDLED_EVENT_TYPES.length,
+        subscribeTypesPassed: eventSubscribeTypes === undefined ? [] : [...eventSubscribeTypes],
+        subscribeTypesMatchHandled,
+        subscribeSignalIsAbortSignal: eventSubscribeSignalIsAbortSignal,
+        isHandledCheck10000Ms: round(filterMs),
+        isHandledProbeHits: filterHits,
       },
     }
 

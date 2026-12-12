@@ -3,7 +3,7 @@ import type { Plugin } from "@opencode/plugin"
 import type { Schema } from "effect"
 
 import { clearDeletedSessions, isSessionDeleted } from "../src/compression/deleted-sessions.ts"
-import { hasBlockInLatestCompaction, startSessionEvents } from "../src/compression/events.ts"
+import { HANDLED_EVENT_TYPES, hasBlockInLatestCompaction, isHandledEventType, startSessionEvents } from "../src/compression/events.ts"
 import { flushCacheHistorySamples, recordCacheHistory } from "../src/compression/cache-history.ts"
 import { stateStore } from "../src/compression/state-store.ts"
 import { loadState, saveState, stateKey, type StorageLike } from "../src/compression/state.ts"
@@ -460,6 +460,100 @@ describe("会话事件订阅", () => {
       result: undefined,
     }))
     expect(await storage.get(stateKey("ses_gone"))).toBeUndefined()
+  })
+})
+
+describe("宿主事件过滤", () => {
+  // 与 events.ts 里 handleEvent 的 switch 分支逐字对齐：新增/改名分支必须同步改这里，
+  // 否则这条精确列表断言先红，提醒清单漏项（新宿主下漏过滤的事件永远收不到）。
+  const EXPECTED_HANDLED_EVENT_TYPES = [
+    "session.step.ended",
+    "session.compaction.ended",
+    "session.compaction.failed",
+    "session.revert.committed",
+    "session.usage.updated",
+    "session.idle",
+    "session.execution.succeeded",
+    "session.moved",
+    "session.model.selected",
+    "session.deleted",
+  ]
+
+  it("HANDLED_EVENT_TYPES 与 handleEvent 分发分支逐字一致且无重复", () => {
+    expect([...HANDLED_EVENT_TYPES]).toEqual(EXPECTED_HANDLED_EVENT_TYPES)
+    expect(new Set(HANDLED_EVENT_TYPES).size).toBe(HANDLED_EVENT_TYPES.length)
+  })
+
+  it("isHandledEventType 对清单内为 true、清单外（含近似名/大小写差异）为 false", () => {
+    for (const type of EXPECTED_HANDLED_EVENT_TYPES) {
+      expect(isHandledEventType(type)).toBe(true)
+    }
+    for (const type of ["session.created", "session.step.started", "session.execution.failed", "", "SESSION.IDLE"]) {
+      expect(isHandledEventType(type)).toBe(false)
+    }
+  })
+
+  it("startSessionEvents 把 HANDLED_EVENT_TYPES 作为 types 传给 ctx.event.subscribe", async () => {
+    let captured: { readonly signal?: AbortSignal; readonly types?: readonly string[] } | undefined
+    const ctx = {
+      location: { directory: "/work" },
+      storage: memoryStorage(),
+      event: {
+        subscribe: async function* (options?: { readonly signal?: AbortSignal; readonly types?: readonly string[] }) {
+          captured = options
+          await Promise.resolve()
+          yield { type: "session.deleted", data: { sessionID: "ses_cap" } }
+        },
+      },
+      session: {
+        get: ({ sessionID }: { sessionID: string }) =>
+          Promise.resolve({ sessionID, location: { directory: "/work" } }),
+      },
+    } as unknown as Plugin.Context
+
+    const cancel = startSessionEvents(ctx, {})
+    await waitFor(() => captured !== undefined)
+    cancel()
+
+    expect(captured?.signal).toBeInstanceOf(AbortSignal)
+    expect(captured?.types).toBe(HANDLED_EVENT_TYPES)
+    expect(captured?.types).toEqual(EXPECTED_HANDLED_EVENT_TYPES)
+  })
+
+  it("清单内每种事件派发后订阅不退出，后续 session.deleted 哨兵仍被处理", async () => {
+    for (const type of EXPECTED_HANDLED_EVENT_TYPES) {
+      // 哨兵排在同会话队尾串行执行；runUntilDeleted resolve 即证明前一条没有让订阅崩掉。
+      await runUntilDeleted(
+        [
+          { type, data: { sessionID: "ses_each" } },
+          { type: "session.deleted", data: { sessionID: "ses_each" } },
+        ],
+        {},
+        "/work",
+        () => {
+          // 最小载荷下不应误触 step 回调。
+        },
+      )
+      expect(isSessionDeleted("ses_each")).toBe(true)
+      clearDeletedSessions()
+    }
+  })
+
+  it("清单外事件类型仍被运行时分发守卫忽略，且后续事件照常处理", async () => {
+    const seen: string[] = []
+    await runUntilDeleted(
+      [
+        { type: "session.step.started", data: { sessionID: "ses_x" } },
+        { type: "session.unknown", data: { sessionID: "ses_x" } },
+        { type: "session.deleted", data: { sessionID: "ses_x" } },
+      ],
+      {},
+      "/work",
+      (input) => {
+        seen.push(input.messageID)
+      },
+    )
+    expect(seen).toEqual([])
   })
 })
 
