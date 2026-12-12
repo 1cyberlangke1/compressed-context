@@ -196,7 +196,7 @@ function projectChunk() {
   const facts = [
     "SUMMARY_WINDOW_RESERVE=10000 导致 8K 窗口不触发自动压缩。",
     "计划改成 summaryReserve(window)=min(10000, floor(window*0.25))。",
-    "cache history 存在 ctx.storage 的 cache:history:<sessionID>，最多 10 条，按 messageID 去重。",
+    "cache samples 存在 ctx.storage 的 cache:samples:<sessionID>，最多 10 条，按 messageID 去重。",
     "T1/T2/T3 块链保持前缀不变，压缩失败时上下文不动。",
     "本地模型 Qwen3.6-35B-A3B，128K 上下文，8GB VRAM，32GB RAM。",
   ]

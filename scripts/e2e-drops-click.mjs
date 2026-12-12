@@ -212,7 +212,7 @@ async function cleanup() {
 function seedDrop(sessionID) {
   const key = `plugin:${Array.from(new TextEncoder().encode("compressed-context"))
     .map((byte) => `00${byte.toString(16).padStart(2, "0")}`)
-    .join("")}:cache:history:${sessionID}`
+    .join("")}:cache:drops:${sessionID}`
   const drop = {
     messageID: "msg_probe",
     at: Date.now(),
@@ -242,7 +242,7 @@ function seedDrop(sessionID) {
     db.run("PRAGMA busy_timeout = 5000")
     db.query("insert or replace into kv (key, value, time_created, time_updated) values (?, ?, ?, ?)").run(
       key,
-      JSON.stringify({ v: 2, samples: [], drops: [drop] }),
+      JSON.stringify([drop]),
       Date.now(),
       Date.now(),
     )
@@ -287,12 +287,6 @@ try {
     throw new Error("TUI did not render")
   }
 
-  // 先产生一个会话。
-  proc.terminal?.write("hello")
-  await Bun.sleep(400)
-  proc.terminal?.write("\r")
-  await waitFor((text) => text.includes("ok"), 60_000)
-
   /** 输入：无；输出：DB 里最新的 sessionID 或 undefined。 */
   const readSessionID = () => {
     const db = new Database(join(root, "opencode.db"), { readonly: true })
@@ -303,15 +297,67 @@ try {
       db.close()
     }
   }
+
+  // 插件 setup 异步完成前 prompt 会被宿主忽略。先让 /cache-drops 补全描述出现，
+  // 用插件自身注册结果作为就绪状态，再清掉探测命令。
+  proc.terminal?.write("/cache-drops")
+  if (
+    !(await waitFor(
+      (text) => copies.some((copy) => text.includes(copy.drops.command.description)),
+      15_000,
+    ))
+  ) {
+    console.log("=== screen ===")
+    console.log(plain())
+    throw new Error("plugin TUI did not become ready")
+  }
+  proc.terminal?.write("\u0003")
+  if (
+    !(await waitFor(
+      (text) =>
+        !text.includes("/cache-drops") &&
+        !copies.some((copy) => text.includes(copy.drops.command.description)),
+      10_000,
+    ))
+  ) {
+    console.log("=== screen ===")
+    console.log(plain())
+    throw new Error("probe command was not cleared")
+  }
+
+  // 先产生一个会话。
+  proc.terminal?.write("hello")
+  // 输入框必须先把字符渲染出来，回车才代表提交完整文本。
+  if (!(await waitFor((text) => text.includes("hello"), 10_000))) {
+    console.log("=== screen ===")
+    console.log(plain())
+    throw new Error("prompt text did not reach the TUI input")
+  }
+  proc.terminal?.write("\r")
+  // 会话落库是提交成功的稳定状态，不依赖响应正文里的短词。
   const hasSession = await waitFor(() => typeof readSessionID() === "string", 30_000)
-  if (!hasSession) throw new Error("no session created")
+  if (!hasSession) {
+    console.log("=== screen on session creation failure ===")
+    console.log(plain())
+    throw new Error("no session created")
+  }
   const sessionID = readSessionID()
   console.log(`session: ${sessionID}`)
   console.log(`seeded: ${seedDrop(sessionID)}`)
 
   // 打开缓存突变弹窗。
   proc.terminal?.write("/cache-drops")
-  await Bun.sleep(600)
+  // 插件命令层异步注册；等待当前语言的命令描述出现后再回车。
+  if (
+    !(await waitFor(
+      (text) => copies.some((copy) => text.includes(copy.drops.command.description)),
+      15_000,
+    ))
+  ) {
+    console.log("=== screen ===")
+    console.log(plain())
+    throw new Error("/cache-drops command did not become reachable")
+  }
   proc.terminal?.write("\r")
   if (!(await waitFor((text) => shows(text, (c) => c.drops.structure), 20_000))) {
     console.log("=== screen ===")
@@ -332,9 +378,22 @@ try {
 
   // 重新打开弹窗，测结构树标题的展开。
   proc.terminal?.write("/cache-drops")
-  await Bun.sleep(600)
+  if (
+    !(await waitFor(
+      (text) => copies.some((copy) => text.includes(copy.drops.command.description)),
+      15_000,
+    ))
+  ) {
+    console.log("=== screen ===")
+    console.log(plain())
+    throw new Error("/cache-drops command did not become reachable on reopen")
+  }
   proc.terminal?.write("\r")
-  await waitFor((value) => shows(value, (c) => c.drops.structure), 20_000)
+  if (!(await waitFor((value) => shows(value, (c) => c.drops.structure), 20_000))) {
+    console.log("=== screen ===")
+    console.log(plain())
+    throw new Error("drops dialog did not reopen")
+  }
 
   const structureLabels = copies.map((c) => c.drops.structure)
   text = plain()

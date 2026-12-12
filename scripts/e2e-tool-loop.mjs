@@ -307,7 +307,7 @@ const readKV = (suffix) => {
 }
 
 const state = readKV(`compression:state:${sessionID}`)
-const history = readKV(`cache:history:${sessionID}`)
+const samples = readKV(`cache:samples:${sessionID}`)
 
 assert.equal(loopCount, LOOP_STEPS, `provider must serve ${LOOP_STEPS} loop steps`)
 assert.ok(Array.isArray(state?.blocks) && state.blocks.length > 0, "tool loop must trigger auto compression")
@@ -317,15 +317,15 @@ assert.ok(
   "nudge baseline must be re-established after compression",
 )
 
-assert.ok(Array.isArray(history?.samples) && history.samples.length > 0, "step usage must be recorded in cache history")
-const peakSample = [...history.samples].sort((left, right) => left.input - right.input).at(-1)
+assert.ok(Array.isArray(samples) && samples.length > 0, "step usage must be recorded in cache samples")
+const peakSample = [...samples].sort((left, right) => left.input - right.input).at(-1)
 assert.ok(peakSample.input > 80_000, `cache history must reach the loop peak, got ${peakSample.input}`)
-assert.ok(history.samples.every((sample) => sample.messageID.length > 0), "every sample must carry a messageID")
+assert.ok(samples.every((sample) => sample.messageID.length > 0), "every sample must carry a messageID")
 
 console.log("provider loop requests:", loopCount)
 console.log("blocks:", state.blocks.map((block) => `${block.id}:T${block.tier}`).join(" "))
 console.log("nudge baseline:", state.nudgeBaselineTokens)
-console.log("cache samples:", history.samples.length, "peak input:", peakSample.input)
+console.log("cache samples:", samples.length, "peak input:", peakSample.input)
 console.log("case passed: tool loop auto compression")
 
 server.kill()

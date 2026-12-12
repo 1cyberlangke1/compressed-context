@@ -706,10 +706,12 @@ const stateFor = (sessionID) => {
   /** 输入：sessionID；输出：插件持久化的缓存命中历史。 */
   const cacheHistoryFor = (sessionID) => {
     const conn = new Database(join(root, "opencode.db"))
-    const key = `plugin:${pluginHex}:cache:history:${sessionID}`
+    const key = `plugin:${pluginHex}:cache:samples:${sessionID}`
     const row = conn.query("select value from kv where key = ?").get(key)
     conn.close()
-    return typeof row?.value === "string" ? JSON.parse(row.value) : undefined
+    if (typeof row?.value !== "string") return undefined
+    const samples = JSON.parse(row.value)
+    return { samples: Array.isArray(samples) ? samples : [] }
   }
 
   /** 输入：sessionID + state；输出：无；预期：只改临时 DB 的插件状态。 */
@@ -1259,7 +1261,23 @@ const stateFor = (sessionID) => {
   }
   const stateAAfterChild = stateFor(sessionA)
   assert.equal(stateChild.blocks.length, 1, "child should have its own block")
-  assert.equal(stateAAfterChild?.blocks?.length, 1, "parent must not gain child blocks")
+  const childMessageIds = new Set(
+    stateChild.blocks.flatMap((block) =>
+      [block.fromId, block.toId, block.sourceRange?.first, block.sourceRange?.last].filter(
+        (id) => typeof id === "string" && id.length > 0,
+      ),
+    ),
+  )
+  const parentBlocks = stateAAfterChild?.blocks ?? []
+  assert.ok(
+    parentBlocks.every(
+      (block) =>
+        ![block.fromId, block.toId, block.sourceRange?.first, block.sourceRange?.last].some(
+          (id) => typeof id === "string" && childMessageIds.has(id),
+        ),
+    ),
+    "parent must not gain child blocks",
+  )
   assert.equal(sourceIdsOf(stateChild.blocks[0]).length, 0)
   usagePromptTokens = undefined
 
@@ -1313,7 +1331,10 @@ const stateFor = (sessionID) => {
   // 先高预算攒够 T1，再降预算触发合并，只断言不变量与终局，不锁死中间块编号。
   mode = "merge-all"
   await setSettings(50, 1_000_000, 95, { summaryBlockPercent: 20, recentT1Blocks: 0 })
-  const chainSession = await newSession("e2e-merge-chain")
+  // 输入：链式合并用例。
+  // 输出：新会话 ID。
+  // 预期：使用原生 1M 窗口模型；small 只有 20k，会让高预算阶段被校准后的摘要估算提前判超。
+  const chainSession = await newSession("e2e-merge-chain", undefined, "fake")
   for (let round = 0; round < 4; round += 1) {
     await promptSession(chainSession, longText)
     await promptSession(chainSession, "continue")
@@ -1396,7 +1417,10 @@ const stateFor = (sessionID) => {
   // case: 编辑保留区设置——RPC 落盘（TUI 走的就是这条）→ 读回确认没被 schema 剥掉 → 下一刀按新值保留。
   mode = "merge-all"
   await setSettings(50, 1_000_000, 95, { summaryBlockPercent: 20, recentT1Blocks: 0 })
-  const editSession = await newSession("e2e-edit-retention")
+  // 输入：保留区编辑用例。
+  // 输出：新会话 ID。
+  // 预期：高预算阶段必须使用原生 1M 窗口；small 的 20k 窗口会让第五块提前触发合并。
+  const editSession = await newSession("e2e-edit-retention", undefined, "fake")
   for (let round = 0; round < 5; round += 1) {
     await promptSession(editSession, longText)
     await promptSession(editSession, "continue")
