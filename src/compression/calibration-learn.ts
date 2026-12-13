@@ -17,9 +17,17 @@ import {
   MIN_SAMPLE_UNITS,
   modelCalibrationKey,
   PRIOR_ARRAY,
+  quadraticForm,
   RIDGE_RAMP_SAMPLES,
   RIDGE_STRONG,
   RIDGE_WEAK,
+  SAFETY_DECAY,
+  SAFETY_EPS,
+  safetyFactorOf,
+  SIGMA_FLOOR_TOKENS,
+  SIGMA_REL,
+  UCB_Z,
+  UNDER_WEIGHT,
   upperRatio,
   type CalibrationSample,
   type CalibrationState,
@@ -27,6 +35,7 @@ import {
   type WritableScope,
 } from "./calibration-types.ts"
 import {
+  clearPrefixAnchorsForModel,
   flushStaged,
   invalidateCache,
   loadEffectiveCalibration,
@@ -64,11 +73,24 @@ export function applyObservation(state: CalibrationState, sample: CalibrationSam
   // 即使这次偏差大到不能参与系数学习，它仍是低估证据，必须把后续估算抬上去。
   const maxRatioPrior = Math.max(upperRatio(state.maxRatioPrior), target / predPrior)
   const maxRatioLearned = Math.max(upperRatio(state.maxRatioLearned), target / predLearned)
+  // Layer 1+2（更新前口径）：y_ucb = w^T x + z*sqrt(x^T P x + sigma^2)，w 为当前学习系数。
+  // 低估（target > m*y_ucb）立即上跳 m；安全则缓慢衰减回 1，间隔脏观测过滤之前先结算，
+  // 保证惊吓尖峰同样抬高安全因子。
+  const meanLearned = predLearned
+  const sigma = Math.max(SIGMA_FLOOR_TOKENS, SIGMA_REL * meanLearned)
+  const phiPphi = quadraticForm(state.p, phi)
+  const yUcb = meanLearned + UCB_Z * Math.sqrt(phiPphi + sigma * sigma)
+  const safetyBefore = safetyFactorOf(state.safetyFactor)
+  const safetyFactor =
+    yUcb > 0 && target > safetyBefore * yUcb
+      ? Math.max(safetyBefore, (target / yUcb) * (1 + SAFETY_EPS))
+      : 1 + (safetyBefore - 1) * SAFETY_DECAY
   const ratioState =
     maxRatioPrior === upperRatio(state.maxRatioPrior) &&
-    maxRatioLearned === upperRatio(state.maxRatioLearned)
+    maxRatioLearned === upperRatio(state.maxRatioLearned) &&
+    safetyFactor === safetyBefore
       ? state
-      : { ...state, maxRatioPrior, maxRatioLearned }
+      : { ...state, maxRatioPrior, maxRatioLearned, safetyFactor }
   // 对称基准：相对 max(估算,真实)。旧写法相对估算，低估会被放大（真实=估算2倍时判成100%丢掉），
   // 高估被缩小，于是低估模型永远进不来学；对称后低估/高估同幅度一视同仁，真脏观测仍照样丢。
   const skew = Math.abs(predLearned - target) / Math.max(predLearned, target)
@@ -86,36 +108,45 @@ export function applyObservation(state: CalibrationState, sample: CalibrationSam
     (state.biasLearned ?? 0) === 0 ? biasLearnedRaw : (state.biasLearned ?? 0) * (1 - EMA_ALPHA) + biasLearnedRaw * EMA_ALPHA
   const biasPrior =
     (state.biasPrior ?? 0) === 0 ? biasPriorRaw : (state.biasPrior ?? 0) * (1 - EMA_ALPHA) + biasPriorRaw * EMA_ALPHA
-  // 只记录「真实比预测大」的比例；一旦见过低估就永久把该来源的系数往高抬。
-  // RLS：P 是 13×13 协方差，φ 是本次的桶计数向量。
+  // 非对称加权（Pinball）：低估（residual>0）权重 15、高估权重 1，
+  // 加权 RLS 增益 K = w*P*phi / (lambda + w*phi^T P phi)，让 w 贴住上包络。
+  const residual = target - predLearned
+  const weight = residual > 0 ? UNDER_WEIGHT : 1
+  // 稀疏提升：只算本次出现桶（active）的子矩阵，P*phi 与增益的其余维恒为掩码零。
+  const active: number[] = []
+  for (let i = 0; i < DIM; i += 1) if ((phi[i] ?? 0) > 0) active.push(i)
   const p = state.p.slice()
   const pPhi = new Array<number>(DIM).fill(0)
-  for (let row = 0; row < DIM; row += 1) {
+  for (const row of active) {
     let sum = 0
-    for (let col = 0; col < DIM; col += 1) sum += (p[row * DIM + col] ?? 0) * (phi[col] ?? 0)
+    for (const col of active) sum += (p[row * DIM + col] ?? 0) * (phi[col] ?? 0)
     pPhi[row] = sum
   }
-  let denom = FORGETTING
-  for (let i = 0; i < DIM; i += 1) denom += (phi[i] ?? 0) * (pPhi[i] ?? 0)
-  if (denom <= 0) return state
+  // phi^T P phi 已在 yUcb 结算时算过，直接复用省一次子矩阵遍历。
+  const denom = FORGETTING + weight * phiPphi
+  if (denom <= 0) return ratioState
 
   const gain = new Array<number>(DIM).fill(0)
-  for (let i = 0; i < DIM; i += 1) {
+  for (const i of active) {
     // 掩码：本次没出现的桶不接收误差，避免被相关维度间接推动。
-    gain[i] = (phi[i] ?? 0) > 0 ? (pPhi[i] ?? 0) / denom : 0
+    gain[i] = (weight * (pPhi[i] ?? 0)) / denom
   }
 
-  const residual = target - predLearned
   const coefs = state.coefs.slice()
-  for (let i = 0; i < DIM; i += 1) coefs[i] = (coefs[i] ?? 0) + (gain[i] ?? 0) * residual
+  for (const i of active) coefs[i] = (coefs[i] ?? 0) + (gain[i] ?? 0) * residual
 
-  // 协方差更新后再除以遗忘因子，保持持续适应能力。
+  // 先算 gp = gain^T P（只用 active 行），再外积更新协方差并除以遗忘因子。
+  const gp = new Array<number>(DIM).fill(0)
+  for (const k of active) {
+    const gk = gain[k] ?? 0
+    if (gk === 0) continue
+    for (let col = 0; col < DIM; col += 1) gp[col] = (gp[col] ?? 0) + gk * (p[k * DIM + col] ?? 0)
+  }
   const nextP = new Array<number>(DIM * DIM).fill(0)
   for (let row = 0; row < DIM; row += 1) {
+    const phiRow = phi[row] ?? 0
     for (let col = 0; col < DIM; col += 1) {
-      let sum = 0
-      for (let k = 0; k < DIM; k += 1) sum += (gain[k] ?? 0) * (p[k * DIM + col] ?? 0)
-      nextP[row * DIM + col] = ((p[row * DIM + col] ?? 0) - (phi[row] ?? 0) * sum) / FORGETTING
+      nextP[row * DIM + col] = ((p[row * DIM + col] ?? 0) - phiRow * (gp[col] ?? 0)) / FORGETTING
     }
   }
 
@@ -133,6 +164,17 @@ export function applyObservation(state: CalibrationState, sample: CalibrationSam
     coefs[i] = Math.min(band.hi, Math.max(band.lo, coefs[i] ?? 0))
   }
 
+  // 事后结算：更新后同一 x 的上界必须覆盖本次真值，否则补跳安全因子到覆盖为止。
+  // （更新前结算保证惊吓不丢证据，事后结算保证学完这步立刻不低估。）
+  let postMean = 0
+  for (const i of active) postMean += (phi[i] ?? 0) * (coefs[i] ?? 0)
+  const postSigma = Math.max(SIGMA_FLOOR_TOKENS, SIGMA_REL * postMean)
+  const postUcb = postMean + UCB_Z * Math.sqrt(quadraticForm(nextP, phi) + postSigma * postSigma)
+  const finalSafety =
+    postUcb > 0 && target > safetyFactor * postUcb
+      ? Math.max(safetyFactor, (target / postUcb) * (1 + SAFETY_EPS))
+      : safetyFactor
+
   return {
     coefs,
     p: nextP,
@@ -144,6 +186,7 @@ export function applyObservation(state: CalibrationState, sample: CalibrationSam
     biasLearned,
     maxRatioPrior,
     maxRatioLearned,
+    safetyFactor: finalSafety,
     // 第一次观测起，手填值也要和先验比一比；影子判定接手。
     manual: false,
   }
@@ -230,6 +273,7 @@ export async function resetCalibration(
       ? [calibrationKey(model), modelCalibrationKey(model)]
       : [scope === "exact" ? calibrationKey(model) : modelCalibrationKey(model)]
   invalidateCache(model, scope !== "exact")
+  clearPrefixAnchorsForModel(calibrationKey(model))
   await withSessionLock(chains, lockKey(model), async () => {
     // 先落掉待写状态，否则随后的 flush 会把刚删掉的层重新写回来。
     await flushStaged(storage)

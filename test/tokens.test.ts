@@ -12,9 +12,15 @@ import {
   estimateBuckets,
   estimateCategories,
   estimateContext,
+  estimateHardCeiling,
+  hardCeilingFromBytes,
+  MESSAGE_OVERHEAD_TOKENS,
   priceBuckets,
   priceText,
   tokenBucketCacheStats,
+  TOOL_OVERHEAD_TOKENS,
+  totalCategories,
+  utf8ByteLength,
   type MessageLike,
 } from "../src/shared/tokens.ts"
 
@@ -27,6 +33,43 @@ function combinedPrice(...texts: readonly string[]): number {
   }
   return priceBuckets(total)
 }
+
+describe("utf8ByteLength / 硬顶", () => {
+  it("按码点计 UTF-8 字节：ASCII 1、CJK/带音标 2-3、astral 4、孤代理 3", () => {
+    expect(utf8ByteLength("")).toBe(0)
+    expect(utf8ByteLength("abc")).toBe(3)
+    expect(utf8ByteLength("你好")).toBe(6)
+    expect(utf8ByteLength("é")).toBe(2)
+    expect(utf8ByteLength("😀")).toBe(4)
+    expect(utf8ByteLength("\ud800")).toBe(3)
+    expect(utf8ByteLength("a".repeat(1000))).toBe(1000)
+  })
+
+  it("hardCeilingFromBytes = 字节 + 消息开销 + 工具开销 + 媒体", () => {
+    expect(hardCeilingFromBytes(100, 2, 1, 50)).toBe(100 + 2 * MESSAGE_OVERHEAD_TOKENS + TOOL_OVERHEAD_TOKENS + 50)
+    expect(hardCeilingFromBytes(0, 0, 0, 0)).toBe(0)
+  })
+
+  it("estimateHardCeiling 与 estimateContext 同口径且不低于分类合计", () => {
+    const input = {
+      system: [{ type: "text", text: "abcd" }],
+      tools: { read: { description: "abcd", input: {} } },
+      messages: [{ content: [{ type: "text", text: "你好世界" }] }],
+    }
+    const ceiling = estimateHardCeiling(input)
+    const measured = estimateContext(input)
+    expect(measured.hardCeiling).toBe(ceiling)
+    expect(ceiling).toBeGreaterThanOrEqual(totalCategories(measured.categories))
+    // system 4B + tool 文本 "readabcd{}" 10B + message 12B = 26B；框架=(1 system+1 msg)*16+1*32
+    expect(ceiling).toBe(26 + 2 * MESSAGE_OVERHEAD_TOKENS + TOOL_OVERHEAD_TOKENS)
+  })
+
+  it("追加文本同步抬高硬顶", () => {
+    const base = estimateContext({ system: [], tools: {}, messages: [] })
+    const appended = addAppendedText(base, "你好")
+    expect(appended.hardCeiling).toBe(base.hardCeiling + 6 + MESSAGE_OVERHEAD_TOKENS)
+  })
+})
 
 describe("countText", () => {
   it("ASCII 按 4 字符向上取整；CJK 按 1:1", () => {

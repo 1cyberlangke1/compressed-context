@@ -19,13 +19,26 @@ import { registerSettingsRpc, type Disposable } from "./compression/settings-rpc
 import { registerCompressTool } from "./compression/tool.ts"
 import { registerDecompressTool } from "./compression/decompress-tool.ts"
 import { registerCheckpointTreeTool } from "./compression/checkpoint-tree-tool.ts"
-import { calibrationCoefs, flushCalibration, recordCalibration, type CalibrationSample } from "./compression/calibration.ts"
+import {
+  anchorModelKey,
+  clearPrefixAnchor,
+  createPrefixAnchor,
+  deltaFromAnchor,
+  estimateAnchoredUpperBound,
+  fingerprintOfBuckets,
+  flushCalibration,
+  loadEffectiveCalibration,
+  loadPrefixAnchor,
+  recordCalibration,
+  rememberPrefixAnchor,
+  type CalibrationSample,
+} from "./compression/calibration.ts"
 import { createKernel, defineFeature, type Feature } from "./core/kernel.ts"
 import { setBounded } from "./shared/bounded.ts"
 import { effectiveDecompressTempMaxAgeHours } from "./shared/settings.ts"
 import { usageFromWireBody } from "./shared/wire-usage.ts"
 import { createStats, mergeMetadata, shouldPublish, type ContextStats } from "./shared/stats.ts"
-import { addAppendedText, estimateContext } from "./shared/tokens.ts"
+import { addAppendedText, estimateContext, totalCategories } from "./shared/tokens.ts"
 
 /** 进程内每实例缓存的最大会话条目数，防止长期运行内存无限增长。 */
 const MAX_MEMORY_SESSIONS = 128
@@ -47,6 +60,10 @@ export default Plugin.define({
         readonly model: { readonly providerID: string; readonly id: string }
         readonly sample: Omit<CalibrationSample, "realTokens">
         readonly at: number
+        readonly messageCount: number
+        readonly fingerprint: string
+        /** 文本部分硬顶（总硬顶减媒体 token），供锚的增量硬顶计算。 */
+        readonly hardCeilingText: number
       }
     >()
     const SAMPLE_MAX_AGE_MS = 10 * 60_000
@@ -68,6 +85,7 @@ export default Plugin.define({
     const clearSessionMemory = (sessionID: string): void => {
       published.delete(sessionID)
       pendingSamples.delete(sessionID)
+      clearPrefixAnchor(sessionID)
       dropTracker().clearPending(sessionID)
     }
 
@@ -75,6 +93,7 @@ export default Plugin.define({
     const forgetMemory = (sessionID: string): void => {
       published.delete(sessionID)
       pendingSamples.delete(sessionID)
+      clearPrefixAnchor(sessionID)
       forgetSessionRole(ctx, sessionID)
       forgetPromptTokens(ctx, sessionID)
       dropTracker().forget(sessionID)
@@ -213,11 +232,44 @@ export default Plugin.define({
           if (pending !== undefined) {
             pendingSamples.delete(sessionID)
             if (Date.now() - pending.at <= SAMPLE_MAX_AGE_MS) {
-              await recordCalibration(ctx.storage, pending.model, {
-                buckets: pending.sample.buckets,
-                mediaTokens: pending.sample.mediaTokens,
-                realTokens: tokens.input + tokens.cache.read + tokens.cache.write,
-              })
+              const realTotal = tokens.input + tokens.cache.read + tokens.cache.write
+              const modelKey = anchorModelKey(pending.model)
+              const anchor = loadPrefixAnchor(sessionID, modelKey)
+              // Layer 0：锚有效时只把增量喂给校准，未测量增量为零时跳过学习（record 内部会挡）。
+              const delta =
+                anchor === undefined
+                  ? undefined
+                  : deltaFromAnchor(anchor, {
+                      buckets: pending.sample.buckets,
+                      messageCount: pending.messageCount,
+                      mediaTokens: pending.sample.mediaTokens,
+                    })
+              if (anchor !== undefined && delta === undefined) clearPrefixAnchor(sessionID, modelKey)
+              const learnSample: CalibrationSample =
+                delta === undefined || anchor === undefined
+                  ? {
+                      buckets: pending.sample.buckets,
+                      mediaTokens: pending.sample.mediaTokens,
+                      realTokens: realTotal,
+                    }
+                  : {
+                      buckets: delta.buckets,
+                      mediaTokens: delta.mediaTokens,
+                      realTokens: realTotal - anchor.anchorTokens,
+                    }
+              await recordCalibration(ctx.storage, pending.model, learnSample)
+              rememberPrefixAnchor(
+                createPrefixAnchor({
+                  sessionID,
+                  modelKey,
+                  fingerprint: pending.fingerprint,
+                  messageCount: pending.messageCount,
+                  buckets: pending.sample.buckets,
+                  mediaTokens: pending.sample.mediaTokens,
+                  anchorTokens: realTotal,
+                  hardCeiling: pending.hardCeilingText,
+                }),
+              )
             }
           }
           await maybeAutoCompressStep({ ctx, sessionID, tokens })
@@ -250,11 +302,12 @@ export default Plugin.define({
 
     disposables.push(
       await ctx.session.hook("context", async (event) => {
-        const [isSubagent, settings, coefs] = await Promise.all([
+        const [isSubagent, settings, effective] = await Promise.all([
           isSubagentSession(ctx, event.sessionID),
           loadServerSettings(ctx),
-          calibrationCoefs(ctx.storage, event.model),
+          loadEffectiveCalibration(ctx.storage, event.model),
         ])
+        const coefs = effective.coefs
         applyToolPolicyWith(isSubagent, settings, event.tools)
 
         await adoptNativeCheckpoint(ctx, event.sessionID, event.messages)
@@ -279,6 +332,34 @@ export default Plugin.define({
         // 提醒只追加一条纯文本：只扫描这段新增文本，避免整段上下文二次全量遍历。
         if (notice !== undefined) measured = addAppendedText(measured, notice, coefs)
 
+        // Layer 0：锚有效时已发送前缀按真实值锁定，只对增量跑上界估算并回填 text 类别；
+        // 前缀变短/被改写（桶回退）时清锚，下轮按全量估算并重新学习。
+        const modelKey = anchorModelKey(event.model)
+        const anchor = loadPrefixAnchor(event.sessionID, modelKey)
+        if (anchor !== undefined) {
+          const current = {
+            buckets: measured.buckets,
+            messageCount: event.messages.length,
+            mediaTokens: measured.categories.media,
+            hardCeiling: measured.hardCeiling - measured.categories.media,
+          }
+          if (deltaFromAnchor(anchor, current) === undefined) {
+            clearPrefixAnchor(event.sessionID, modelKey)
+          } else {
+            const anchored = estimateAnchoredUpperBound(effective.state, anchor, current)
+            const diff = anchored - totalCategories(measured.categories)
+            if (diff !== 0) {
+              measured = {
+                ...measured,
+                categories: {
+                  ...measured.categories,
+                  text: Math.max(0, measured.categories.text + diff),
+                },
+              }
+            }
+          }
+        }
+
         const now = Date.now()
         const stats = createStats(measured.categories, now)
         // 记下这次请求的字符构成：usage 回来后按同一份统计校准系数。
@@ -292,6 +373,9 @@ export default Plugin.define({
               mediaTokens: stats.media,
             },
             at: now,
+            messageCount: event.messages.length,
+            fingerprint: fingerprintOfBuckets(measured.buckets, event.messages.length),
+            hardCeilingText: measured.hardCeiling - stats.media,
           },
           MAX_MEMORY_SESSIONS,
         )

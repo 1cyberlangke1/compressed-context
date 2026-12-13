@@ -5,21 +5,39 @@ import {
   arrayToCoefs,
   calibrationCoefs,
   calibrationKey,
+  clearPrefixAnchor,
   coefsToArray,
+  createPrefixAnchor,
   DEFAULT_CALIBRATION,
+  deltaFromAnchor,
   effectiveCoefsOf,
+  estimateAnchoredUpperBound,
+  estimateTokenUpperBound,
+  fingerprintOfBuckets,
   flushCalibration,
   isCoefArrayInRange,
   loadCalibration,
   loadEffectiveCalibration,
+  loadPrefixAnchor,
   modelCalibrationKey,
   normalizeModelName,
   parseCalibration,
+  predictUcb,
+  prefixFingerprint,
   recordCalibration,
+  rememberPrefixAnchor,
   resetCalibration,
+  safetyFactorOf,
   setManualCalibration,
+  type CalibrationState,
 } from "../src/compression/calibration.ts"
-import { BUCKET_NAMES, DEFAULT_BUCKET_COEFS, emptyBuckets, priceBuckets } from "../src/shared/tokens.ts"
+import {
+  BUCKET_NAMES,
+  DEFAULT_BUCKET_COEFS,
+  emptyBuckets,
+  hardCeilingFromBytes,
+  priceBuckets,
+} from "../src/shared/tokens.ts"
 import type { StorageLike } from "../src/compression/state.ts"
 
 /** 内存 storage：键值对，行为与插件 ctx.storage 一致。 */
@@ -393,5 +411,175 @@ describe("校准写合并", () => {
     expect(await inner.get(modelCalibrationKey(model))).toBeUndefined()
     expect(await inner.get(calibrationKey(model))).toBeUndefined()
     expect(await calibrationCoefs(inner, model)).toEqual(DEFAULT_BUCKET_COEFS)
+  })
+})
+
+describe("Batch 2B 四层上界估算", () => {
+  /** 输入：目标倍数；输出：连打该目标的观测后的状态（asciiBuckets 口径）。 */
+  function trainedState(ratio: number, rounds: number) {
+    const buckets = asciiBuckets(80_000)
+    const target = Math.round(priceBuckets(buckets, DEFAULT_BUCKET_COEFS) * ratio)
+    let state = DEFAULT_CALIBRATION
+    for (let i = 0; i < rounds; i += 1) state = applyObservation(state, { buckets, realTokens: target, mediaTokens: 0 })
+    return { state, buckets, target }
+  }
+
+  it("冷启动不低估且尊重硬顶；硬顶更小时钳位到硬顶", () => {
+    const buckets = asciiBuckets(80_000)
+    const prior = priceBuckets(buckets, DEFAULT_BUCKET_COEFS)
+    const truth = Math.round(prior * 1.3)
+    const hard = hardCeilingFromBytes(80_000, 1, 0, 0)
+    const cold = estimateTokenUpperBound(DEFAULT_CALIBRATION, buckets, { hardCeiling: hard })
+    expect(cold).toBeGreaterThanOrEqual(truth)
+    expect(cold).toBeLessThanOrEqual(hard)
+    expect(predictUcb(DEFAULT_CALIBRATION, buckets)).toBeGreaterThan(prior)
+    expect(estimateTokenUpperBound(DEFAULT_CALIBRATION, buckets, { hardCeiling: 1_000 })).toBe(1_000)
+    expect(estimateTokenUpperBound(DEFAULT_CALIBRATION, emptyBuckets())).toBe(0)
+  })
+
+  it("重复观测单调收紧：每步不低于真值，末值低于首值与冷启动", () => {
+    const buckets = asciiBuckets(80_000)
+    const target = Math.round(priceBuckets(buckets, DEFAULT_BUCKET_COEFS) * 1.3)
+    const cold = estimateTokenUpperBound(DEFAULT_CALIBRATION, buckets)
+    let state = DEFAULT_CALIBRATION
+    const estimates: number[] = []
+    for (let i = 0; i < 60; i += 1) {
+      state = applyObservation(state, { buckets, realTokens: target, mediaTokens: 0 })
+      const estimate = estimateTokenUpperBound(state, buckets)
+      estimates.push(estimate)
+      expect(estimate).toBeGreaterThanOrEqual(target)
+    }
+    const first = estimates[0] ?? 0
+    const last = estimates[estimates.length - 1] ?? 0
+    expect(last).toBeLessThan(first)
+    expect(last).toBeLessThan(cold)
+    expect(last).toBeLessThanOrEqual(Math.round(target * 1.06))
+  })
+
+  it("未见桶方向（CJK）UCB 余量随其他桶训练反而变宽", () => {
+    const { state } = trainedState(1.3, 40)
+    const cjk = { ...emptyBuckets(), cjk: 20_000 }
+    const cjkPrior = priceBuckets(cjk, DEFAULT_BUCKET_COEFS)
+    const coldRatio = predictUcb(DEFAULT_CALIBRATION, cjk) / cjkPrior
+    const trainedRatio = predictUcb(state, cjk) / cjkPrior
+    expect(trainedRatio).toBeGreaterThan(coldRatio)
+    expect(trainedRatio).toBeGreaterThan(1.5)
+  })
+
+  it("惊吓尖峰立即上跳安全因子且修正估算不低估", () => {
+    const { state, buckets } = trainedState(1.3, 30)
+    const before = state.safetyFactor ?? 1
+    const spikeTarget = Math.round(priceBuckets(buckets, DEFAULT_BUCKET_COEFS) * 2)
+    const spiked = applyObservation(state, { buckets, realTokens: spikeTarget, mediaTokens: 0 })
+    expect(spiked.safetyFactor ?? 1).toBeGreaterThan(before * 1.2)
+    expect(estimateTokenUpperBound(spiked, buckets)).toBeGreaterThanOrEqual(spikeTarget)
+  })
+
+  it("安全观测让安全因子缓慢衰减且不低于 1", () => {
+    const { target } = trainedState(1.3, 1)
+    let state: CalibrationState = { ...trainedState(1.3, 30).state, safetyFactor: 2 }
+    const seen: number[] = []
+    const buckets = asciiBuckets(80_000)
+    for (let i = 0; i < 20; i += 1) {
+      state = applyObservation(state, { buckets, realTokens: target, mediaTokens: 0 })
+      seen.push(state.safetyFactor ?? 1)
+    }
+    expect(seen[0]).toBeCloseTo(1.95, 6)
+    expect(seen[seen.length - 1] ?? 1).toBeLessThan(seen[0] ?? 1)
+    for (const value of seen) expect(value).toBeGreaterThanOrEqual(1)
+  })
+
+  it("Pinball 非对称：同幅度低估的系数步长远大于高估", () => {
+    const { state, buckets, target } = trainedState(1.3, 60)
+    const reset = { ...state, coefs: [...DEFAULT_CALIBRATION.coefs] }
+    const latin = BUCKET_NAMES.indexOf("latin")
+    const priorCoef = DEFAULT_CALIBRATION.coefs[latin] ?? 0
+    const prior = priceBuckets(buckets, DEFAULT_BUCKET_COEFS)
+    const under = applyObservation(reset, { buckets, realTokens: target, mediaTokens: 0 })
+    const over = applyObservation(reset, {
+      buckets,
+      realTokens: Math.round(prior / 1.3),
+      mediaTokens: 0,
+    })
+    const underDelta = (under.coefs[latin] ?? 0) - priorCoef
+    const overDelta = priorCoef - (over.coefs[latin] ?? 0)
+    expect(underDelta).toBeGreaterThan(overDelta * 5)
+  })
+
+  it("前缀锚锁定已发送前缀，只对增量估算；变异/收缩时失效并回落全量", () => {
+    const { state, buckets, target } = trainedState(1.3, 40)
+    const anchor = createPrefixAnchor({
+      sessionID: "sess-anchor",
+      modelKey: "prov/model-x",
+      fingerprint: fingerprintOfBuckets(buckets, 2),
+      messageCount: 2,
+      buckets,
+      mediaTokens: 0,
+      anchorTokens: target,
+    })
+    const current = { ...emptyBuckets(), latin: 100_000 }
+    const deltaTrue = priceBuckets({ ...emptyBuckets(), latin: 20_000 }, {
+      ...DEFAULT_BUCKET_COEFS,
+      latin: DEFAULT_BUCKET_COEFS.latin * 1.3,
+    })
+    const anchored = estimateAnchoredUpperBound(state, anchor, {
+      buckets: current,
+      messageCount: 3,
+      mediaTokens: 0,
+    })
+    expect(anchored).toBeGreaterThanOrEqual(target + deltaTrue)
+    expect(anchored).toBeLessThan(estimateTokenUpperBound(state, current))
+    // 指纹不符、桶减少、消息数减少都判失效。
+    expect(
+      deltaFromAnchor(anchor, { buckets: current, messageCount: 3, mediaTokens: 0, fingerprint: "deadbeef" }),
+    ).toBeUndefined()
+    const shrunk = { ...emptyBuckets(), latin: 70_000 }
+    expect(deltaFromAnchor(anchor, { buckets: shrunk, messageCount: 3, mediaTokens: 0 })).toBeUndefined()
+    expect(deltaFromAnchor(anchor, { buckets: current, messageCount: 1, mediaTokens: 0 })).toBeUndefined()
+    expect(
+      estimateAnchoredUpperBound(state, anchor, { buckets: shrunk, messageCount: 3, mediaTokens: 0 }),
+    ).toBe(estimateTokenUpperBound(state, shrunk))
+    // 指纹分段长度前缀：边界不同不碰撞，同输入恒同。
+    expect(prefixFingerprint(["ab", "cd"])).toBe(prefixFingerprint(["ab", "cd"]))
+    expect(prefixFingerprint(["ab", "cd"])).not.toBe(prefixFingerprint(["abc", "d"]))
+  })
+
+  it("锚存储按会话+模型隔离", () => {
+    const anchor = createPrefixAnchor({
+      sessionID: "sess-iso",
+      modelKey: "prov/a",
+      fingerprint: "x",
+      messageCount: 1,
+      buckets: asciiBuckets(80_000),
+      mediaTokens: 0,
+      anchorTokens: 12_000,
+    })
+    rememberPrefixAnchor(anchor)
+    expect(loadPrefixAnchor("sess-iso", "prov/a")).toEqual(anchor)
+    expect(loadPrefixAnchor("sess-iso", "prov/b")).toBeUndefined()
+    expect(clearPrefixAnchor("sess-iso", "prov/a")).toBe(1)
+    expect(loadPrefixAnchor("sess-iso", "prov/a")).toBeUndefined()
+  })
+
+  it("安全因子按模型隔离且旧 JSON 缺字段向后兼容", async () => {
+    const storage = memoryStorage()
+    const modelA = freshModel()
+    const modelB = freshModel()
+    const buckets = asciiBuckets(80_000)
+    const spike = Math.round(priceBuckets(buckets, DEFAULT_BUCKET_COEFS) * 2)
+    await recordCalibration(storage, modelA, { buckets, realTokens: spike, mediaTokens: 0 })
+    expect((await loadCalibration(storage, modelA)).safetyFactor ?? 1).toBeGreaterThan(1)
+    const stateB = await loadCalibration(storage, modelB)
+    expect(stateB.safetyFactor).toBe(1)
+    expect(stateB.coefs).toEqual(DEFAULT_CALIBRATION.coefs)
+    // 旧状态无 safetyFactor：解析补 1；越界值钳回 1。
+    const legacy = { ...(await loadCalibration(storage, modelA)) } as Record<string, unknown>
+    delete legacy["safetyFactor"]
+    const parsed = parseCalibration(legacy)
+    expect(parsed?.safetyFactor).toBe(1)
+    expect(parsed?.samples).toBe((await loadCalibration(storage, modelA)).samples)
+    expect(safetyFactorOf(undefined)).toBe(1)
+    expect(safetyFactorOf(0.5)).toBe(1)
+    expect(safetyFactorOf(1.5)).toBe(1.5)
   })
 })

@@ -10,18 +10,20 @@
 import { attachmentTokens } from "./media.ts"
 import { CHECKPOINT_PREFIX, RECENT_TAG, SUMMARY_TAG, stringify, toolInput, toolResult, toolResultText } from "./parts.ts"
 import { BUCKET_NAMES, emptyBuckets, type BucketCoefs, type BucketName } from "./tokens-buckets.ts"
+import { utf8ByteLength } from "./tokens-ceiling.ts"
 import { bucketize, priceBuckets } from "./tokens-pricing.ts"
 import type { ContentPartLike, MessageLike, SystemPartLike, ToolDefinitionLike } from "./tokens-types.ts"
 
-/** 内部累加器：桶计数 + 直接以 token 计的媒体部分。 */
+/** 内部累加器：桶计数 + 直接以 token 计的媒体部分 + 原始 UTF-8 字节数（硬顶用）。 */
 export interface Acc {
   buckets: Record<BucketName, number>
   extra: number
+  bytes: number
 }
 
 /** 输入：无；输出：空累加器。 */
 function emptyAcc(): Acc {
-  return { buckets: emptyBuckets(), extra: 0 }
+  return { buckets: emptyBuckets(), extra: 0, bytes: 0 }
 }
 
 /**
@@ -34,6 +36,7 @@ function addText(acc: Acc, text: string): void {
   if (text.length === 0) return
   const counts = bucketize(text)
   for (const name of BUCKET_NAMES) acc.buckets[name] += counts[name]
+  acc.bytes += utf8ByteLength(text)
 }
 
 /** 输入：累加器 + 直接 token 数；输出：无。 */
@@ -182,9 +185,11 @@ export function collectBuckets(input: {
             const checkpoint = collectCheckpoint(value)
             for (const name of BUCKET_NAMES) categories.summaries.buckets[name] += checkpoint.summary.buckets[name]
             categories.summaries.extra += checkpoint.summary.extra
+            categories.summaries.bytes += checkpoint.summary.bytes
             // 只保留最后一个 checkpoint 的 recent：旧 checkpoint 的 recent 不应再累加。
             for (const name of BUCKET_NAMES) categories.recent.buckets[name] = checkpoint.recent.buckets[name]
             categories.recent.extra = checkpoint.recent.extra
+            categories.recent.bytes = checkpoint.recent.bytes
           } else {
             addText(categories.text, value)
           }

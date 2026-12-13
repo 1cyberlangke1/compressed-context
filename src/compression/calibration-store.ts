@@ -1,21 +1,28 @@
 import type { ModelIdentity } from "../shared/settings.ts"
-import { DEFAULT_BUCKET_COEFS, type BucketCoefs } from "../shared/tokens.ts"
+import { BUCKET_NAMES, DEFAULT_BUCKET_COEFS, type BucketCoefs, type BucketCounts } from "../shared/tokens.ts"
 import {
   arrayToCoefs,
   CACHE_TTL_MS,
   calibrationKey,
   DEFAULT_CALIBRATION,
+  deltaFromAnchor,
   modelCalibrationKey,
   normalizeModelName,
   parseCalibration,
+  quadraticForm,
+  safetyFactorOf,
   scaleCoefs,
+  SIGMA_FLOOR_TOKENS,
+  SIGMA_REL,
   SWITCH_MARGIN,
   SWITCH_MIN_SAMPLES,
+  UCB_Z,
   upperRatio,
   type CalibrationLayers,
   type CalibrationScope,
   type CalibrationState,
   type EffectiveCalibration,
+  type PrefixAnchor,
 } from "./calibration-types.ts"
 import type { StorageLike } from "./state.ts"
 
@@ -154,7 +161,7 @@ export async function readLayer(storage: StorageLike, key: string): Promise<Cali
  * 输出：实际应当用于估算的系数 + 来源。
  * 预期：样本不足或学习误差不优于先验时用先验，保证「学坏了退回先验」。
  */
-export function effectiveCoefsOf(state: CalibrationState): {
+export function baseCoefsOf(state: CalibrationState): {
   readonly coefs: BucketCoefs
   readonly source: "learned" | "prior"
 } {
@@ -165,16 +172,152 @@ export function effectiveCoefsOf(state: CalibrationState): {
       state.emaLearned > 0 &&
       state.emaPrior > 0 &&
       state.emaLearned < state.emaPrior * SWITCH_MARGIN)
-  if (usable) {
-    return {
-      coefs: scaleCoefs(learned, upperRatio(state.maxRatioLearned)),
-      source: "learned",
+  return usable ? { coefs: learned, source: "learned" } : { coefs: DEFAULT_BUCKET_COEFS, source: "prior" }
+}
+
+export function effectiveCoefsOf(state: CalibrationState): {
+  readonly coefs: BucketCoefs
+  readonly source: "learned" | "prior"
+} {
+  const base = baseCoefsOf(state)
+  // 旧线性路径：maxRatio（历史最差低估比）× 安全因子 m 一起缩放，供按类别拆分沿用。
+  const ratio =
+    upperRatio(base.source === "learned" ? state.maxRatioLearned : state.maxRatioPrior) *
+    safetyFactorOf(state.safetyFactor)
+  return { coefs: scaleCoefs(base.coefs, ratio), source: base.source }
+}
+
+/**
+ * 输入：状态 + 桶计数。
+ * 输出：UCB 上界（不含安全因子与媒体）：学习均值 + z*sqrt(x^T P x + sigma^2)，向上取整。
+ * 预期：空桶返回 0；未观测方向的 x^T P x 大、余量宽，已观测方向随样本收缩。
+ */
+export function predictUcb(state: CalibrationState, buckets: BucketCounts): number {
+  // w 取学习系数本身（与 applyObservation 结算 y_ucb 同口径）；影子期先验/学习切换只影响
+  // 线性路径 effectiveCoefsOf，避免样本不足时用先验均值 + 已收紧方差低估。
+  const coefs = arrayToCoefs(state.coefs)
+  let units = 0
+  for (const name of BUCKET_NAMES) units += buckets[name]
+  if (units <= 0) return 0
+  const x = BUCKET_NAMES.map((name) => buckets[name])
+  let mean = 0
+  for (const name of BUCKET_NAMES) mean += buckets[name] * coefs[name]
+  const sigma = Math.max(SIGMA_FLOOR_TOKENS, SIGMA_REL * mean)
+  const variance = quadraticForm(state.p, x)
+  return Math.ceil(mean + UCB_Z * Math.sqrt(variance + sigma * sigma))
+}
+
+/**
+ * 输入：状态 + 桶计数 + 可选媒体 token 与文本硬顶。
+ * 输出：最终上界 token：ceil(m * y_ucb) 与文本硬顶取小，再加媒体 token。
+ * 预期：`hardCeiling` 指文本部分硬顶（字节 + 框架，不含媒体）；缺省不钳位。
+ */
+export function estimateTokenUpperBound(
+  state: CalibrationState,
+  buckets: BucketCounts,
+  opts?: { readonly mediaTokens?: number; readonly hardCeiling?: number },
+): number {
+  const media = Math.max(0, Math.floor(opts?.mediaTokens ?? 0))
+  let text = Math.ceil(safetyFactorOf(state.safetyFactor) * predictUcb(state, buckets))
+  if (opts?.hardCeiling !== undefined) text = Math.min(text, Math.max(0, Math.ceil(opts.hardCeiling)))
+  return text + media
+}
+
+/** 前缀锚内存表：键 = sessionID + 模型键；状态按会话与模型双隔离，容量有界。 */
+const prefixAnchors = new Map<string, PrefixAnchor>()
+const MAX_PREFIX_ANCHORS = 128
+
+/** 输入：模型；输出：锚用的模型键（provider/model）。 */
+export function anchorModelKey(model: ModelIdentity): string {
+  return calibrationKey(model)
+}
+
+/** 输入：会话 + 模型键；输出：内存表键。 */
+function anchorTableKey(sessionID: string, modelKey: string): string {
+  return `${sessionID}\u0000${modelKey}`
+}
+
+/** 输入：锚；输出：无；预期：同会话同模型覆盖旧锚，超容量淘汰最旧。 */
+export function rememberPrefixAnchor(anchor: PrefixAnchor): void {
+  const key = anchorTableKey(anchor.sessionID, anchor.modelKey)
+  prefixAnchors.delete(key)
+  prefixAnchors.set(key, anchor)
+  while (prefixAnchors.size > MAX_PREFIX_ANCHORS) {
+    const oldest = prefixAnchors.keys().next().value
+    if (oldest === undefined) break
+    prefixAnchors.delete(oldest)
+  }
+}
+
+/** 输入：会话 + 模型键；输出：锚或 undefined（模型不符时不返回）。 */
+export function loadPrefixAnchor(sessionID: string, modelKey: string): PrefixAnchor | undefined {
+  return prefixAnchors.get(anchorTableKey(sessionID, modelKey))
+}
+
+/** 输入：会话（模型键可选）；输出：删除条数；预期：不给模型键时清该会话全部锚。 */
+export function clearPrefixAnchor(sessionID: string, modelKey?: string): number {
+  if (modelKey !== undefined) {
+    const key = anchorTableKey(sessionID, modelKey)
+    if (prefixAnchors.delete(key)) return 1
+    return 0
+  }
+  let removed = 0
+  for (const [key, anchor] of prefixAnchors) {
+    if (anchor.sessionID === sessionID) {
+      prefixAnchors.delete(key)
+      removed += 1
     }
   }
-  return {
-    coefs: scaleCoefs(DEFAULT_BUCKET_COEFS, upperRatio(state.maxRatioPrior)),
-    source: "prior",
+  return removed
+}
+
+/** 输入：模型键；输出：删除条数；预期：重置某模型校准时连带清掉其全部会话锚。 */
+export function clearPrefixAnchorsForModel(modelKey: string): number {
+  let removed = 0
+  for (const [key, anchor] of prefixAnchors) {
+    if (anchor.modelKey === modelKey) {
+      prefixAnchors.delete(key)
+      removed += 1
+    }
   }
+  return removed
+}
+
+/**
+ * 输入：状态 + 锚（可缺省）+ 当前全量桶/消息数/媒体 + 可选文本硬顶。
+ * 输出：上界估算；锚有效时 = 锚文本真实值 + 增量上界，失效时按全量估算。
+ * 预期：锚只认同会话同模型；调用方应在 deltaFromAnchor 判失效时清锚并重记。
+ */
+export function estimateAnchoredUpperBound(
+  state: CalibrationState,
+  anchor: PrefixAnchor | undefined,
+  current: {
+    readonly buckets: BucketCounts
+    readonly messageCount: number
+    readonly mediaTokens: number
+    readonly fingerprint?: string
+    readonly hardCeiling?: number
+  },
+): number {
+  const full = (): number =>
+    estimateTokenUpperBound(state, current.buckets, {
+      mediaTokens: current.mediaTokens,
+      ...(current.hardCeiling === undefined ? {} : { hardCeiling: current.hardCeiling }),
+    })
+  if (anchor === undefined) return full()
+  const delta = deltaFromAnchor(anchor, current)
+  if (delta === undefined) return full()
+  const deltaHard =
+    current.hardCeiling !== undefined && anchor.hardCeiling !== undefined && current.hardCeiling >= anchor.hardCeiling
+      ? current.hardCeiling - anchor.hardCeiling
+      : undefined
+  return (
+    anchor.anchorTextTokens +
+    estimateTokenUpperBound(state, delta.buckets, {
+      mediaTokens: delta.mediaTokens,
+      ...(deltaHard === undefined ? {} : { hardCeiling: deltaHard }),
+    })
+  )
 }
 
 /** 输入：状态 + 来源层；输出：生效值。 */

@@ -44,6 +44,11 @@ export interface CalibrationState {
   readonly maxRatioLearned?: number
   /** 是否是用户手填的系数；手填后立刻生效，第一次观测起交回影子判定。 */
   readonly manual?: boolean
+  /**
+   * ACI 乘性安全因子 m_t（Layer 2）：恒 >= 1，随状态按模型隔离落盘。
+   * 低估时立即上跳、安全时缓慢衰减回 1；旧状态缺字段按 1。
+   */
+  readonly safetyFactor?: number
 }
 
 /** 系数来自哪里：精确覆盖层、共享学习值，或内置先验。 */
@@ -77,10 +82,35 @@ export function arrayToCoefs(values: readonly number[]): BucketCoefs {
   return result
 }
 
-/** 输入：无；输出：对角协方差。 */
-function diagonal(scale: number): number[] {
+/** 冷启动每维系数不确定度的相对标准差（相对先验系数）。 */
+export const INITIAL_REL_STD = 0.2
+/** 先验为 0 的维度在初始协方差里的绝对标准差地板。 */
+export const INITIAL_ABS_STD_FLOOR = 0.02
+/** UCB 分位数：单侧约 99.4% 对应 2.5，取保守值。 */
+export const UCB_Z = 2.5
+/** 观测噪声相对地板：sigma = max(SIGMA_FLOOR_TOKENS, SIGMA_REL * 均值预测)。 */
+export const SIGMA_REL = 0.02
+export const SIGMA_FLOOR_TOKENS = 16
+/** 低估观测的 RLS 权重（Pinball 非对称）：低估权重、高估权重 1。 */
+export const UNDER_WEIGHT = 15
+/** 安全观测时安全因子向 1 衰减的保留率（每步乘 0.95）。 */
+export const SAFETY_DECAY = 0.95
+/** 低估上跳时预留的相对余量。 */
+export const SAFETY_EPS = 0.02
+
+/**
+ * 输入：无。
+ * 输出：初始协方差（对角）。
+ * 预期：每维方差 = 「先验的 20%」²（先验为 0 的维度取 (0.02)² 地板），
+ *       使冷启动单桶方向的预测标准差约为预测值的 20%，UCB 余量随观测按 O(1/n) 收紧。
+ */
+function initialCovariance(): number[] {
   const p = new Array<number>(DIM * DIM).fill(0)
-  for (let i = 0; i < DIM; i += 1) p[i * DIM + i] = scale
+  for (let i = 0; i < DIM; i += 1) {
+    const prior = PRIOR_ARRAY[i] ?? 0
+    const std = prior > 0 ? prior * INITIAL_REL_STD : INITIAL_ABS_STD_FLOOR
+    p[i * DIM + i] = std * std
+  }
   return p
 }
 
@@ -90,7 +120,7 @@ export const PRIOR_ARRAY: readonly number[] = coefsToArray(DEFAULT_BUCKET_COEFS)
 /** 无样本时的初始状态：系数等于先验。 */
 export const DEFAULT_CALIBRATION: CalibrationState = {
   coefs: PRIOR_ARRAY,
-  p: diagonal(1e-9),
+  p: initialCovariance(),
   samples: 0,
   updatedAt: 0,
   emaPrior: 0,
@@ -99,6 +129,7 @@ export const DEFAULT_CALIBRATION: CalibrationState = {
   biasLearned: 0,
   maxRatioPrior: 1,
   maxRatioLearned: 1,
+  safetyFactor: 1,
 }
 
 /** 遗忘因子：越接近 1 越信任历史。 */
@@ -183,8 +214,35 @@ export function parseCalibration(value: unknown): CalibrationState | undefined {
     biasLearned: readNumber(record["biasLearned"]) ?? 0,
     maxRatioPrior: upperRatio(readNumber(record["maxRatioPrior"])),
     maxRatioLearned: upperRatio(readNumber(record["maxRatioLearned"])),
+    // 旧状态没有安全因子：按 1（Layer 2 刚上线时的冷启动值）。
+    safetyFactor: safetyFactorOf(readNumber(record["safetyFactor"])),
     ...(record["manual"] === true ? { manual: true } : {}),
   }
+}
+
+/** 输入：任意值；输出：合法安全因子（>=1 的有限数）；缺失/坏值按 1。 */
+export function safetyFactorOf(value: number | undefined): number {
+  return value !== undefined && Number.isFinite(value) && value >= 1 ? value : 1
+}
+
+/**
+ * 输入：行主序协方差 P（DIM×DIM）+ 向量 x（长度 DIM）。
+ * 输出：x^T P x；结果小于 0（数值噪声）时按 0。
+ * 预期：只遍历 x 非零的下标子矩阵，避免每次预测付出完整 DIM²。
+ */
+export function quadraticForm(p: readonly number[], x: readonly number[]): number {
+  let total = 0
+  for (let i = 0; i < DIM; i += 1) {
+    const xi = x[i] ?? 0
+    if (xi === 0) continue
+    let row = 0
+    for (let j = 0; j < DIM; j += 1) {
+      const xj = x[j] ?? 0
+      if (xj !== 0) row += (p[i * DIM + j] ?? 0) * xj
+    }
+    total += xi * row
+  }
+  return total > 0 ? total : 0
 }
 
 /** 输入：任意值；输出：>=1 的上限比；缺失/坏值按 1。 */
@@ -226,3 +284,109 @@ export type WritableScope = "exact" | "model"
 
 /** 重置目标层：精确层、共享层，或两层都清。 */
 export type ResetScope = WritableScope | "all"
+
+/**
+ * Layer 0 前缀锚：某会话已发送前缀的真实 token（provider ground truth）。
+ *
+ * 输入：会话/模型键、指纹、消息数、桶计数、媒体 token、真实总 token。
+ * 输出：锚快照（桶计数深拷贝，与调用方后续修改脱钩）。
+ * 预期：后续估算只跑「当前 − 锚」的增量；前缀被改写/收缩/压缩后立即作废。
+ */
+export interface PrefixAnchor {
+  readonly sessionID: string
+  readonly modelKey: string
+  readonly fingerprint: string
+  readonly messageCount: number
+  readonly buckets: BucketCounts
+  readonly mediaTokens: number
+  /** 前缀真实总 token（文本 + 媒体），来自 provider usage。 */
+  readonly anchorTokens: number
+  /** 前缀文本部分真实 token = anchorTokens − mediaTokens。 */
+  readonly anchorTextTokens: number
+  /** 锚定时刻的硬顶（可选）；增量硬顶 = 当前硬顶 − 该值。 */
+  readonly hardCeiling?: number
+}
+
+/**
+ * 输入：片段序列。
+ * 输出：FNV-1a 32 位指纹（hex）。
+ * 预期：每片段带长度前缀，「ab|cd」与「abc|d」不碰撞；同序列恒同指纹。
+ */
+export function prefixFingerprint(parts: readonly string[]): string {
+  let hash = 0x811c9dc5
+  const mix = (text: string): void => {
+    for (let i = 0; i < text.length; i += 1) {
+      hash ^= text.charCodeAt(i)
+      hash = Math.imul(hash, 0x01000193)
+    }
+  }
+  for (const part of parts) {
+    mix(part.length.toString() + ":")
+    mix(part)
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0")
+}
+
+/**
+ * 输入：桶计数 + 消息数。
+ * 输出：桶级指纹（各桶计数与消息数拼接后哈希）。
+ * 预期：桶总数不变的纯文本换字测不出来文档化在锚校验里；以桶/计数变化为失效信号。
+ */
+export function fingerprintOfBuckets(buckets: BucketCounts, messageCount: number): string {
+  return prefixFingerprint([
+    BUCKET_NAMES.map((name) => name + "=" + String(buckets[name])).join(","),
+    String(messageCount),
+  ])
+}
+
+/** 输入：锚所需的原始字段；输出：锚快照（桶计数深拷贝）。 */
+export function createPrefixAnchor(input: {
+  readonly sessionID: string
+  readonly modelKey: string
+  readonly fingerprint: string
+  readonly messageCount: number
+  readonly buckets: BucketCounts
+  readonly mediaTokens: number
+  readonly anchorTokens: number
+  readonly hardCeiling?: number
+}): PrefixAnchor {
+  const mediaTokens = Math.max(0, Math.floor(input.mediaTokens))
+  const anchorTokens = Math.max(mediaTokens, Math.floor(input.anchorTokens))
+  return {
+    sessionID: input.sessionID,
+    modelKey: input.modelKey,
+    fingerprint: input.fingerprint,
+    messageCount: Math.max(0, Math.floor(input.messageCount)),
+    buckets: { ...input.buckets },
+    mediaTokens,
+    anchorTokens,
+    anchorTextTokens: anchorTokens - mediaTokens,
+    ...(input.hardCeiling === undefined ? {} : { hardCeiling: input.hardCeiling }),
+  }
+}
+
+/**
+ * 输入：锚 + 当前桶计数/消息数/媒体 token（指纹可选）。
+ * 输出：增量桶计数与媒体增量；锚失效时 undefined。
+ * 预期：任一桶减少、消息数减少、媒体减少或指纹不符都判失效（含压缩后历史变短）。
+ */
+export function deltaFromAnchor(
+  anchor: PrefixAnchor,
+  current: {
+    readonly buckets: BucketCounts
+    readonly messageCount: number
+    readonly mediaTokens: number
+    readonly fingerprint?: string
+  },
+): { readonly buckets: BucketCounts; readonly mediaTokens: number } | undefined {
+  if (current.fingerprint !== undefined && current.fingerprint !== anchor.fingerprint) return undefined
+  if (current.messageCount < anchor.messageCount) return undefined
+  if (current.mediaTokens < anchor.mediaTokens) return undefined
+  const buckets = { ...anchor.buckets }
+  for (const name of BUCKET_NAMES) {
+    const delta = current.buckets[name] - anchor.buckets[name]
+    if (delta < 0) return undefined
+    buckets[name] = delta
+  }
+  return { buckets, mediaTokens: current.mediaTokens - anchor.mediaTokens }
+}

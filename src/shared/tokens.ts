@@ -41,6 +41,13 @@ export {
   estimateBuckets,
   estimateCategories,
   estimateContext,
+  estimateHardCeiling,
   formatCategoryBreakdown,
   totalCategories,
 } from "./tokens-context.ts"
+export {
+  hardCeilingFromBytes,
+  MESSAGE_OVERHEAD_TOKENS,
+  TOOL_OVERHEAD_TOKENS,
+  utf8ByteLength,
+} from "./tokens-ceiling.ts"
