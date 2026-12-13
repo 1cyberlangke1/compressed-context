@@ -2,10 +2,10 @@
  * TUI 面板设置（薄 barrel：实现已拆分，公开接口不变）。
  *
  * 输入：调用方现有的 `from "./settings.ts"` 导入不受影响。
- * 输出：全部 95 个原公开符号与类型，从本文件同名再导出。
- * 预期：行为零变化；实现分在 `settings-types.ts`（枚举与结构类型）、
- *       `settings-defaults.ts`（默认值与上下限）、`settings-parse.ts`
- *       （输入清洗与百分比 / token 解析）、`settings-normalize.ts`
+ * 输出：原公开符号与类型，并再导出声明工具包的派生接口。
+ * 预期：行为零变化；实现分在 `schema-kit.ts`（声明表与派生工具）、
+ *       `settings-types.ts`（派生结构类型）、`settings-defaults.ts`（派生常量）、
+ *       `settings-parse.ts`（输入清洗与百分比 / token 解析）、`settings-normalize.ts`
  *       （旧数据迁移与合法化）、`settings-resolve.ts`（按模型生效解析）。
  *       设置存在 TUI 自己的 storage 里，优先级：UI 改过的值 >
  *       插件 options 给的初始值 > 内置默认；摘要上限按窗口百分比存储。
@@ -124,3 +124,42 @@ export {
   resolveSummaryLimits,
   localeArgument,
 } from "./settings-resolve.ts"
+
+export {
+  SETTINGS_SPEC,
+  SERVER_SETTINGS_SPEC,
+  MODEL_OVERRIDE_SPEC,
+  CONTEXT_LIMIT_SETTING,
+  MODEL_OVERRIDE_FIELDS as SPEC_MODEL_OVERRIDE_FIELDS,
+  defineSetting,
+  defineBooleanSetting,
+  defineIntSetting,
+  definePercentSetting,
+  defineNumberSetting,
+  defineEnumSetting,
+  defineContextLimitSetting,
+  parseTokenText,
+  settingsDefaults,
+  normalizeRecord,
+  normalizeOptionalRecord,
+  parseStrictRecord,
+  pruneRecord,
+  settingsPropertiesJson,
+} from "./schema-kit.ts"
+
+export type {
+  JsonSchema,
+  SettingKind,
+  SettingRounding,
+  SettingDefinition,
+  SettingDef,
+  AnySettingDef,
+  SettingsSpecRecord,
+  DefValue,
+  SpecValues,
+  ServerSpecValues,
+  EnumSettingDef,
+  NumericSettingDef,
+  ModelOverrideSpec,
+  ServerSettingsSpec,
+} from "./schema-kit.ts"

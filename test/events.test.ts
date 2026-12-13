@@ -74,9 +74,9 @@ function run(events: readonly unknown[], collect: (value: unknown) => void, sess
 }
 
 /** 输入：条件；输出：条件成立时 resolve，超过 1s 抛错。 */
-async function waitFor(check: () => boolean): Promise<void> {
+async function waitFor(check: () => boolean | Promise<boolean>): Promise<void> {
   for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (check()) return
+    if (await check()) return
     await new Promise((resolve) => setTimeout(resolve, 10))
   }
   throw new Error("condition not met")
@@ -737,7 +737,9 @@ describe("会话快照失效", () => {
     await recordCacheHistory(ctx, "ses_gone")
 
     startSessionEvents(ctx, {})
+    // 墓碑先于 storage 删除置位（先挡迟到写入），故还要等 state key 真删完再读盘。
     await waitFor(() => isSessionDeleted("ses_gone"))
+    await waitFor(async () => (await storage.get(stateKey("ses_gone"))) === undefined)
 
     // 内存状态已被丢弃：重新读盘看到的是空状态（key 已删除）。
     expect((await loadState(storage, "ses_gone")).attempts).toBe(0)

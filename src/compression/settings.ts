@@ -1,53 +1,18 @@
 import type { Plugin } from "@opencode/plugin"
 
 import {
-  DEFAULT_AUTO_COMPRESS,
-  DEFAULT_CACHE_DROPS_ENABLED,
-  DEFAULT_CACHE_DROPS_IGNORE_APPEND,
-  DEFAULT_CACHE_DROPS_MAX_RECORDS,
-  DEFAULT_CACHE_DROPS_THRESHOLD,
-  DEFAULT_DECOMPRESS_INLINE_MAX,
-  DEFAULT_DECOMPRESS_SHOW_TOKENS,
-  DEFAULT_DECOMPRESS_TEMP_CAP,
-  DEFAULT_DECOMPRESS_TEMP_MAX_AGE_HOURS,
-  DEFAULT_ENABLE_COMPRESS_TOOL,
-  DEFAULT_ENABLE_DECOMPRESS_TOOL,
-  DEFAULT_ENABLE_CHECKPOINT_TREE_TOOL,
-  DEFAULT_NUDGE_GROWTH_TOKENS,
-  DEFAULT_RECENT_T1_BLOCKS,
-  DEFAULT_SHOW_BLOCK_TOKENS,
-  DEFAULT_SHOW_TIMELINE,
-  DEFAULT_SUMMARY_BLOCK_PERCENT,
-  DEFAULT_SUMMARY_FORMAT,
-  DEFAULT_SUMMARY_TOTAL_PERCENT,
-  MAX_DECOMPRESS_INLINE_MAX,
-  MAX_DECOMPRESS_TEMP_CAP,
-  MAX_DECOMPRESS_TEMP_MAX_AGE_HOURS,
-  MAX_NUDGE_GROWTH_TOKENS,
-  MAX_SUMMARY_PERCENT,
-  MAX_TRIGGER_PERCENT,
-  MIN_DECOMPRESS_INLINE_MAX,
-  MIN_DECOMPRESS_TEMP_CAP,
-  MIN_DECOMPRESS_TEMP_MAX_AGE_HOURS,
-  MIN_CACHE_DROPS_MAX_RECORDS,
-  MIN_CACHE_DROPS_THRESHOLD,
-  MAX_CACHE_DROPS_MAX_RECORDS,
-  MAX_CACHE_DROPS_THRESHOLD,
-  MIN_NUDGE_GROWTH_TOKENS,
-  MIN_SUMMARY_PERCENT,
-  MIN_TRIGGER_PERCENT,
-  isSummaryLanguage,
-  isSummaryFormat,
+  SERVER_SETTINGS_SPEC,
   normalizeModelOverrides,
   normalizeSettings,
+  parseStrictRecord,
   pruneModelOverride,
   resolveForModel,
+  settingsDefaults,
   type CompressionSettings,
   type ModelOverride,
   type Settings,
 } from "../shared/settings.ts"
 import { resolveConfigFiles } from "../shared/config-paths.ts"
-import { readOptionalInt, readStrictBoolean } from "../shared/parse.ts"
 import { diffConfig, diffRemovedPaths, nearestExistingConfig, readMergedConfig, removeConfigValues, writeConfigValues } from "./config-file.ts"
 import type { ConfigReadResult } from "./config-file.ts"
 
@@ -165,146 +130,25 @@ export async function readStoredWindow(
 }
 
 export const DEFAULT_SERVER_SETTINGS: ServerSettings = {
+  ...settingsDefaults(SERVER_SETTINGS_SPEC),
   models: {},
-  triggerPercent: 80,
-  nudgeGrowthTokens: DEFAULT_NUDGE_GROWTH_TOKENS,
-  summaryBlockPercent: DEFAULT_SUMMARY_BLOCK_PERCENT,
-  summaryTotalPercent: DEFAULT_SUMMARY_TOTAL_PERCENT,
-  recentT1Blocks: DEFAULT_RECENT_T1_BLOCKS,
-  summaryLanguage: "auto",
-  summaryFormat: DEFAULT_SUMMARY_FORMAT,
-  autoCompress: DEFAULT_AUTO_COMPRESS,
-  enableCompressTool: DEFAULT_ENABLE_COMPRESS_TOOL,
-  enableDecompressTool: DEFAULT_ENABLE_DECOMPRESS_TOOL,
-  enableCheckpointTreeTool: DEFAULT_ENABLE_CHECKPOINT_TREE_TOOL,
-  showTimeline: DEFAULT_SHOW_TIMELINE,
-  showBlockTokens: DEFAULT_SHOW_BLOCK_TOKENS,
-  decompressInlineMax: DEFAULT_DECOMPRESS_INLINE_MAX,
-  decompressTempCap: DEFAULT_DECOMPRESS_TEMP_CAP,
-  decompressTempMaxAgeHours: DEFAULT_DECOMPRESS_TEMP_MAX_AGE_HOURS,
-  decompressShowTokens: DEFAULT_DECOMPRESS_SHOW_TOKENS,
-  cacheDropsEnabled: DEFAULT_CACHE_DROPS_ENABLED,
-  cacheDropsThreshold: DEFAULT_CACHE_DROPS_THRESHOLD,
-  cacheDropsMaxRecords: DEFAULT_CACHE_DROPS_MAX_RECORDS,
-  cacheDropsIgnoreAppend: DEFAULT_CACHE_DROPS_IGNORE_APPEND,
-}
-
-/**
- * 输入：任意值 + 闭区间 + 是否允许 0。
- * 输出：是否落在区间内；为 true 时同时把类型收窄成 number。
- * 预期：先判原始值再决定，不做取整——`200000.4` 仍算越界，保持既有拒绝语义。
- */
-function inRange(value: unknown, min: number, max: number, allowZero = false): value is number {
-  if (typeof value !== "number" || !Number.isFinite(value)) return false
-  if (allowZero && value === 0) return true
-  return value >= min && value <= max
 }
 
 /**
  * 输入：storage 里的原始值。
  * 输出：合法设置；非法返回 undefined。
- * 预期：范围外的值一律拒绝，不静默修正。
+ * 预期：逐字段走声明表的严格解析（原始范围优先、不做宽容取整，`200000.4` 仍算越界），
+ *       范围外的值一律拒绝，不静默修正；`triggerPercent` 缺失即整份拒绝；
+ *       不在服务端声明表里的键（如旧的全局 `contextLimit`）被忽略，不参与解析；
+ *       按模型覆盖用同一套宽容归一化，非法条目丢弃。
  */
 export function parseServerSettings(value: unknown): ServerSettings | undefined {
   if (typeof value !== "object" || value === null) return undefined
   const record = value as Record<string, unknown>
-  const percent = record["triggerPercent"]
-  const nudge = record["nudgeGrowthTokens"] ?? DEFAULT_NUDGE_GROWTH_TOKENS
-  const blockPercent = record["summaryBlockPercent"] ?? DEFAULT_SUMMARY_BLOCK_PERCENT
-  const totalPercent = record["summaryTotalPercent"] ?? DEFAULT_SUMMARY_TOTAL_PERCENT
-  const recentT1Blocks = record["recentT1Blocks"] ?? DEFAULT_RECENT_T1_BLOCKS
-  const language = record["summaryLanguage"] ?? "auto"
-  const summaryFormat = record["summaryFormat"] ?? DEFAULT_SUMMARY_FORMAT
+  const parsed = parseStrictRecord(SERVER_SETTINGS_SPEC, record, ["triggerPercent"])
+  if (parsed === undefined) return undefined
   // 按模型覆盖必须一起带过来，否则服务端永远只看到全局值，TUI 面板上的按模型设置形同虚设。
-  const models = normalizeModelOverrides(record["models"])
-  if (!inRange(percent, MIN_TRIGGER_PERCENT, MAX_TRIGGER_PERCENT)) return undefined
-  if (!inRange(nudge, MIN_NUDGE_GROWTH_TOKENS, MAX_NUDGE_GROWTH_TOKENS, true)) return undefined
-  if (!inRange(blockPercent, MIN_SUMMARY_PERCENT, MAX_SUMMARY_PERCENT)) return undefined
-  if (!inRange(totalPercent, MIN_SUMMARY_PERCENT, MAX_SUMMARY_PERCENT)) return undefined
-  // 保留块数不设上下限：是有限数字就接受。
-  if (typeof recentT1Blocks !== "number" || !Number.isFinite(recentT1Blocks)) return undefined
-  if (!isSummaryLanguage(language)) return undefined
-  if (!isSummaryFormat(summaryFormat)) return undefined
-  const autoCompress = readStrictBoolean(record["autoCompress"], DEFAULT_AUTO_COMPRESS)
-  const enableCompressTool = readStrictBoolean(record["enableCompressTool"], DEFAULT_ENABLE_COMPRESS_TOOL)
-  const enableDecompressTool = readStrictBoolean(record["enableDecompressTool"], DEFAULT_ENABLE_DECOMPRESS_TOOL)
-  const enableCheckpointTreeTool = readStrictBoolean(record["enableCheckpointTreeTool"], DEFAULT_ENABLE_CHECKPOINT_TREE_TOOL)
-  const showTimeline = readStrictBoolean(record["showTimeline"], DEFAULT_SHOW_TIMELINE)
-  const showBlockTokens = readStrictBoolean(record["showBlockTokens"], DEFAULT_SHOW_BLOCK_TOKENS)
-  const decompressShowTokens = readStrictBoolean(record["decompressShowTokens"], DEFAULT_DECOMPRESS_SHOW_TOKENS)
-  if (
-    autoCompress === undefined ||
-    enableCompressTool === undefined ||
-    enableDecompressTool === undefined ||
-    enableCheckpointTreeTool === undefined ||
-    showTimeline === undefined ||
-    showBlockTokens === undefined ||
-    decompressShowTokens === undefined
-  ) {
-    return undefined
-  }
-  const decompressInlineMax =
-    record["decompressInlineMax"] === undefined
-      ? DEFAULT_DECOMPRESS_INLINE_MAX
-      : readOptionalInt(record["decompressInlineMax"], MIN_DECOMPRESS_INLINE_MAX, MAX_DECOMPRESS_INLINE_MAX)
-  const decompressTempCap =
-    record["decompressTempCap"] === undefined
-      ? DEFAULT_DECOMPRESS_TEMP_CAP
-      : readOptionalInt(record["decompressTempCap"], MIN_DECOMPRESS_TEMP_CAP, MAX_DECOMPRESS_TEMP_CAP)
-  const decompressTempMaxAgeHours =
-    record["decompressTempMaxAgeHours"] === undefined
-      ? DEFAULT_DECOMPRESS_TEMP_MAX_AGE_HOURS
-      : readOptionalInt(
-          record["decompressTempMaxAgeHours"],
-          MIN_DECOMPRESS_TEMP_MAX_AGE_HOURS,
-          MAX_DECOMPRESS_TEMP_MAX_AGE_HOURS,
-        )
-  if (
-    decompressInlineMax === undefined ||
-    decompressTempCap === undefined ||
-    decompressTempMaxAgeHours === undefined
-  ) {
-    return undefined
-  }
-  const cacheDropsEnabled = readStrictBoolean(record["cacheDropsEnabled"], DEFAULT_CACHE_DROPS_ENABLED)
-  const cacheDropsIgnoreAppend = readStrictBoolean(
-    record["cacheDropsIgnoreAppend"],
-    DEFAULT_CACHE_DROPS_IGNORE_APPEND,
-  )
-  if (cacheDropsEnabled === undefined || cacheDropsIgnoreAppend === undefined) return undefined
-  const cacheDropsThreshold =
-    record["cacheDropsThreshold"] === undefined
-      ? DEFAULT_CACHE_DROPS_THRESHOLD
-      : readOptionalInt(record["cacheDropsThreshold"], MIN_CACHE_DROPS_THRESHOLD, MAX_CACHE_DROPS_THRESHOLD)
-  const cacheDropsMaxRecords =
-    record["cacheDropsMaxRecords"] === undefined
-      ? DEFAULT_CACHE_DROPS_MAX_RECORDS
-      : readOptionalInt(record["cacheDropsMaxRecords"], MIN_CACHE_DROPS_MAX_RECORDS, MAX_CACHE_DROPS_MAX_RECORDS)
-  if (cacheDropsThreshold === undefined || cacheDropsMaxRecords === undefined) return undefined
-  return {
-    models,
-    triggerPercent: Math.round(percent),
-    nudgeGrowthTokens: Math.round(nudge),
-    summaryBlockPercent: Math.round(blockPercent * 10) / 10,
-    summaryTotalPercent: Math.round(totalPercent * 10) / 10,
-    recentT1Blocks: Math.round(recentT1Blocks),
-    summaryLanguage: language,
-    summaryFormat,
-    autoCompress,
-    enableCompressTool,
-    enableDecompressTool,
-    enableCheckpointTreeTool,
-    showTimeline,
-    showBlockTokens,
-    decompressInlineMax,
-    decompressTempCap,
-    decompressTempMaxAgeHours,
-    decompressShowTokens,
-    cacheDropsEnabled,
-    cacheDropsThreshold,
-    cacheDropsMaxRecords,
-    cacheDropsIgnoreAppend,
-  }
+  return { ...parsed, models: normalizeModelOverrides(record["models"]) }
 }
 
 /**

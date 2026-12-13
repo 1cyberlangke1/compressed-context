@@ -13,6 +13,16 @@ import {
   type Settings,
 } from "../../shared/settings.ts"
 import type { UpdateEntryState } from "../update-entry.ts"
+import {
+  ACTION_GROUPS,
+  SETTINGS_ACTIONS,
+  type SettingsAction,
+  type SettingsGroup,
+  type SettingsSection,
+} from "./actions.ts"
+
+export { ACTION_GROUPS, SETTINGS_ACTIONS, type SettingsAction, type SettingsGroup, type SettingsSection }
+export { SETTINGS_GROUPS } from "./actions.ts"
 
 /** 输入：设置；输出：当前语言标签；预期：用于设置菜单右侧的当前值。 */
 export function localeLabel(settings: Settings, copy: Messages): string {
@@ -50,80 +60,8 @@ export function summaryFormatLabel(settings: Settings, copy: Messages): string {
     : copy.settings.summaryFormatJson
 }
 
-/** 设置菜单里所有可选 action；options.ts 与 settings.tsx 共用。 */
-export const SETTINGS_ACTIONS = [
-  "threshold",
-  "nudge",
-  "autoCompress",
-  "enableCompressTool",
-  "enableDecompressTool",
-  "enableCheckpointTreeTool",
-  "cacheDropsEnabled",
-  "cacheDropsIgnoreAppend",
-  "blockPercent",
-  "totalPercent",
-  "recentT1Blocks",
-  "cacheDropsThreshold",
-  "cacheDropsMaxRecords",
-  "summaryLanguage",
-  "summaryFormat",
-  "showTimeline",
-  "showBlockTokens",
-  "show",
-  "showCacheChart",
-  "showCacheLog",
-  "showSummaries",
-  "showCacheDrops",
-  "decompressInlineMax",
-  "decompressTempCap",
-  "decompressTempMaxAgeHours",
-  "decompressShowTokens",
-  "language",
-] as const
-
-export type SettingsAction = (typeof SETTINGS_ACTIONS)[number]
-
 /** `Settings` 每个键到 TUI 菜单的绑定；定义在 bindings.ts，此处再导出保持既有导入路径不变。 */
 export { SETTING_UI_BINDINGS, type SettingUiBinding } from "./bindings.ts"
-
-/** 设置分组：默认数值、摘要、开关、解压、界面。 */
-export const SETTINGS_GROUPS = ["defaults", "summary", "switches", "decompress", "interface"] as const
-
-export type SettingsGroup = (typeof SETTINGS_GROUPS)[number]
-
-/** 设置第一层的入口：五个分组 + 按模型 + 检查更新。 */
-export type SettingsSection = SettingsGroup | "models" | "update"
-
-/** 每个动作属于哪个分组；用于分层菜单里过滤。 */
-export const ACTION_GROUPS: Record<SettingsAction, SettingsGroup> = {
-  threshold: "defaults",
-  nudge: "defaults",
-  blockPercent: "defaults",
-  totalPercent: "defaults",
-  recentT1Blocks: "defaults",
-  summaryLanguage: "summary",
-  summaryFormat: "summary",
-  showTimeline: "summary",
-  showBlockTokens: "summary",
-  autoCompress: "switches",
-  enableCompressTool: "switches",
-  enableDecompressTool: "switches",
-  enableCheckpointTreeTool: "switches",
-  cacheDropsEnabled: "switches",
-  cacheDropsIgnoreAppend: "switches",
-  cacheDropsThreshold: "defaults",
-  cacheDropsMaxRecords: "defaults",
-  show: "interface",
-  showCacheChart: "interface",
-  showCacheLog: "interface",
-  showSummaries: "interface",
-  showCacheDrops: "interface",
-  language: "interface",
-  decompressInlineMax: "decompress",
-  decompressTempCap: "decompress",
-  decompressTempMaxAgeHours: "decompress",
-  decompressShowTokens: "decompress",
-}
 
 /** 输入：全部选项 + 分组；输出：该分组的选项。预期：保持原有顺序。 */
 export function itemsOfGroup(

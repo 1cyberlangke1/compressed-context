@@ -20,6 +20,7 @@ import { registerCompressTool } from "./compression/tool.ts"
 import { registerDecompressTool } from "./compression/decompress-tool.ts"
 import { registerCheckpointTreeTool } from "./compression/checkpoint-tree-tool.ts"
 import { calibrationCoefs, flushCalibration, recordCalibration, type CalibrationSample } from "./compression/calibration.ts"
+import { createKernel, defineFeature, type Feature } from "./core/kernel.ts"
 import { setBounded } from "./shared/bounded.ts"
 import { effectiveDecompressTempMaxAgeHours } from "./shared/settings.ts"
 import { usageFromWireBody } from "./shared/wire-usage.ts"
@@ -166,12 +167,39 @@ export default Plugin.define({
     disposables.push(compressTool)
     disposables.push(await registerDecompressTool(ctx))
     disposables.push(await registerCheckpointTreeTool(ctx))
-    // 摘要格式与缓存突变开关变化后立刻同步工具描述和 http 钩子挂载状态。
+    // 功能特征只声明一次：工具可见性与设置变化响应都从内核派生，不再手写同步列表。
+    const features: readonly Feature<ServerSettings>[] = [
+      defineFeature<ServerSettings>({
+        name: "compress",
+        tool: "compress",
+        settingKey: "enableCompressTool",
+        onSettingsChange: async (settings) => {
+          await compressTool.setFormat(settings.summaryFormat)
+        },
+      }),
+      defineFeature<ServerSettings>({
+        name: "decompress",
+        tool: "decompress",
+        settingKey: "enableDecompressTool",
+      }),
+      defineFeature<ServerSettings>({
+        name: "checkpoint-tree",
+        tool: "checkpoint_tree",
+        settingKey: "enableCheckpointTreeTool",
+      }),
+      defineFeature<ServerSettings>({
+        name: "cache-drops-capture",
+        onSettingsChange: async (settings) => {
+          await syncHttpHooks(settings.cacheDropsEnabled)
+        },
+      }),
+    ]
+    const kernel = createKernel(features)
+    // 摘要格式与缓存突变开关变化后立刻同步工具描述和 http 钩子挂载状态（统一走内核分发）。
     disposables.push(
       await registerSettingsRpc(ctx, {
         onSaved: async (settings) => {
-          await compressTool.setFormat(settings.summaryFormat)
-          await syncHttpHooks(settings.cacheDropsEnabled)
+          await kernel.notifySettings(settings)
         },
       }),
     )
@@ -199,15 +227,13 @@ export default Plugin.define({
     await ctx.tool.reload()
     void reconcileAll(ctx)
 
-    /** 输入：角色、服务端设置与工具表；输出：无；预期：按策略删掉不应广告的压缩工具键。 */
+    /** 输入：角色、服务端设置与工具表；输出：无；预期：按内核派生的可见性删掉不应广告的工具键。 */
     const applyToolPolicyWith = (
       roleHidden: boolean,
       settings: ServerSettings,
       tools: Record<string, unknown>,
     ): void => {
-      if (roleHidden || !settings.enableCompressTool) hideTools(tools, ["compress"])
-      if (roleHidden || !settings.enableDecompressTool) hideTools(tools, ["decompress"])
-      if (roleHidden || !settings.enableCheckpointTreeTool) hideTools(tools, ["checkpoint_tree"])
+      hideTools(tools, kernel.hiddenTools(settings, roleHidden))
     }
 
     // 三条请求路径都要覆盖：context（普通对话）、compaction（原生压缩）、generate（摘要请求）。

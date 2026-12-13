@@ -1,4 +1,3 @@
-import type { Messages } from "../i18n/index.ts"
 import { formatTokens } from "./format.ts"
 import {
   resolveSummaryLimits,
@@ -17,6 +16,35 @@ const FIELDS: readonly ModelOverrideField[] = [
   "summaryTotalPercent",
   "recentT1Blocks",
 ]
+
+/**
+ * 本模块需要的面板文案子集（结构类型）。
+ * 输入：调用方传入的完整语言表（如 `resolveMessages` 的结果）。
+ * 输出：只读自己用到的字段。
+ * 预期：shared 不反向依赖 i18n 层——文案形状在此本地声明，完整语言表结构上天然满足。
+ */
+export interface ModelSummaryCopy {
+  readonly settings: {
+    readonly limitCapped: (requested: string, actual: string) => string
+    readonly off: string
+  }
+  readonly modelPanel: {
+    readonly windowNative: (native: string) => string
+    readonly windowUnknown: string
+    readonly wrap: (value: string) => string
+    readonly sourceGlobal: string
+    readonly sourceName: string
+    readonly sourceExact: string
+    readonly icons: {
+      readonly threshold: string
+      readonly window: string
+      readonly block: string
+      readonly total: string
+      readonly nudge: string
+      readonly recent: string
+    }
+  }
+}
 
 /** 字段来源层：全局（含内置默认）、同名覆盖、精确覆盖。 */
 export type Layer = "global" | "name" | "exact"
@@ -50,7 +78,7 @@ export function fieldLayers(
  */
 export function layerLabel(
   layers: Readonly<Record<ModelOverrideField, Layer>>,
-  copy: Messages,
+  copy: ModelSummaryCopy,
 ): string {
   const used = new Set<Layer>(Object.values(layers))
   const names: Record<Layer, string> = {
@@ -79,7 +107,7 @@ export function summarySegments(input: {
   readonly scoped: ScopedSettings
   readonly native: number | undefined
   readonly layers: Readonly<Record<ModelOverrideField, Layer>>
-  readonly copy: Messages
+  readonly copy: ModelSummaryCopy
 }): readonly Segment[] {
   const { scoped, native, layers, copy } = input
   const limit = effectiveWindow(scoped, native)

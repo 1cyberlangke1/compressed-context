@@ -7,14 +7,11 @@
  *       任务异常照常向上抛，不吞掉；锁表挂 `globalThis`，热重载与多 location 实例共享。
  */
 
-/** 输入：Symbol；输出：该 Symbol 对应的会话锁表。预期：首次调用时创建，之后复用同一个 Map。 */
+import { processRegistry } from "../core/kernel.ts"
+
+/** 输入：Symbol；输出：该 Symbol 对应的会话锁表。预期：首次调用时创建，之后复用同一个 Map（经内核单例入口）。 */
 export function sessionChains(key: symbol): Map<string, Promise<void>> {
-  const holder = globalThis as unknown as Record<symbol, Map<string, Promise<void>> | undefined>
-  const existing = holder[key]
-  if (existing !== undefined) return existing
-  const created = new Map<string, Promise<void>>()
-  holder[key] = created
-  return created
+  return processRegistry(key, () => new Map<string, Promise<void>>())
 }
 
 /**

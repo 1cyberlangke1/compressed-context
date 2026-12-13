@@ -6,6 +6,8 @@
  * 的 Symbol 上，保证同一会话在进程内只入队一次压缩。
  * 所有条目都带时间戳：钩子异常退出留下、永远不会释放的旧条目会按 TTL 自动失效。
  */
+
+import { processRegistry } from "../core/kernel.ts"
 interface RunningEntry {
   /** 嵌套深度：钩子重入时最后一个离开者才真正清除。 */
   readonly depth: number
@@ -31,14 +33,9 @@ const REQUESTED_TTL_MS = 10 * 60_000
 /** 注册表条目上限，防止异常会话无限堆积。 */
 const MAX_INFLIGHT_ENTRIES = 2_000
 
-/** 输入：无；输出：进程级共享注册表。预期：同一个进程只创建一次。 */
+/** 输入：无；输出：进程级共享注册表。预期：同一个进程只创建一次（经内核 `processRegistry` 单例入口）。 */
 function registry(): Registry {
-  const holder = globalThis as unknown as Record<symbol, Registry | undefined>
-  const existing = holder[REGISTRY_KEY]
-  if (existing !== undefined) return existing
-  const created: Registry = { running: new Map(), requested: new Map() }
-  holder[REGISTRY_KEY] = created
-  return created
+  return processRegistry(REGISTRY_KEY, () => ({ running: new Map(), requested: new Map() }))
 }
 
 /** 输入：Map；输出：无；预期：超过上限时按插入顺序丢最老的条目。 */

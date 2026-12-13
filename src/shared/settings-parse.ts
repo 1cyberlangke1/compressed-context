@@ -3,16 +3,14 @@
  *
  * 输入：任意未知值、用户键入的百分比或 token 文本。
  * 输出：合法的数值、百分比或 `undefined`（未设置 / 非法）。
- * 预期：全局字段非法时由调用方回退默认；单条模型覆盖非法时返回 `undefined`
- *       表示不设置，两套语义靠导出函数与 `readOptional*` 内部函数区分。
+ * 预期：值域校验统一走 `schema-kit.ts` 的声明（宽容归一化）；文本解析（百分比/token 写法）
+ *       仍在此处理。全局字段非法时由调用方回退声明默认值；单条模型覆盖非法时返回
+ *       `undefined` 表示不设置，两套语义靠导出函数与 `readOptional*` 内部函数区分。
  */
 
+import { CONTEXT_LIMIT_SETTING, SETTINGS_SPEC, parseTokenText } from "./schema-kit.ts"
 import {
-  MAX_CONTEXT_LIMIT,
-  MAX_NUDGE_GROWTH_TOKENS,
   MAX_SUMMARY_PERCENT,
-  MIN_CONTEXT_LIMIT,
-  MIN_NUDGE_GROWTH_TOKENS,
   MIN_SUMMARY_BLOCK_CHARS,
   MIN_SUMMARY_PERCENT,
   SUMMARY_WINDOW_RESERVE,
@@ -32,25 +30,17 @@ export function isSummaryLanguage(value: unknown): value is SummaryLanguage {
 
 /** 输入：任意值；输出：合法的主动压缩提醒增长量；0 表示关闭。 */
 export function readNudgeGrowthTokens(value: unknown, fallback: number): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) return fallback
-  const rounded = Math.round(value)
-  if (rounded === 0) return 0
-  if (rounded < MIN_NUDGE_GROWTH_TOKENS || rounded > MAX_NUDGE_GROWTH_TOKENS) return fallback
-  return rounded
+  return SETTINGS_SPEC.nudgeGrowthTokens.normalizeOptional(value) ?? fallback
 }
 
 /** 输入：任意值；输出：合法的窗口百分比（保留一位小数）。 */
 export function readSummaryPercent(value: unknown, fallback: number): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) return fallback
-  const rounded = Math.round(value * 10) / 10
-  if (rounded < MIN_SUMMARY_PERCENT || rounded > MAX_SUMMARY_PERCENT) return fallback
-  return rounded
+  return SETTINGS_SPEC.summaryBlockPercent.normalizeOptional(value) ?? fallback
 }
 
 /** 输入：任意值；输出：配置里的保留压缩块数；不是数字时返回 undefined。预期：不设上下限，填多少用多少。 */
 export function readOptionalRecentT1Blocks(value: unknown): number | undefined {
-  if (typeof value !== "number" || !Number.isFinite(value)) return undefined
-  return value
+  return SETTINGS_SPEC.recentT1Blocks.normalizeOptional(value)
 }
 
 /** 输入：任意值；输出：保留压缩块数；缺失或不是数字时回落到 fallback。 */
@@ -102,23 +92,15 @@ export function maxSummaryPercent(windowTokens: number | undefined): number {
 /**
  * 输入：用户输入的 token 文本（支持 `200k` / `1m` / `200000`）+ 范围。
  * 输出：token 数；非法或越界返回 undefined。
- * 预期：大小写不敏感，允许小数（如 `1.5m`）。
+ * 预期：大小写不敏感，允许小数（如 `1.5m`）；解析逻辑在 `schema-kit.ts` 的 `parseTokenText`。
  */
 export function parseTokenCount(text: string, min: number, max: number): number | undefined {
-  const match = /^(\d+(?:\.\d+)?)\s*([km])?$/i.exec(text.trim())
-  if (match === null) return undefined
-  const value = Number(match[1])
-  if (!Number.isFinite(value) || value <= 0) return undefined
-  const unit = match[2]?.toLowerCase()
-  const multiplier = unit === "k" ? 1_000 : unit === "m" ? 1_000_000 : 1
-  const tokens = Math.round(value * multiplier)
-  if (tokens < min || tokens > max) return undefined
-  return tokens
+  return parseTokenText(text, min, max)
 }
 
 /** 输入：用户输入的上下文上限文本；输出：token 数；非法或越界返回 undefined。 */
 export function parseTokenLimit(text: string): number | undefined {
-  return parseTokenCount(text, MIN_CONTEXT_LIMIT, MAX_CONTEXT_LIMIT)
+  return parseTokenText(text, CONTEXT_LIMIT_SETTING.min, CONTEXT_LIMIT_SETTING.max)
 }
 
 /** 输入：任意输入文本；输出：只保留数字 + 结尾单个 k/m 的合法形态。 */
@@ -128,15 +110,9 @@ export function sanitizeLimitInput(value: string): string {
   return `${match?.[1] ?? ""}${match?.[2] ?? ""}`
 }
 
-/** 输入：任意值；输出：是否是合法上下文上限。 */
+/** 输入：任意值；输出：是否是合法上下文上限（文本形态不算合法原始值）。 */
 export function isContextLimit(value: unknown): value is ContextLimit {
-  if (value === "auto") return true
-  return (
-    typeof value === "number" &&
-    Number.isFinite(value) &&
-    value >= MIN_CONTEXT_LIMIT &&
-    value <= MAX_CONTEXT_LIMIT
-  )
+  return CONTEXT_LIMIT_SETTING.isValid(value)
 }
 
 /**
@@ -144,24 +120,15 @@ export function isContextLimit(value: unknown): value is ContextLimit {
  * 预期：与全局字段同一套范围，但不回退默认值——undefined 表示「没设置」。
  */
 export function readOptionalPercent(value: unknown): number | undefined {
-  if (typeof value !== "number" || !Number.isFinite(value)) return undefined
-  const rounded = Math.round(value * 10) / 10
-  if (rounded < MIN_SUMMARY_PERCENT || rounded > MAX_SUMMARY_PERCENT) return undefined
-  return rounded
+  return SETTINGS_SPEC.summaryBlockPercent.normalizeOptional(value)
 }
 
 /** 输入：任意值；输出：合法的提醒间隔（0 表示关闭），非法返回 undefined。 */
 export function readOptionalNudge(value: unknown): number | undefined {
-  if (typeof value !== "number" || !Number.isFinite(value)) return undefined
-  const rounded = Math.round(value)
-  if (rounded === 0) return 0
-  if (rounded < MIN_NUDGE_GROWTH_TOKENS || rounded > MAX_NUDGE_GROWTH_TOKENS) return undefined
-  return rounded
+  return SETTINGS_SPEC.nudgeGrowthTokens.normalizeOptional(value)
 }
 
-/** 输入：任意值；输出：合法的上下文上限，非法返回 undefined。 */
+/** 输入：任意值；输出：合法的上下文上限，非法返回 undefined（文本形态经声明迁移转为数字）。 */
 export function readOptionalLimit(value: unknown): ContextLimit | undefined {
-  if (isContextLimit(value)) return value
-  if (typeof value === "string") return parseTokenLimit(value)
-  return undefined
+  return CONTEXT_LIMIT_SETTING.normalizeOptional(value)
 }

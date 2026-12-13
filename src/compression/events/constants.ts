@@ -1,14 +1,17 @@
 import type { Plugin } from "@opencode/plugin"
 
+import { createKernel, defineFeature } from "../../core/kernel.ts"
+
 export type CompactionEventType = "ended" | "failed"
 
 /**
+ * 会话事件分发声明的事件类型元组（顺序与 `dispatch.ts` 的 switch 分支一致）。
  * 输入：无（模块常量）。
- * 输出：`handleEvent` 的 switch 穷举出的全部事件类型，顺序与分发分支一致。
+ * 输出：本插件订阅并处理的全部宿主事件类型。
  * 预期：新宿主按此过滤投递；旧宿主忽略 types 时由 switch 守卫兜底，未知类型仍被忽略。
- *       新增分发分支必须同步加进这里，否则新宿主下该事件永远收不到。
+ *       新增分发分支必须加进这里，否则新宿主下该事件永远收不到——契约测试会核对。
  */
-export const HANDLED_EVENT_TYPES = [
+const SESSION_EVENT_TYPES = [
   "session.step.ended",
   "session.compaction.ended",
   "session.compaction.failed",
@@ -20,6 +23,23 @@ export const HANDLED_EVENT_TYPES = [
   "session.model.selected",
   "session.deleted",
 ] as const
+
+/**
+ * 会话事件功能特征：事件集合只声明一次，内核派生 `HANDLED_EVENT_TYPES`。
+ * 输入：无（模块常量）。
+ * 输出：会话事件特征。
+ * 预期：`handledEventTypes` 与 `SESSION_EVENT_TYPES` 逐项一致（保序、去重由内核保证）。
+ */
+export const sessionEventsFeature = defineFeature({
+  name: "session-events",
+  events: SESSION_EVENT_TYPES,
+})
+
+const sessionEventsKernel = createKernel([sessionEventsFeature])
+
+/** 已处理事件类型：从特征派生，类型仍收窄为声明元组。 */
+export const HANDLED_EVENT_TYPES: typeof SESSION_EVENT_TYPES =
+  sessionEventsKernel.handledEventTypes as typeof SESSION_EVENT_TYPES
 
 /** 输入：无（类型派生）。输出：`HANDLED_EVENT_TYPES` 的元素联合类型。 */
 export type HandledEventType = (typeof HANDLED_EVENT_TYPES)[number]

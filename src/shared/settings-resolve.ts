@@ -4,24 +4,14 @@
  * 输入：全局设置 + 当前模型身份（`providerID/id` 精确匹配、仅 `id` 次之）。
  * 输出：该模型实际生效的 `ScopedSettings` 与折算后的摘要上限。
  * 预期：内置默认 < 全局字段 < `models[id]` < `models[providerID/id]`；
- *       窗口未知时退回默认绝对值，窗口上限按百分比扣预留后折算。
+ *       窗口未知时退回默认绝对值，窗口上限按百分比扣预留后折算；
+ *       按模型裁剪逐字段对比声明表（`schema-kit.ts`），新增可覆盖字段自动纳入。
  */
 
-import { readInt } from "./parse.ts"
+import { MODEL_OVERRIDE_SPEC, SETTINGS_SPEC, pruneRecord } from "./schema-kit.ts"
 import {
-  DEFAULT_DECOMPRESS_INLINE_MAX,
-  DEFAULT_DECOMPRESS_TEMP_CAP,
-  DEFAULT_DECOMPRESS_TEMP_MAX_AGE_HOURS,
   DEFAULT_SUMMARY_BLOCK_CHARS,
-  DEFAULT_SUMMARY_BLOCK_PERCENT,
   DEFAULT_SUMMARY_TOTAL_CHARS,
-  DEFAULT_SUMMARY_TOTAL_PERCENT,
-  MAX_DECOMPRESS_INLINE_MAX,
-  MAX_DECOMPRESS_TEMP_CAP,
-  MAX_DECOMPRESS_TEMP_MAX_AGE_HOURS,
-  MIN_DECOMPRESS_INLINE_MAX,
-  MIN_DECOMPRESS_TEMP_CAP,
-  MIN_DECOMPRESS_TEMP_MAX_AGE_HOURS,
   SUMMARY_WINDOW_RESERVE,
 } from "./settings-defaults.ts"
 import { isSummaryLanguage, readSummaryPercent } from "./settings-parse.ts"
@@ -66,26 +56,7 @@ export function pruneModelOverride(
   override: ModelOverride,
   base: ScopedSettings,
 ): ModelOverride | undefined {
-  const result: ModelOverride = {}
-  if (override.contextLimit !== undefined && override.contextLimit !== base.contextLimit) {
-    result.contextLimit = override.contextLimit
-  }
-  if (override.triggerPercent !== undefined && override.triggerPercent !== base.triggerPercent) {
-    result.triggerPercent = override.triggerPercent
-  }
-  if (override.nudgeGrowthTokens !== undefined && override.nudgeGrowthTokens !== base.nudgeGrowthTokens) {
-    result.nudgeGrowthTokens = override.nudgeGrowthTokens
-  }
-  if (override.summaryBlockPercent !== undefined && override.summaryBlockPercent !== base.summaryBlockPercent) {
-    result.summaryBlockPercent = override.summaryBlockPercent
-  }
-  if (override.summaryTotalPercent !== undefined && override.summaryTotalPercent !== base.summaryTotalPercent) {
-    result.summaryTotalPercent = override.summaryTotalPercent
-  }
-  if (override.recentT1Blocks !== undefined && override.recentT1Blocks !== base.recentT1Blocks) {
-    result.recentT1Blocks = override.recentT1Blocks
-  }
-  return Object.keys(result).length === 0 ? undefined : result
+  return pruneRecord(MODEL_OVERRIDE_SPEC, override, base)
 }
 
 /**
@@ -103,12 +74,12 @@ export function triggerTokens(
 
 /** 输入：设置对象（可能是热重载前的旧对象，字段缺失）。输出：合法的单条摘要百分比。 */
 export function effectiveSummaryBlockPercent(settings: Settings): number {
-  return readSummaryPercent(settings.summaryBlockPercent, DEFAULT_SUMMARY_BLOCK_PERCENT)
+  return readSummaryPercent(settings.summaryBlockPercent, SETTINGS_SPEC.summaryBlockPercent.defaultValue)
 }
 
 /** 输入：设置对象。输出：合法的全部摘要百分比。 */
 export function effectiveSummaryTotalPercent(settings: Settings): number {
-  return readSummaryPercent(settings.summaryTotalPercent, DEFAULT_SUMMARY_TOTAL_PERCENT)
+  return readSummaryPercent(settings.summaryTotalPercent, SETTINGS_SPEC.summaryTotalPercent.defaultValue)
 }
 
 /** 输入：设置；输出：合法的摘要语言。 */
@@ -118,34 +89,19 @@ export function effectiveSummaryLanguage(settings: Settings): SummaryLanguage {
 
 /** 输入：设置；输出：合法的 decompress 内联上限。 */
 export function effectiveDecompressInlineMax(settings: { readonly decompressInlineMax?: unknown }): number {
-  return readInt(
-    settings.decompressInlineMax,
-    MIN_DECOMPRESS_INLINE_MAX,
-    MAX_DECOMPRESS_INLINE_MAX,
-    DEFAULT_DECOMPRESS_INLINE_MAX,
-  )
+  return SETTINGS_SPEC.decompressInlineMax.normalizeOrDefault(settings.decompressInlineMax)
 }
 
 /** 输入：设置；输出：合法的 decompress 临时文件上限。 */
 export function effectiveDecompressTempCap(settings: { readonly decompressTempCap?: unknown }): number {
-  return readInt(
-    settings.decompressTempCap,
-    MIN_DECOMPRESS_TEMP_CAP,
-    MAX_DECOMPRESS_TEMP_CAP,
-    DEFAULT_DECOMPRESS_TEMP_CAP,
-  )
+  return SETTINGS_SPEC.decompressTempCap.normalizeOrDefault(settings.decompressTempCap)
 }
 
 /** 输入：设置；输出：合法的临时文件保留小时数。 */
 export function effectiveDecompressTempMaxAgeHours(settings: {
   readonly decompressTempMaxAgeHours?: unknown
 }): number {
-  return readInt(
-    settings.decompressTempMaxAgeHours,
-    MIN_DECOMPRESS_TEMP_MAX_AGE_HOURS,
-    MAX_DECOMPRESS_TEMP_MAX_AGE_HOURS,
-    DEFAULT_DECOMPRESS_TEMP_MAX_AGE_HOURS,
-  )
+  return SETTINGS_SPEC.decompressTempMaxAgeHours.normalizeOrDefault(settings.decompressTempMaxAgeHours)
 }
 
 /**
@@ -160,8 +116,8 @@ export function resolveSummaryLimits(
   },
   windowTokens: number | undefined,
 ): { blockChars: number; totalChars: number; budgetTokens: number } {
-  const blockPercent = effectiveSummaryBlockPercent(settings as Settings)
-  const totalPercent = effectiveSummaryTotalPercent(settings as Settings)
+  const blockPercent = SETTINGS_SPEC.summaryBlockPercent.normalizeOrDefault(settings.summaryBlockPercent)
+  const totalPercent = SETTINGS_SPEC.summaryTotalPercent.normalizeOrDefault(settings.summaryTotalPercent)
   if (windowTokens === undefined || !Number.isFinite(windowTokens) || windowTokens <= 0) {
     return {
       blockChars: DEFAULT_SUMMARY_BLOCK_CHARS,

@@ -1,31 +1,43 @@
+/**
+ * 设置 RPC 的 JSON Schema（从 `schema-kit.ts` 声明表派生）。
+ *
+ * 输入：`SETTINGS_SPEC`（全部全局字段）与 `MODEL_OVERRIDE_SPEC`（可覆盖字段）。
+ * 输出：`SettingsProperties` 及设置读/写对象的 schema。
+ * 预期：schema 里出现的每个键都对应一条声明，声明之外绝不出现——
+ *       全局设置没有 `contextLimit`（它只是覆盖字段），不会再漂移进全局属性表。
+ */
+
+import { MODEL_OVERRIDE_SPEC, SETTINGS_SPEC, settingsPropertiesJson, type JsonSchema } from "./schema-kit.ts"
 import { LayersJson } from "./rpc-common.ts"
 
-export const SettingsGetInputJson = {
+/** 对象型 JSON Schema：`type` 字面量收窄为 `"object"`，索引签名与宿主 JsonSchema 形状对齐。 */
+export interface SettingsObjectJson {
+  readonly type: "object"
+  readonly properties: Readonly<Record<string, JsonSchema>>
+  readonly required?: readonly string[]
+  readonly additionalProperties?: boolean | JsonSchema
+  readonly [key: string]: unknown
+}
+
+export const SettingsGetInputJson: SettingsObjectJson = {
   type: "object",
   properties: {
     sessionID: { type: "string" },
     layers: LayersJson,
   },
   additionalProperties: false,
-} as const
+}
 
 /**
  * 按模型覆盖的单条结构。
  * 必须显式声明，否则 `{ type: "object" }` 会被 JSON Schema 转成空结构体，
  * 解码时把里面的字段全部剥掉，表现就是「怎么设都会回退」。
  */
-export const ModelOverrideJson = {
+export const ModelOverrideJson: SettingsObjectJson = {
   type: "object",
-  properties: {
-    contextLimit: { anyOf: [{ type: "string", enum: ["auto"] }, { type: "number" }] },
-    triggerPercent: { type: "number" },
-    nudgeGrowthTokens: { type: "number" },
-    summaryBlockPercent: { type: "number" },
-    summaryTotalPercent: { type: "number" },
-    recentT1Blocks: { type: "number" },
-  },
+  properties: settingsPropertiesJson(MODEL_OVERRIDE_SPEC),
   additionalProperties: false,
-} as const
+}
 
 /** 键是 `provider/model` 或单独的模型名。 */
 export const ModelsJson = {
@@ -33,48 +45,13 @@ export const ModelsJson = {
   additionalProperties: ModelOverrideJson,
 } as const
 
-export const SettingsProperties = {
+/** 全局设置属性表：全部声明字段 + 按模型覆盖容器；没有全局 `contextLimit`。 */
+export const SettingsProperties: Readonly<Record<string, JsonSchema>> = {
+  ...settingsPropertiesJson(SETTINGS_SPEC),
   models: ModelsJson,
-  contextLimit: {
-    anyOf: [{ type: "string", enum: ["auto"] }, { type: "number" }],
-  },
-  triggerPercent: { type: "number" },
-  nudgeGrowthTokens: { type: "number" },
-  summaryBlockPercent: { type: "number" },
-  summaryTotalPercent: { type: "number" },
-  recentT1Blocks: { type: "number" },
-  summaryLanguage: { type: "string", enum: ["auto", "zh", "en"] },
-  summaryFormat: { type: "string", enum: ["json", "markdown", "babel"] },
-  autoCompress: { type: "boolean" },
-  enableCompressTool: { type: "boolean" },
-  enableDecompressTool: { type: "boolean" },
-  enableCheckpointTreeTool: { type: "boolean" },
-  showTimeline: { type: "boolean" },
-  showBlockTokens: { type: "boolean" },
-  decompressInlineMax: { type: "number" },
-  decompressTempCap: { type: "number" },
-  decompressTempMaxAgeHours: { type: "number" },
-  decompressShowTokens: { type: "boolean" },
-  cacheDropsEnabled: { type: "boolean" },
-  cacheDropsThreshold: { type: "number" },
-  cacheDropsMaxRecords: { type: "number" },
-  cacheDropsIgnoreAppend: { type: "boolean" },
-  cacheDropsExpanded: { type: "boolean" },
-  showCacheDrops: { type: "boolean" },
-  enabled: { type: "boolean" },
-  expanded: { type: "boolean" },
-  locale: { type: "string", enum: ["auto", "zh", "en"] },
-  cacheExpanded: { type: "boolean" },
-  showCacheChart: { type: "boolean" },
-  cacheChartExpanded: { type: "boolean" },
-  showCacheLog: { type: "boolean" },
-  cacheLogExpanded: { type: "boolean" },
-  showSummaries: { type: "boolean" },
-  summariesExpanded: { type: "boolean" },
-  nativeCompactionPromptDismissed: { type: "boolean" },
-} as const
+}
 
-export const SettingsInputJson = {
+export const SettingsInputJson: SettingsObjectJson = {
   type: "object",
   properties: {
     ...SettingsProperties,
@@ -82,10 +59,10 @@ export const SettingsInputJson = {
   },
   required: ["triggerPercent"],
   additionalProperties: false,
-} as const
+}
 
 /** 读取结果比写入多一个 resolvedWindow：auto 时从模型原生窗口解析出来的值。 */
-export const SettingsOutputJson = {
+export const SettingsOutputJson: SettingsObjectJson = {
   type: "object",
   properties: {
     ...SettingsProperties,
@@ -93,4 +70,4 @@ export const SettingsOutputJson = {
   },
   required: ["triggerPercent"],
   additionalProperties: false,
-} as const
+}

@@ -10,6 +10,7 @@
  *    没有上一份报文时才记 `unknown`，但仍保存当前请求的结构与原文。
  */
 
+import { processRegistry } from "../core/kernel.ts"
 import type { CacheSample } from "../shared/cache.ts"
 import {
   diffRequests,
@@ -161,14 +162,9 @@ export function createDropTracker(
 /** 进程级追踪器；热重载与多 location 实例共用一份，避免切实例后丢「上一个」。 */
 const TRACKER_KEY = Symbol.for("compressed-context.drop-tracker")
 
-/** 输入：无；输出：进程级追踪器。预期：首次调用创建，之后复用。 */
+/** 输入：无；输出：进程级追踪器。预期：首次调用创建，之后复用（经内核单例入口）。 */
 export function dropTracker(): DropTracker {
-  const holder = globalThis as unknown as Record<symbol, DropTracker | undefined>
-  const existing = holder[TRACKER_KEY]
-  if (existing !== undefined) return existing
-  const created = createDropTracker()
-  holder[TRACKER_KEY] = created
-  return created
+  return processRegistry(TRACKER_KEY, () => createDropTracker())
 }
 
 /**

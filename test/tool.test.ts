@@ -141,7 +141,7 @@ async function setup(input: {
     attempts: 0,
   })
   if (input.format !== undefined) {
-    await input.storage.set("settings", { ...DEFAULT_SERVER_SETTINGS, summaryFormat: input.format } as unknown as Schema.Json)
+    await input.storage.set("settings", { ...DEFAULT_SERVER_SETTINGS, summaryFormat: input.format })
   }
   const cache = new Map<string, readonly MessageLike[]>([
     ["ses_a", [message("m1", "a".repeat(6_000))]],
@@ -220,7 +220,7 @@ describe("decompress tool", () => {
 
   it("工具关闭时 output 也带 error", async () => {
     const storage = createStorage()
-    await storage.set("settings", { ...DEFAULT_SERVER_SETTINGS, enableDecompressTool: false } as unknown as Schema.Json)
+    await storage.set("settings", { ...DEFAULT_SERVER_SETTINGS, enableDecompressTool: false })
     const execute = await setupDecompress(storage)
     const result = await execute({ block: "b1", full: false }, { sessionID: "ses_a" })
     expect(result.output.error).toContain("disabled")

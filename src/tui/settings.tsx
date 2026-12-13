@@ -91,10 +91,10 @@ export function SettingsCommand(props: {
   })
 
   /**
-   * 每个菜单项自己的处理。
+   * 每个菜单项自己的处理（穷举表：新增动作漏写处理器时编译期报错，不再静默无-op）。
    * 返回 true 表示已经在屏幕上打开了弹窗：调用方不要再重开列表，否则会把弹窗顶掉。
    */
-  const handlers: Partial<Record<SettingsAction, () => boolean | Promise<boolean>>> = {
+  const handlers: Record<SettingsAction, () => boolean | Promise<boolean>> = {
     show: async () => {
       await props.updateSettings((draft) => {
         draft.enabled = !draft.enabled
@@ -218,7 +218,7 @@ export function SettingsCommand(props: {
         ),
       })
       if (picked === undefined) return "back"
-      if ((await handlers[picked]?.()) === true) return "done"
+      if (await handlers[picked]()) return "done"
     }
   }
 

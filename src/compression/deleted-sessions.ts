@@ -6,17 +6,14 @@
  * 预期：删除后到达的 saveState / saveTranscript 直接跳过，避免把状态复活；
  *       进程重启后墓碑消失，由启动 GC 清理孤儿数据。
  */
+import { processRegistry } from "../core/kernel.ts"
+
 /** 进程级墓碑键；多 location 实例与热重载共用同一份墓碑，避免一处删除挡不住另一处迟到写入。 */
 const DELETED_KEY = Symbol.for("compressed-context.deleted-sessions")
 
-/** 输入：无；输出：进程级墓碑表。预期：首次调用创建，之后跨实例复用。 */
+/** 输入：无；输出：进程级墓碑表。预期：首次调用创建，之后跨实例复用（经内核单例入口）。 */
 function deletedMap(): Map<string, number> {
-  const holder = globalThis as unknown as Record<symbol, Map<string, number> | undefined>
-  const existing = holder[DELETED_KEY]
-  if (existing !== undefined) return existing
-  const created = new Map<string, number>()
-  holder[DELETED_KEY] = created
-  return created
+  return processRegistry(DELETED_KEY, () => new Map<string, number>())
 }
 
 /** 墓碑上限：超过后按插入顺序淘汰最老的。 */

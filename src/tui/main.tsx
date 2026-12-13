@@ -1,6 +1,4 @@
 import { Plugin } from "@opencode/plugin/tui"
-import type { Context } from "@opencode/plugin/tui/context"
-import { type Component } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 
 import { errorText } from "../shared/error-text.ts"
@@ -9,20 +7,9 @@ import { DEFAULT_SETTINGS, normalizeSettings, type Settings } from "../shared/se
 import { configFileLayers } from "./config-layers.ts"
 import { applySettingsMutation, snapshotSettings } from "./settings-draft.ts"
 import { maybePromptNativeCompaction } from "./native-compaction-dialog.ts"
-import { CachePanel, ModelPanel, Panel, SummaryPanel } from "./panel/panels.tsx"
-import { DropsCommand } from "./drops-command.tsx"
 import { DropsDialog } from "./panel/drops-dialog.tsx"
-import { DropsSection } from "./panel/drops.tsx"
-import { SettingsCommand } from "./settings.tsx"
+import { registerTuiSlots } from "./slots.tsx"
 import type { UpdateSettings } from "./types.ts"
-
-/** 侧栏分区组件共用的 props。 */
-interface SidebarPanelProps {
-  readonly context: Context
-  readonly sessionID: string
-  readonly settings: Settings
-  readonly updateSettings: UpdateSettings
-}
 
 export default Plugin.define({
   id: "compressed-context.tui",
@@ -68,22 +55,6 @@ export default Plugin.define({
       }
     }
 
-    // 三个分区各注册成独立 slot：宿主 sidebar.content 的 gap 负责分区之间的空行。
-    const panels: readonly Component<SidebarPanelProps>[] = [ModelPanel, Panel, CachePanel, SummaryPanel]
-    const disposePanels = panels.map((Section) =>
-      context.ui.slot({
-        append: "sidebar.content",
-        render: (input) => (
-          <Section
-            context={context}
-            sessionID={input.sessionID}
-            settings={settings}
-            updateSettings={updateSettings}
-          />
-        ),
-      }),
-    )
-
     // 缓存突变走阅读弹窗：点侧栏行预选该条，/cache-drops 打开最新一条。
     const openDrops = (sessionID: string, messageID?: string): void => {
       context.ui.dialog.show(() => (
@@ -96,39 +67,10 @@ export default Plugin.define({
       ))
       context.ui.dialog.set({ size: "xlarge", centered: true })
     }
-    disposePanels.push(
-      context.ui.slot({
-        append: "sidebar.content",
-        render: (input) => (
-          <DropsSection
-            context={context}
-            sessionID={input.sessionID}
-            settings={settings}
-            updateSettings={updateSettings}
-            onOpen={(messageID) => {
-              openDrops(input.sessionID, messageID)
-            }}
-          />
-        ),
-      }),
-    )
 
-    const disposeCommand = context.ui.slot({
-      append: "app",
-      render: () => <SettingsCommand context={context} settings={settings} updateSettings={updateSettings} />,
-    })
-    const disposeDropsCommand = context.ui.slot({
-      append: "app",
-      render: () => (
-        <DropsCommand
-          context={context}
-          settings={settings}
-          onOpen={(sessionID) => {
-            openDrops(sessionID)
-          }}
-        />
-      ),
-    })
+    // 侧栏分区与命令入口统一走槽位注册表（`slots.tsx`）：各分区是独立 slot，
+    // 宿主 sidebar.content 的 gap 负责分区之间的空行；新增槽位只改注册表一处。
+    const disposeSlots = registerTuiSlots(context, { settings, updateSettings, openDrops })
 
     // 等 UI 挂载后再弹；检测或弹窗失败都不阻塞插件启动。
     const promptTimer = setTimeout(() => {
@@ -138,9 +80,7 @@ export default Plugin.define({
     return () => {
       clearTimeout(promptTimer)
       offSettingsUpdated()
-      for (const dispose of disposePanels) dispose()
-      disposeCommand()
-      disposeDropsCommand()
+      for (const dispose of disposeSlots) dispose()
     }
   },
 })
