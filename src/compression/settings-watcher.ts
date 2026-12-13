@@ -135,8 +135,28 @@ export function watchConfigFiles(options: SettingsWatcherOptions): SettingsWatch
   }
 
   const watchers: FSWatcher[] = []
+  const attachedDirs = new Set<string>()
+  // 目标目录尚未存在时，记下其缺失目录名（如 `.opencode`），父目录捕获到该子目录创建后立刻补挂监听并核对指纹。
+  const pendingDirNames = new Set<string>()
   let timer: NodeJS.Timeout | undefined
   let pendingFile: string | undefined
+
+  const refreshPendingDirs = (): void => {
+    pendingDirNames.clear()
+    for (const targetDir of targetDirs) {
+      if (attachedDirs.has(targetDir)) continue
+      let current = targetDir
+      while (!existsSync(current)) {
+        const parent = dirname(current)
+        if (parent === current) break
+        if (existsSync(parent)) {
+          pendingDirNames.add(basename(current).toLowerCase())
+          break
+        }
+        current = parent
+      }
+    }
+  }
 
   const triggerChange = (): void => {
     timer = undefined
@@ -169,13 +189,16 @@ export function watchConfigFiles(options: SettingsWatcherOptions): SettingsWatch
     timer.unref()
   }
 
-  for (const dir of watchDirs) {
+  const attachWatchDir = (dir: string): void => {
+    if (attachedDirs.has(dir) || !existsSync(dir)) return
     try {
       const watcher = watch(dir, { persistent: false }, (_eventType, filename) => {
         const name = Buffer.isBuffer(filename) ? filename.toString("utf8") : filename
 
         if (name === null) {
-          // 平台未给出文件名时才兜底：异步核对指纹，只有真变了才触发。
+          // 平台未给出文件名时才兜底：补挂新出现的目标目录并异步核对指纹。
+          for (const targetDir of targetDirs) attachWatchDir(targetDir)
+          refreshPendingDirs()
           void (async () => {
             const changed = await collectChangedFiles([...targetFiles.keys()], fingerprints)
             for (const filePath of changed) scheduleIfExternal(filePath)
@@ -184,12 +207,27 @@ export function watchConfigFiles(options: SettingsWatcherOptions): SettingsWatch
         }
         if (name.length === 0) return
 
+        const lower = name.toLowerCase()
+        // 缺失的配置目录刚被创建（例如项目首次创建 `.opencode`）：补挂该目录监听，并检查里面是否已同时写入配置文件。
+        if (pendingDirNames.has(lower)) {
+          for (const targetDir of targetDirs) {
+            const existing = nearestExistingDir(targetDir)
+            if (existing !== undefined) attachWatchDir(existing)
+          }
+          refreshPendingDirs()
+          void (async () => {
+            const changed = await collectChangedFiles([...targetFiles.keys()], fingerprints)
+            for (const filePath of changed) scheduleIfExternal(filePath)
+          })()
+          return
+        }
+
         // 有具体文件名时先按 basename 排除无关文件（同目录其他写入直接放行）。
         // 通过后核对全部目标的指纹：多个配置层可能共用同一 basename，
         // 事件里的名字分不清是哪一层改的，只有指纹真变了的那层才触发。
         let nameMatched = false
         for (const fileName of targetFiles.values()) {
-          if (fileName.toLowerCase() === name.toLowerCase()) {
+          if (fileName.toLowerCase() === lower) {
             nameMatched = true
             break
           }
@@ -203,10 +241,14 @@ export function watchConfigFiles(options: SettingsWatcherOptions): SettingsWatch
       })
       guardWatcherError(watcher)
       watchers.push(watcher)
+      attachedDirs.add(dir)
     } catch {
       // 目录无权限或不支持监听时静默忽略，不崩溃
     }
   }
+
+  for (const dir of watchDirs) attachWatchDir(dir)
+  refreshPendingDirs()
 
   return {
     markSelfSaved(filePath: string): void {
