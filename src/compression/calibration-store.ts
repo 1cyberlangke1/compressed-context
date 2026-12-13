@@ -180,10 +180,12 @@ export function effectiveCoefsOf(state: CalibrationState): {
   readonly source: "learned" | "prior"
 } {
   const base = baseCoefsOf(state)
-  // 旧线性路径：maxRatio（历史最差低估比）× 安全因子 m 一起缩放，供按类别拆分沿用。
-  const ratio =
-    upperRatio(base.source === "learned" ? state.maxRatioLearned : state.maxRatioPrior) *
-    safetyFactorOf(state.safetyFactor)
+  // 旧线性路径：maxRatio（历史最差低估比）与安全因子 m 刻画的是同一次低估尖峰的两套上界，
+  // 取较大值即可保底不低估，不能相乘（相乘会把单次尖峰平方放大导致摘要预算误判）。
+  const ratio = Math.max(
+    upperRatio(base.source === "learned" ? state.maxRatioLearned : state.maxRatioPrior),
+    safetyFactorOf(state.safetyFactor),
+  )
   return { coefs: scaleCoefs(base.coefs, ratio), source: base.source }
 }
 

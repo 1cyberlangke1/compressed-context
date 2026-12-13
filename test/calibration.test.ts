@@ -582,4 +582,20 @@ describe("Batch 2B 四层上界估算", () => {
     expect(safetyFactorOf(0.5)).toBe(1)
     expect(safetyFactorOf(1.5)).toBe(1.5)
   })
+
+  it("effectiveCoefsOf 对 maxRatio 与 safetyFactor 取最大值而不平方放大", () => {
+    const buckets = asciiBuckets(80_000)
+    const priorPred = priceBuckets(buckets, DEFAULT_BUCKET_COEFS)
+    const spike = Math.round(priorPred * 10)
+    const spiked = applyObservation(DEFAULT_CALIBRATION, {
+      buckets,
+      realTokens: spike,
+      mediaTokens: 0,
+    })
+    const effective = effectiveCoefsOf(spiked).coefs
+    const scaledPred = priceBuckets(buckets, effective)
+    // 保底不低估，但不得因 maxRatio * safetyFactor 平方放大到 50x+。
+    expect(scaledPred).toBeGreaterThanOrEqual(spike)
+    expect(scaledPred).toBeLessThan(spike * 1.5)
+  })
 })
