@@ -230,6 +230,7 @@ export function CachePanel(props: {
         settings={props.settings}
         updateSettings={props.updateSettings}
         samples={data.cache()}
+        terminalWidth={props.context.renderer.width}
       />
     </Show>
   )

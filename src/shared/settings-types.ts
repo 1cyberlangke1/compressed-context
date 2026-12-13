@@ -37,6 +37,11 @@ export type SummaryFormat = (typeof SUMMARY_FORMATS)[number]
 
 export const DEFAULT_SUMMARY_FORMAT: SummaryFormat = SETTINGS_SPEC.summaryFormat.defaultValue
 
+/** 计费守护摆放方式的可选值；来自声明表的枚举元组。 */
+export const BILLING_GUARD_PLACEMENTS = SETTINGS_SPEC.billingGuardPlacement.values
+
+export type BillingGuardPlacement = (typeof BILLING_GUARD_PLACEMENTS)[number]
+
 /** 输入：任意值；输出：是否是合法摘要格式。 */
 export function isSummaryFormat(value: unknown): value is SummaryFormat {
   return typeof value === "string" && (SUMMARY_FORMATS as readonly string[]).includes(value)

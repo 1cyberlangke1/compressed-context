@@ -86,13 +86,13 @@ let capturedDialog: (() => JSX.Element) | undefined
 /** 面板发出的 RPC 调用；用于断言路由 location 是否随请求带上。 */
 const rpcCalls: { method: string; options: unknown }[] = []
 
-/** 输入：无；输出：Panel 需要的最小上下文。 */
-function fakeContext(input = 100): Context {
+/** 输入：token 基数 + 可选终端宽度；输出：Panel 需要的最小上下文。 */
+function fakeContext(input = 100, width?: number): Context {
   const samples = fakeSamples()
   const blocks = fakeBlocks()
   return {
     theme: fakeTheme(),
-    renderer: { height: 40 },
+    renderer: width === undefined ? { height: 40 } : { height: 40, width },
     location: { directory: "/work" },
     ui: {
       dialog: {
@@ -489,6 +489,26 @@ describe("Panel", () => {
         (value) => value.includes("上下文构成 (6%)") && value.includes("≈1.5k"),
       )
       expect(afterMeta).toContain("上下文构成 (6%)")
+    } finally {
+      app.renderer.destroy()
+    }
+  })
+
+  test("窄面板时缓存折线宽度随终端收窄", async () => {
+    const context = fakeContext(100, 30)
+    const settings: Settings = { ...DEFAULT_SETTINGS, locale: "zh" }
+    const app = await testRender(
+      () => (
+        <CachePanel context={context} sessionID="ses_a" settings={settings} updateSettings={async () => {}} />
+      ),
+      { width: 30, height: 40 },
+    )
+    app.renderer.start()
+    try {
+      const frame = await app.waitForFrame((value) => value.includes("折线图"))
+      const axis = frame.split("\n").find((line) => line.includes("0% └")) ?? ""
+      // 修复前固定 28 列；30 列终端按 30-16=14 列画底部轴线。
+      expect(axis.match(/─/g)?.length ?? 0).toBe(14)
     } finally {
       app.renderer.destroy()
     }

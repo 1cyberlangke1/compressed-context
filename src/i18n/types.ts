@@ -87,6 +87,32 @@ export interface Messages {
     }
   }
   readonly noData: string
+  /** 计费守护：费率时段、长上下文悬崖、缓存 TTL 与缓存丢失警告。 */
+  readonly billing: {
+    readonly title: string
+    /** 窗内标签（低谷/高峰）+ 规则名。 */
+    readonly offPeak: (label: string) => string
+    readonly peak: (label: string) => string
+    /** 窗外标签 + 规则名。 */
+    readonly standard: (label: string) => string
+    /** 距离下一次费率切换的倒计时（已格式化时长）。 */
+    readonly rateIn: (duration: string) => string
+    /** 悬崖未接近：规则名 + 当前估算 / 阈值。 */
+    readonly cliffOk: (label: string, estimated: string, threshold: string) => string
+    /** 悬崖临近：当前估算 / 阈值。 */
+    readonly cliffApproaching: (estimated: string, threshold: string) => string
+    /** 悬崖已跨：当前估算 / 阈值。 */
+    readonly cliffCrossed: (estimated: string, threshold: string) => string
+    /** 缓存剩余：时钟文本。 */
+    readonly cacheLeft: (clock: string) => string
+    readonly cacheExpiring: (clock: string) => string
+    readonly cacheExpired: string
+    readonly modelSwitched: string
+    readonly prefixChanged: string
+    /** 紧凑条短标签：悬崖已跨。 */
+    readonly shortCliff: string
+    readonly shortCache: string
+  }
   readonly command: {
     readonly title: string
     readonly description: string
@@ -247,6 +273,12 @@ export interface Messages {
     readonly cacheDropsMaxRecordsHint: string
     readonly cacheDropsMaxRecordsInvalid: string
     readonly cacheDropsIgnoreAppend: string
+    readonly billingGuardEnabled: string
+    readonly billingGuardPlacement: string
+    readonly billingGuardPlacementAuto: string
+    readonly billingGuardPlacementSidebar: string
+    readonly billingGuardPlacementFooter: string
+    readonly billingGuardPlacementBoth: string
     readonly submit: string
     readonly language: string
     readonly auto: string

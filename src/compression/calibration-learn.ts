@@ -135,18 +135,19 @@ export function applyObservation(state: CalibrationState, sample: CalibrationSam
   const coefs = state.coefs.slice()
   for (const i of active) coefs[i] = (coefs[i] ?? 0) + (gain[i] ?? 0) * residual
 
-  // 先算 gp = gain^T P（只用 active 行），再外积更新协方差并除以遗忘因子。
-  const gp = new Array<number>(DIM).fill(0)
+  // 协方差更新标准 RLS 公式：P_next = (P - K * (phi^T * P)) / lambda；
+  // 先算 phiP = phi^T P（只遍历 active 行），再做 K * phiP 外积，保证对称半正定且复杂度 O(|active| * DIM)。
+  const phiP = new Array<number>(DIM).fill(0)
   for (const k of active) {
-    const gk = gain[k] ?? 0
-    if (gk === 0) continue
-    for (let col = 0; col < DIM; col += 1) gp[col] = (gp[col] ?? 0) + gk * (p[k * DIM + col] ?? 0)
+    const pk = phi[k] ?? 0
+    if (pk === 0) continue
+    for (let col = 0; col < DIM; col += 1) phiP[col] = (phiP[col] ?? 0) + pk * (p[k * DIM + col] ?? 0)
   }
   const nextP = new Array<number>(DIM * DIM).fill(0)
   for (let row = 0; row < DIM; row += 1) {
-    const phiRow = phi[row] ?? 0
+    const gRow = gain[row] ?? 0
     for (let col = 0; col < DIM; col += 1) {
-      nextP[row * DIM + col] = ((p[row * DIM + col] ?? 0) - phiRow * (gp[col] ?? 0)) / FORGETTING
+      nextP[row * DIM + col] = ((p[row * DIM + col] ?? 0) - gRow * (phiP[col] ?? 0)) / FORGETTING
     }
   }
 

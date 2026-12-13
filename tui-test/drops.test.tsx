@@ -53,15 +53,33 @@ function drop(id: string, dropPp: number, before: string, after: string, withBre
   }
 }
 
-/** 输入：记录数组 + 设置 + 可选弹窗回调；输出：带 RPC 替身的 TUI 上下文。 */
+/** 测试里手动调用 keyboard factory 取命令列表模拟按键。 */
+type KeymapFactory = () => { readonly commands: readonly { readonly bind: string; readonly run: () => void }[] }
+const keymapFactories: KeymapFactory[] = []
+
+/** 输入：按键名；输出：无；预期：找到第一条绑定该键的命令并执行，找不到抛错让测试红。 */
+function runKeyCommand(bind: string): void {
+  for (const factory of keymapFactories) {
+    for (const command of factory().commands ?? []) {
+      if (command.bind === bind) {
+        command.run()
+        return
+      }
+    }
+  }
+  throw new Error(`key command missing: ${bind}`)
+}
+
+/** 输入：记录数组 + 设置 + 可选弹窗回调 + 终端宽度；输出：带 RPC 替身的 TUI 上下文。 */
 function fakeContext(
   drops: readonly CacheDrop[],
   settings: () => Settings,
   onDialogShow?: () => void,
+  width = 120,
 ): Context {
   return {
     theme: fakeTheme(),
-    renderer: { height: 40, width: 120 },
+    renderer: { height: 40, width },
     location: { directory: "/work" },
     ui: {
       dialog: {
@@ -73,7 +91,10 @@ function fakeContext(
       },
     },
     keymap: {
-      layer: () => {},
+      layer: (factory: KeymapFactory) => {
+        keymapFactories.push(factory)
+        return () => {}
+      },
     },
     data: {
       on: () => () => {},
@@ -264,11 +285,12 @@ describe("DropsSection", () => {
   })
 })
 
-/** 输入：记录 + 初始选中 id；输出：阅读弹窗内容 fixture。 */
+/** 输入：记录 + 初始选中 id + 终端宽度；输出：阅读弹窗内容 fixture。 */
 function DialogFixture(props: {
   readonly drops: readonly CacheDrop[]
   readonly initial?: string
   readonly onDialogShow?: () => void
+  readonly width?: number
 }) {
   const [settings] = createSignal<Settings>({
     ...DEFAULT_SETTINGS,
@@ -276,7 +298,7 @@ function DialogFixture(props: {
     cacheDropsEnabled: true,
     showCacheDrops: true,
   })
-  const context = fakeContext(props.drops, settings, props.onDialogShow)
+  const context = fakeContext(props.drops, settings, props.onDialogShow, props.width)
   return (
     <DropsDialog
       context={context}
@@ -482,6 +504,53 @@ describe("DropsDialog", () => {
       const detail = await app.waitForFrame((value) => value.includes(copy.drops.nodeTitle))
       expect(detail).toContain("hello world")
       expect(detail).toContain("messages/[0]/content")
+    } finally {
+      app.renderer.destroy()
+    }
+  })
+
+  test("键盘上下/j/k 移动选中、Enter 进完整对比、Esc 退回列表", async () => {
+    keymapFactories.length = 0
+    const drops = [
+      drop("m1", 20, "AAAA", "AAAB"),
+      drop("m2", 50, "CCCC", "CCCD"),
+      drop("m3", 30, "EEEE", "EEEG"),
+    ]
+    const app = await testRender(() => <DialogFixture drops={drops} initial="m3" />, { width: 120, height: 32 })
+    app.renderer.start()
+    try {
+      // 列表最新在上：初始选中 m3，详情显示 EEEE→EEEG 的断点。
+      await app.waitForFrame((value) => value.includes("+ G"))
+      runKeyCommand("down")
+      await app.waitForFrame((value) => value.includes("+ D"))
+      runKeyCommand("j")
+      await app.waitForFrame((value) => value.includes("+ B"))
+      // 已到最旧一条，再往下夹紧不动。
+      runKeyCommand("j")
+      expect(app.captureCharFrame()).toContain("+ B")
+      runKeyCommand("k")
+      await app.waitForFrame((value) => value.includes("+ D"))
+      runKeyCommand("up")
+      await app.waitForFrame((value) => value.includes("+ G"))
+
+      runKeyCommand("enter")
+      const compare = await app.waitForFrame((value) => value.includes(copy.drops.compareTitle))
+      expect(compare).toContain(copy.drops.prevColumn)
+      runKeyCommand("escape")
+      await app.waitForFrame((value) => value.includes(copy.drops.panelTitle))
+    } finally {
+      app.renderer.destroy()
+    }
+  })
+
+  test("窄终端时火花线封顶为 8 格", async () => {
+    const drops = Array.from({ length: 30 }, (_, index) => drop(`m${index.toString()}`, 10, "AAAA", "AABA"))
+    const app = await testRender(() => <DialogFixture drops={drops} width={30} />, { width: 30, height: 32 })
+    app.renderer.start()
+    try {
+      const frame = await app.waitForFrame((value) => value.includes(copy.drops.spark))
+      const line = frame.split("\n").find((value) => value.includes(copy.drops.spark)) ?? ""
+      expect(line.match(/[▁-█]/g)?.length ?? 0).toBe(8)
     } finally {
       app.renderer.destroy()
     }

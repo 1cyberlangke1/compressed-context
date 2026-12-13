@@ -370,17 +370,23 @@ describe("注册表穷举对账", () => {
     const names = [...source.matchAll(/defineTuiSlot\(\{\s*\n\s*name:\s*"([^"]+)"/g)].map((m) => m[1])
     expect(new Set(names).size).toBe(names.length)
     expect(names).toEqual([
+      "billing-guard-panel",
       "model-panel",
       "context-panel",
       "cache-panel",
       "summary-panel",
       "cache-drops-panel",
+      "billing-guard-footer",
       "settings-command",
       "cache-drops-command",
     ])
     const appends = [...source.matchAll(/append:\s*"([^"]+)"/g)].map((m) => m[1])
     for (const append of appends) {
-      expect(["sidebar.content", "app"]).toContain(append)
+      expect(["sidebar.content", "app", "prompt.footer.status"]).toContain(append)
+    }
+    const prepends = [...source.matchAll(/prepend:\s*"([^"]+)"/g)].map((m) => m[1])
+    for (const prepend of prepends) {
+      expect(["sidebar.content"]).toContain(prepend)
     }
     const main = readFileSync(join(srcRoot, "tui/main.tsx"), "utf8")
     expect(main).toContain("registerTuiSlots(context, { settings, updateSettings, openDrops })")

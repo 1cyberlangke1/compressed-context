@@ -13,6 +13,7 @@ import type { JSX } from "solid-js"
 
 import type { Settings } from "../shared/settings.ts"
 import { DropsCommand } from "./drops-command.tsx"
+import { BillingFooter, BillingPanel } from "./panel/billing.tsx"
 import { DropsSection } from "./panel/drops.tsx"
 import { CachePanel, ModelPanel, Panel, SummaryPanel } from "./panel/panels.tsx"
 import { SettingsCommand } from "./settings.tsx"
@@ -36,12 +37,28 @@ export interface AppSlotInput extends TuiSlotShared {
   readonly context: Context
 }
 
-/** 一条槽位声明：名称 + 挂载路径 + 渲染函数。 */
+/** 页脚槽位渲染入参：宿主给出的可选会话 ID（首页页脚可能没有会话）。 */
+export interface FooterSlotInput extends TuiSlotShared {
+  readonly context: Context
+  readonly sessionID: string | undefined
+}
+
+/** 一条槽位声明：名称 + 挂载路径（append/prepend）+ 渲染函数。 */
 export type TuiSlotDefinition =
   | {
       readonly name: string
       readonly append: "sidebar.content"
       readonly render: (input: SidebarSlotInput) => JSX.Element
+    }
+  | {
+      readonly name: string
+      readonly prepend: "sidebar.content"
+      readonly render: (input: SidebarSlotInput) => JSX.Element
+    }
+  | {
+      readonly name: string
+      readonly append: "prompt.footer.status"
+      readonly render: (input: FooterSlotInput) => JSX.Element
     }
   | {
       readonly name: string
@@ -66,9 +83,21 @@ export function defineTuiSlot<D extends TuiSlotDefinition>(definition: D): D {
  */
 export const TUI_SLOTS: readonly TuiSlotDefinition[] = [
   defineTuiSlot({
+    name: "billing-guard-panel",
+    prepend: "sidebar.content",
+    render: ({ context, sessionID, settings, updateSettings }: SidebarSlotInput) => (
+      <BillingPanel
+        context={context}
+        sessionID={sessionID}
+        settings={settings}
+        updateSettings={updateSettings}
+      />
+    ),
+  }),
+  defineTuiSlot({
     name: "model-panel",
     append: "sidebar.content",
-    render: ({ context, sessionID, settings, updateSettings }) => (
+    render: ({ context, sessionID, settings, updateSettings }: SidebarSlotInput) => (
       <ModelPanel
         context={context}
         sessionID={sessionID}
@@ -80,14 +109,14 @@ export const TUI_SLOTS: readonly TuiSlotDefinition[] = [
   defineTuiSlot({
     name: "context-panel",
     append: "sidebar.content",
-    render: ({ context, sessionID, settings, updateSettings }) => (
+    render: ({ context, sessionID, settings, updateSettings }: SidebarSlotInput) => (
       <Panel context={context} sessionID={sessionID} settings={settings} updateSettings={updateSettings} />
     ),
   }),
   defineTuiSlot({
     name: "cache-panel",
     append: "sidebar.content",
-    render: ({ context, sessionID, settings, updateSettings }) => (
+    render: ({ context, sessionID, settings, updateSettings }: SidebarSlotInput) => (
       <CachePanel
         context={context}
         sessionID={sessionID}
@@ -99,7 +128,7 @@ export const TUI_SLOTS: readonly TuiSlotDefinition[] = [
   defineTuiSlot({
     name: "summary-panel",
     append: "sidebar.content",
-    render: ({ context, sessionID, settings, updateSettings }) => (
+    render: ({ context, sessionID, settings, updateSettings }: SidebarSlotInput) => (
       <SummaryPanel
         context={context}
         sessionID={sessionID}
@@ -111,7 +140,7 @@ export const TUI_SLOTS: readonly TuiSlotDefinition[] = [
   defineTuiSlot({
     name: "cache-drops-panel",
     append: "sidebar.content",
-    render: ({ context, sessionID, settings, updateSettings, openDrops }) => (
+    render: ({ context, sessionID, settings, updateSettings, openDrops }: SidebarSlotInput) => (
       <DropsSection
         context={context}
         sessionID={sessionID}
@@ -124,16 +153,28 @@ export const TUI_SLOTS: readonly TuiSlotDefinition[] = [
     ),
   }),
   defineTuiSlot({
+    name: "billing-guard-footer",
+    append: "prompt.footer.status",
+    render: ({ context, sessionID, settings, updateSettings }: FooterSlotInput) => (
+      <BillingFooter
+        context={context}
+        sessionID={sessionID}
+        settings={settings}
+        updateSettings={updateSettings}
+      />
+    ),
+  }),
+  defineTuiSlot({
     name: "settings-command",
     append: "app",
-    render: ({ context, settings, updateSettings }) => (
+    render: ({ context, settings, updateSettings }: AppSlotInput) => (
       <SettingsCommand context={context} settings={settings} updateSettings={updateSettings} />
     ),
   }),
   defineTuiSlot({
     name: "cache-drops-command",
     append: "app",
-    render: ({ context, settings, openDrops }) => (
+    render: ({ context, settings, openDrops }: AppSlotInput) => (
       <DropsCommand
         context={context}
         settings={settings}
@@ -155,9 +196,21 @@ export function registerTuiSlots(
   shared: TuiSlotShared,
 ): readonly (() => void)[] {
   return TUI_SLOTS.map((definition) => {
+    if ("prepend" in definition) {
+      return context.ui.slot({
+        prepend: "sidebar.content",
+        render: (input) => definition.render({ context, sessionID: input.sessionID, ...shared }),
+      })
+    }
     if (definition.append === "sidebar.content") {
       return context.ui.slot({
         append: "sidebar.content",
+        render: (input) => definition.render({ context, sessionID: input.sessionID, ...shared }),
+      })
+    }
+    if (definition.append === "prompt.footer.status") {
+      return context.ui.slot({
+        append: "prompt.footer.status",
         render: (input) => definition.render({ context, sessionID: input.sessionID, ...shared }),
       })
     }

@@ -8,15 +8,21 @@
  */
 
 import type { Context } from "@opencode/plugin/tui/context"
-import { createMemo, createSignal, For, Show } from "solid-js"
+import type { ScrollBoxRenderable } from "@opentui/core"
+import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 
 import { resolveMessages } from "../../i18n/index.ts"
 import type { CacheDrop, CacheDropBodies } from "../../shared/cache-drops.ts"
+import { displayWidth } from "../../shared/display-width.ts"
 import { diffLines, type LineDiffRow } from "../../shared/line-diff.ts"
 import { prettyJsonLines } from "./drops-format.ts"
 
 /** 对比视图最多渲染多少行；超大报文只展示前面一段，避免终端卡死。 */
 const MAX_DIFF_ROWS = 4_000
+/** 虚拟滚动窗口的前后缓冲行数；只渲染可视区 ± 缓冲区，其余位置用等高占位盒撑住总高。 */
+const VIRTUAL_BUFFER = 4
+/** 轮询两栏 scrollTop 的间隔（毫秒）：原生滚轮滚动后同步虚拟窗口偏移。 */
+const SCROLL_POLL_MS = 80
 /** 行号栏宽度（含末尾空格）。 */
 const GUTTER = 5
 /** 宿主 xlarge 弹窗的固定宽度；超过终端宽度时按终端收窄。 */
@@ -66,15 +72,15 @@ export function DropCompare(props: {
   })
   const visibleRows = createMemo(() => rows().slice(0, MAX_DIFF_ROWS))
   /**
-   * 两栏各自最长行的码点宽度。
+   * 两栏各自最长行的显示列宽（CJK 双宽按 2 列计）。
    * 预期：行盒必须显式给宽；不给宽会被滚动视口拉伸成等宽，`scrollWidth` 等于视口，横向就没有可滚范围。
    */
   const columnContentWidth = createMemo(() => {
     let left = 1
     let right = 1
     for (const row of visibleRows()) {
-      if (row.left !== undefined) left = Math.max(left, Array.from(row.left.text).length)
-      if (row.right !== undefined) right = Math.max(right, Array.from(row.right.text).length)
+      if (row.left !== undefined) left = Math.max(left, displayWidth(row.left.text))
+      if (row.right !== undefined) right = Math.max(right, displayWidth(row.right.text))
     }
     return { left, right }
   })
@@ -109,24 +115,174 @@ export function DropCompare(props: {
     return row.right === undefined ? " " : "+"
   }
 
+  // ---- 虚拟滚动：两栏共享行偏移，只把可视窗口 ± 缓冲区的行真正渲染出来 ----
+  const [activePane, setActivePane] = createSignal<"left" | "right">("left")
+  const [offset, setOffset] = createSignal(0)
+  let leftBox: ScrollBoxRenderable | undefined
+  let rightBox: ScrollBoxRenderable | undefined
+
+  /** 输入：目标偏移；输出：夹紧到 [0, 总行-1] 的偏移。预期：空列表时恒 0。 */
+  const clampOffset = (target: number): number => {
+    const max = Math.max(0, visibleRows().length - 1)
+    return Math.min(max, Math.max(0, Math.floor(target)))
+  }
+  /** 把回调的偏移写回两栏原生 scrollTop（内容总高不变，数值直接对应行号）。 */
+  const syncScrollTops = (): void => {
+    const top = offset()
+    if (leftBox !== undefined) leftBox.scrollTop = top
+    if (rightBox !== undefined) rightBox.scrollTop = top
+  }
+  /** 输入：行数增量；输出：无。预期：移动共享偏移并同步两栏，Tab 切换的栏决定键盘作用对象。 */
+  const moveBy = (delta: number): void => {
+    setOffset(clampOffset(offset() + delta))
+    syncScrollTops()
+  }
+  /** 输入：目标行号；输出：无。预期：Home/End 跳转用，同样同步两栏。 */
+  const jumpTo = (target: number): void => {
+    setOffset(clampOffset(target))
+    syncScrollTops()
+  }
+
+  // 当前报文换了就回顶：left/right 来源变化时偏移与原生滚动一起归零。
+  createEffect(() => {
+    void leftSource()
+    void rightSource()
+    setOffset(0)
+    if (leftBox !== undefined) leftBox.scrollTop = 0
+    if (rightBox !== undefined) rightBox.scrollTop = 0
+  })
+  // 原生滚轮滚动不经过键盘层：轮询两栏 scrollTop，谁滚了就把共享偏移同步过去（另一栏数值不变、内容自动跟随）。
+  createEffect(() => {
+    const timer = setInterval(() => {
+      const tops = [leftBox?.scrollTop, rightBox?.scrollTop].flatMap((value) =>
+        value !== undefined && Number.isFinite(value) ? [Math.floor(value)] : [],
+      )
+      if (tops.length === 0) return
+      const target = Math.max(...tops)
+      if (Math.abs(target - offset()) >= 1) setOffset(clampOffset(target))
+    }, SCROLL_POLL_MS)
+    onCleanup(() => {
+      clearInterval(timer)
+    })
+  })
+
+  // Tab 两栏切换焦点（shift 未单独绑定，宿主同法）；方向键/j/k/翻页作用于当前栏的共享偏移。
+  props.context.keymap.layer(() => ({
+    mode: "global",
+    priority: 120,
+    commands: [
+      {
+        id: "compressed-context.drops-compare.tab",
+        title: props.copy.drops.compareTitle,
+        bind: "tab",
+        run() {
+          setActivePane((pane) => (pane === "left" ? "right" : "left"))
+        },
+      },
+      {
+        id: "compressed-context.drops-compare.up",
+        title: props.copy.drops.compareTitle,
+        bind: "up",
+        run() {
+          moveBy(-1)
+        },
+      },
+      {
+        id: "compressed-context.drops-compare.down",
+        title: props.copy.drops.compareTitle,
+        bind: "down",
+        run() {
+          moveBy(1)
+        },
+      },
+      {
+        id: "compressed-context.drops-compare.k",
+        title: props.copy.drops.compareTitle,
+        bind: "k",
+        run() {
+          moveBy(-1)
+        },
+      },
+      {
+        id: "compressed-context.drops-compare.j",
+        title: props.copy.drops.compareTitle,
+        bind: "j",
+        run() {
+          moveBy(1)
+        },
+      },
+      {
+        id: "compressed-context.drops-compare.pageup",
+        title: props.copy.drops.compareTitle,
+        bind: "pageup",
+        run() {
+          moveBy(-panelHeight())
+        },
+      },
+      {
+        id: "compressed-context.drops-compare.pagedown",
+        title: props.copy.drops.compareTitle,
+        bind: "pagedown",
+        run() {
+          moveBy(panelHeight())
+        },
+      },
+      {
+        id: "compressed-context.drops-compare.home",
+        title: props.copy.drops.compareTitle,
+        bind: "home",
+        run() {
+          jumpTo(0)
+        },
+      },
+      {
+        id: "compressed-context.drops-compare.end",
+        title: props.copy.drops.compareTitle,
+        bind: "end",
+        run() {
+          jumpTo(Number.MAX_SAFE_INTEGER)
+        },
+      },
+    ],
+  }))
+
+  /** 虚拟窗口起点：偏移往前留 VIRTUAL_BUFFER 行缓冲，再夹紧到开头。 */
+  const windowStart = createMemo(() => Math.max(0, clampOffset(offset()) - VIRTUAL_BUFFER))
+  /** 虚拟窗口终点（开区间）：起点 + 可视高度 + 两侧缓冲，封顶总行数。 */
+  const windowEnd = createMemo(() =>
+    Math.min(visibleRows().length, windowStart() + panelHeight() + VIRTUAL_BUFFER * 2),
+  )
+  /** 真正渲染的行切片；其余行靠上下占位盒等高撑住，scrollTop 与行号仍一一对应。 */
+  const windowRows = createMemo(() => visibleRows().slice(windowStart(), windowEnd()))
+  const topSpacer = createMemo(() => windowStart())
+  const bottomSpacer = createMemo(() => visibleRows().length - windowEnd())
+
   /** 输入：栏；输出：该栏的逐行元素。预期：行号 + 标记 + 内容都在同一个横向滚动区里，行宽按最长行显式声明。 */
   const Column = (input: { readonly side: "left" | "right" }) => {
     const contentWidth = createMemo(() =>
       input.side === "left" ? columnContentWidth().left : columnContentWidth().right,
     )
+    const rowWidth = createMemo(() => GUTTER + 1 + contentWidth())
     return (
       <scrollbox
+        ref={(box: ScrollBoxRenderable) => {
+          if (input.side === "left") leftBox = box
+          else rightBox = box
+        }}
         width={columnWidth()}
         height={panelHeight()}
         scrollX={true}
         scrollY={true}
-        focused={true}
+        focused={activePane() === input.side}
         flexShrink={0}
         contentOptions={{ width: "auto" }}
       >
-        <For each={visibleRows()}>
+        <Show when={topSpacer() > 0}>
+          <box height={topSpacer()} width={rowWidth()} flexShrink={0} />
+        </Show>
+        <For each={windowRows()}>
           {(row) => (
-            <box flexDirection="row" height={1} flexShrink={0} width={GUTTER + 1 + contentWidth()}>
+            <box flexDirection="row" height={1} flexShrink={0} width={rowWidth()}>
               <text fg={theme.text.muted} width={GUTTER} flexShrink={0} selectable={false}>
                 {lineNo(input.side === "left" ? row.left?.no : row.right?.no)}
               </text>
@@ -139,6 +295,9 @@ export function DropCompare(props: {
             </box>
           )}
         </For>
+        <Show when={bottomSpacer() > 0}>
+          <box height={bottomSpacer()} width={rowWidth()} flexShrink={0} />
+        </Show>
       </scrollbox>
     )
   }
@@ -170,13 +329,21 @@ export function DropCompare(props: {
         fallback={<text fg={theme.text.feedback.warning.base}>{props.copy.drops.fileMissing}</text>}
       >
         <box flexDirection="row" gap={1} height={1} flexShrink={0}>
-          <text fg={theme.text.feedback.success.base} width={columnWidth()} flexShrink={0}>
+          <text
+            fg={activePane() === "left" ? theme.text.feedback.success.base : theme.text.muted}
+            width={columnWidth()}
+            flexShrink={0}
+          >
             {props.copy.drops.prevColumn}
           </text>
           <text fg={theme.text.muted} width={1} flexShrink={0}>
             {"│"}
           </text>
-          <text fg={theme.text.feedback.success.base} width={columnWidth()} flexShrink={0}>
+          <text
+            fg={activePane() === "right" ? theme.text.feedback.success.base : theme.text.muted}
+            width={columnWidth()}
+            flexShrink={0}
+          >
             {props.copy.drops.curColumn}
           </text>
         </box>

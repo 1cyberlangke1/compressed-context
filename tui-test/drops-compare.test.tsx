@@ -29,6 +29,28 @@ function fakeTheme(): Context["theme"] {
     } as unknown as Context["theme"]
 }
 
+/** 测试里手动调用 keyboard factory 取命令列表模拟按键。 */
+type KeymapFactory = () => { readonly commands: readonly { readonly bind: string; readonly run: () => void }[] }
+const keymapFactories: KeymapFactory[] = []
+
+/** 输入：按键名；输出：无；预期：找到第一条绑定该键的命令并执行，找不到抛错让测试红。 */
+function runKeyCommand(bind: string): void {
+  for (const factory of keymapFactories) {
+    for (const command of factory().commands ?? []) {
+      if (command.bind === bind) {
+        command.run()
+        return
+      }
+    }
+  }
+  throw new Error(`key command missing: ${bind}`)
+}
+
+/** 输入：渲染节点；输出：该节点的 focused 状态（测试替身里可能读不到）。 */
+function focusedOf(box: ScrollBoxRenderable | undefined): boolean | undefined {
+  return (box as (ScrollBoxRenderable & { readonly focused?: boolean }) | undefined)?.focused
+}
+
 /** 输入：记录；输出：带 RPC 替身的 TUI 上下文。 */
 function fakeContext(drops: readonly CacheDrop[]): Context {
   return {
@@ -46,7 +68,10 @@ function fakeContext(drops: readonly CacheDrop[]): Context {
       on: () => () => {},
     },
     keymap: {
-      layer: () => {},
+      layer: (factory: KeymapFactory) => {
+        keymapFactories.push(factory)
+        return () => {}
+      },
     },
     client: {
       rpc: () => ({
@@ -278,6 +303,81 @@ describe("DropCompare", () => {
         const widest = Math.max(...column.content.getChildren().map((child) => child.width))
         expect(widest).toBeGreaterThan(column.viewport.width)
       }
+    } finally {
+      app.renderer.destroy()
+    }
+  })
+
+  test("大报文只渲染可视窗口行（虚拟滚动），渲染行数远小于总行数", async () => {
+    keymapFactories.length = 0
+    const lines = Array.from({ length: 200 }, (_, i) => `"k${i.toString()}": ${i.toString()}`)
+    const body = `{${lines.join(",\n")}}`
+    const app = await testRender(
+      () => (
+        <DropCompare
+          context={{ ...fakeContext([]), renderer: { height: 20, width: 120 } }}
+          sessionID="ses_a"
+          drop={drop("m2", { body, previousBody: body })}
+          copy={copy}
+          onBack={() => {}}
+        />
+      ),
+      { width: 120, height: 20 },
+    )
+    app.renderer.start()
+    try {
+      const frame = await app.waitForFrame((value) => value.includes('"k0"'))
+      expect(frame).not.toContain('"k150"')
+      const columns = collectScrollboxes(app.renderer.root).filter((box) => box.scrollX)
+      expect(columns.length).toBeGreaterThanOrEqual(2)
+      // 20 行终端的面板高 11，窗口 = 11 + 前后缓冲 8 = 19 行 + 底部占位盒，远小于 202 行全量。
+      for (const column of columns) {
+        expect(column.content.getChildren().length).toBeLessThan(40)
+      }
+    } finally {
+      app.renderer.destroy()
+    }
+  })
+
+  test("Tab 切换焦点栏、方向键与 End 移动虚拟窗口", async () => {
+    keymapFactories.length = 0
+    const lines = Array.from({ length: 200 }, (_, i) => `"k${i.toString()}": ${i.toString()}`)
+    const body = `{${lines.join(",\n")}}`
+    const app = await testRender(
+      () => (
+        <DropCompare
+          context={{ ...fakeContext([]), renderer: { height: 20, width: 120 } }}
+          sessionID="ses_a"
+          drop={drop("m2", { body, previousBody: body })}
+          copy={copy}
+          onBack={() => {}}
+        />
+      ),
+      { width: 120, height: 20 },
+    )
+    app.renderer.start()
+    try {
+      await app.waitForFrame((value) => value.includes('"k0"'))
+      const columns = collectScrollboxes(app.renderer.root).filter((box) => box.scrollX)
+      const left = columns[0]
+      const right = columns[1]
+      if (left === undefined || right === undefined) throw new Error("compare columns missing")
+      await app.waitForFrame(() => focusedOf(left) === true)
+      runKeyCommand("tab")
+      await app.waitForFrame(() => focusedOf(right) === true)
+      expect(focusedOf(left)).toBe(false)
+
+      for (let step = 0; step < 30; step += 1) runKeyCommand("down")
+      const moved = await app.waitForFrame((value) => value.includes('"k35"'))
+      expect(moved).toContain('"k35"')
+      expect(left.content.getChildren().length).toBeLessThan(40)
+
+      runKeyCommand("end")
+      const ended = await app.waitForFrame((value) => value.includes('"k199"'))
+      expect(ended).toContain('"k199"')
+
+      runKeyCommand("home")
+      await app.waitForFrame((value) => value.includes('"k0"'))
     } finally {
       app.renderer.destroy()
     }

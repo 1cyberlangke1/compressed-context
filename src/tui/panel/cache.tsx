@@ -54,6 +54,8 @@ export function CacheSection(props: {
   readonly settings: Settings
   readonly updateSettings: UpdateSettings
   readonly samples: readonly CacheSample[]
+  /** 终端列宽；缺失时按默认图宽渲染（测试替身可能不给宽度）。 */
+  readonly terminalWidth?: number | undefined
 }) {
   const chartColors = createMemo(() => ({
     success: themeHex(props.theme.text.feedback.success.base, FALLBACK_SUCCESS),
@@ -63,11 +65,20 @@ export function CacheSection(props: {
 
   const latestHit = createMemo(() => props.samples.at(-1)?.hitRate)
   const axis = chartAxis(CHART_HEIGHT)
+  /**
+   * 响应式图宽：按终端列宽扣掉纵轴标签（5）+ 分隔符（2）+ 侧栏内边距后夹紧；
+   * 宽屏封顶默认宽度，窄屏至少留 8 列绘图区，宽度缺失/非法时用默认宽度。
+   */
+  const chartWidth = createMemo(() => {
+    const width = props.terminalWidth
+    if (width === undefined || !Number.isFinite(width) || width <= 0) return CHART_WIDTH
+    return Math.max(8, Math.min(CHART_WIDTH, Math.floor(width) - 16))
+  })
   const chartRows = createMemo(() => {
     if (props.samples.length === 0) return []
     return renderBrailleChart(
       props.samples.map((sample) => sample.hitRate),
-      CHART_WIDTH,
+      chartWidth(),
       CHART_HEIGHT,
       (pct) => hitRateColor(pct, chartColors()),
       axis.gridRows,
@@ -138,9 +149,9 @@ export function CacheSection(props: {
                         )
                       }}
                     </For>
-                    <text fg={props.theme.text.muted}>{`  0% └${"─".repeat(CHART_WIDTH)}`}</text>
+                    <text fg={props.theme.text.muted}>{`  0% └${"─".repeat(chartWidth())}`}</text>
                     <text fg={props.theme.text.muted}>
-                      {`${" ".repeat(6)}${xAxisLabels(props.samples.length, CHART_WIDTH)}`}
+                      {`${" ".repeat(6)}${xAxisLabels(props.samples.length, chartWidth())}`}
                     </text>
                   </Show>
                 </Show>

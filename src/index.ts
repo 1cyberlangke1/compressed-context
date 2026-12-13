@@ -212,6 +212,12 @@ export default Plugin.define({
           await syncHttpHooks(settings.cacheDropsEnabled)
         },
       }),
+      // 计费守护是纯 TUI 展示功能（双槽渲染在 TUI 侧），服务端只在此声明归属键，
+      // 让设置变更分发与工具可见性派生能统一索引到该功能；无工具、无事件订阅。
+      defineFeature<ServerSettings>({
+        name: "billing-guard",
+        settingKey: "billingGuardEnabled",
+      }),
     ]
     const kernel = createKernel(features)
     // 摘要格式与缓存突变开关变化后立刻同步工具描述和 http 钩子挂载状态（统一走内核分发）。

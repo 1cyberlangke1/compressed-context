@@ -1,0 +1,99 @@
+/**
+ * 显示宽度工具：按终端列宽（含 CJK 双宽）计算与截断文本。
+ *
+ * 输入：任意字符串 + 目标列数。
+ * 输出：显示列宽、截断后的字符串与补齐后的字符串。
+ * 预期：CJK / 全角 / emoji 按 2 列计，组合字符与零宽字符按 0 列计；
+ *       截断不切断双宽字符的一半，超长时以省略号收尾；
+ *       本模块零运行时依赖，可被 shared 与 TUI 共同引用。
+ */
+
+/** 双宽码点区间（CJK、全角、韩文、emoji 等占 2 列的范围）。 */
+const WIDE_RANGES: readonly (readonly [number, number])[] = [
+  [0x1100, 0x115f],
+  [0x2329, 0x232a],
+  [0x2e80, 0x303e],
+  [0x3040, 0xa4cf],
+  [0xac00, 0xd7a3],
+  [0xf900, 0xfaff],
+  [0xfe10, 0xfe19],
+  [0xfe30, 0xfe6f],
+  [0xff00, 0xff60],
+  [0xffe0, 0xffe6],
+  [0x1f300, 0x1f64f],
+  [0x1f900, 0x1f9ff],
+  [0x20000, 0x3fffd],
+]
+
+/** 零宽码点区间（组合标记、变化选择符、零宽空格等占 0 列）。 */
+const ZERO_RANGES: readonly (readonly [number, number])[] = [
+  [0x0300, 0x036f],
+  [0x200b, 0x200f],
+  [0xfe00, 0xfe0f],
+]
+
+/** 输入：码点；输出：该码点是否落在任一区间内。 */
+function inRanges(code: number, ranges: readonly (readonly [number, number])[]): boolean {
+  for (const [low, high] of ranges) {
+    if (code >= low && code <= high) return true
+  }
+  return false
+}
+
+/**
+ * 输入：单个码点（code point）。
+ * 输出：0、1 或 2（该字符占的终端列数）。
+ * 预期：控制字符按 0 列计，避免把换行/制表符算进列宽。
+ */
+export function charDisplayWidth(code: number): number {
+  if (code < 0x20 || (code >= 0x7f && code < 0xa0)) return 0
+  if (inRanges(code, ZERO_RANGES)) return 0
+  if (inRanges(code, WIDE_RANGES)) return 2
+  return 1
+}
+
+/**
+ * 输入：任意字符串。
+ * 输出：字符串的显示列宽（CJK 按 2 列累加）。
+ * 预期：按码点迭代，代理对字符只计一次。
+ */
+export function displayWidth(text: string): number {
+  let width = 0
+  for (const char of text) {
+    width += charDisplayWidth(char.codePointAt(0) ?? 0)
+  }
+  return width
+}
+
+/**
+ * 输入：字符串 + 最大显示列数。
+ * 输出：显示宽度不超过上限的字符串；被截断时以 `…` 收尾（上限 ≥ 1 时）。
+ * 预期：不切断双宽字符；上限 < 1 时返回空串；未超长时原样返回。
+ */
+export function truncateDisplayWidth(text: string, maxWidth: number): string {
+  const limit = Math.floor(maxWidth)
+  if (!Number.isFinite(limit) || limit < 1) return ""
+  if (displayWidth(text) <= limit) return text
+  if (limit === 1) return "…"
+  let width = 0
+  let out = ""
+  for (const char of text) {
+    const charWidth = charDisplayWidth(char.codePointAt(0) ?? 0)
+    if (width + charWidth > limit - 1) break
+    out += char
+    width += charWidth
+  }
+  return `${out}…`
+}
+
+/**
+ * 输入：字符串 + 目标显示列数。
+ * 输出：用空格补齐到目标列宽的字符串（已超长时原样返回，不截断）。
+ * 预期：按显示列宽补齐，CJK 字符串不会因码点数少而对不齐。
+ */
+export function padEndDisplayWidth(text: string, targetWidth: number): string {
+  const width = displayWidth(text)
+  const target = Math.floor(targetWidth)
+  if (!Number.isFinite(target) || width >= target) return text
+  return text + " ".repeat(target - width)
+}

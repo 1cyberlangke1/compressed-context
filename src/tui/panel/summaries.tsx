@@ -264,7 +264,9 @@ export function SummarySection(props: {
               <box flexDirection="column" width="100%">
                 <For each={props.blocks}>
                 {(block) => {
-                  const meta = (): string => {
+                  // 每行各算一次并缓存：meta 与高度色在同一行被读多次（箭头/标题/副行），
+                  // 不备忘时每次重渲染都重跑 expandSourceIds 与 HSL 渐变。
+                  const meta = createMemo((): string => {
                     const parts: string[] = []
                     if (props.settings.showTimeline) parts.push(formatTimestamp(block.at))
                     // 按连续段分组：纯连续显示 #b1…#b8；带空洞显示 #b34…#b50 + #b52…#b77，不逐条铺开。
@@ -273,7 +275,8 @@ export function SummarySection(props: {
                       parts.push(props.copy.mergedJoined(formatSourceSegments(sources)))
                     }
                     return parts.join("  ")
-                  }
+                  })
+                  const color = createMemo(() => heightColor(block.height, maxHeight(), props.theme))
                   return (
                     <box flexDirection="column" width="100%">
                       <box
@@ -288,11 +291,11 @@ export function SummarySection(props: {
                           openSummary(block)
                         }}
                       >
-                        <text width={2} fg={heightColor(block.height, maxHeight(), props.theme)}>
+                        <text width={2} fg={color()}>
                           {hovered() === block.id ? (frame() === 0 ? "▸ " : " ▸") : "  "}
                         </text>
                         <text fg={props.theme.text.base} wrapMode="word" flexGrow={1}>
-                          <span style={{ fg: heightColor(block.height, maxHeight(), props.theme) }}>
+                          <span style={{ fg: color() }}>
                             <b>{`[T${block.tier.toString()}] {h${block.height.toString()}}`}</b>
                           </span>
                           <span style={{ fg: props.theme.text.muted }}>

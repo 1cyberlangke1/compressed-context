@@ -62,6 +62,8 @@ describe("initialSettings / normalizeSettings", () => {
       cacheDropsIgnoreAppend: false,
       cacheDropsExpanded: true,
       showCacheDrops: true,
+      billingGuardEnabled: true,
+      billingGuardPlacement: "auto",
     })
   })
 

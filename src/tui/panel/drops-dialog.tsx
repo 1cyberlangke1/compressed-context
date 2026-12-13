@@ -1,4 +1,5 @@
 import type { Context } from "@opencode/plugin/tui/context"
+import type { ScrollBoxRenderable } from "@opentui/core"
 import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 
 import { resolveMessages } from "../../i18n/index.ts"
@@ -16,6 +17,9 @@ export { NodeTextDialog } from "./drops-node-dialog.tsx"
 const MAX_LIST_ROWS = 6
 /** 列表最少行数；终端很矮时也保证能点两条。 */
 const MIN_LIST_ROWS = 3
+/** 火花线封顶：窄终端只留最近 N 条画火花，宽终端也封顶避免长行溢出。 */
+const MAX_SPARK_CHARS = 96
+const MIN_SPARK_CHARS = 8
 
 /** 输入：跌幅（百分点）；输出：火花线字符。预期：跌幅越大越实心。 */
 function barGlyph(dropPp: number): string {
@@ -87,6 +91,95 @@ export function DropsDialog(props: {
     if (list.length === 0) return undefined
     return list.find((drop) => drop.messageID === selected()) ?? list[0]
   })
+
+  let listBox: ScrollBoxRenderable | undefined
+
+  /**
+   * 输入：方向步数（正向下）。
+   * 输出：无。
+   * 预期：按当前选中位置夹紧移动，不越界也不绕圈；列表为空时无操作。
+   */
+  const moveSelection = (delta: number): void => {
+    const list = drops()
+    if (list.length === 0) return
+    const currentId = active()?.messageID
+    const index = Math.max(
+      0,
+      list.findIndex((drop) => drop.messageID === currentId),
+    )
+    const next = Math.min(list.length - 1, Math.max(0, index + delta))
+    const target = list[next]
+    if (target !== undefined) setSelected(target.messageID)
+  }
+
+  // 键盘移动选中时把选中行滚进列表可视区；鼠标点击选中同样生效（行已可见时是无操作滚动）。
+  createEffect(() => {
+    const id = active()?.messageID
+    if (id === undefined) return
+    try {
+      listBox?.scrollChildIntoView(`drops-row-${id}`)
+    } catch {
+      // 行不在列表里（数据刚刷新）时忽略，下次渲染会补上。
+    }
+  })
+
+  // 键盘导航层：↑/↓ 与 j/k 移动选中，Enter 打开完整对比；子视图打开时本层停用，esc 交回上一层处理。
+  props.context.keymap.layer(() => ({
+    mode: "global",
+    enabled: nodeView() === undefined && !comparing(),
+    priority: 90,
+    commands: [
+      {
+        id: "compressed-context.drops.up",
+        title: copy().drops.panelTitle,
+        bind: "up",
+        run() {
+          moveSelection(-1)
+        },
+      },
+      {
+        id: "compressed-context.drops.down",
+        title: copy().drops.panelTitle,
+        bind: "down",
+        run() {
+          moveSelection(1)
+        },
+      },
+      {
+        id: "compressed-context.drops.k",
+        title: copy().drops.panelTitle,
+        bind: "k",
+        run() {
+          moveSelection(-1)
+        },
+      },
+      {
+        id: "compressed-context.drops.j",
+        title: copy().drops.panelTitle,
+        bind: "j",
+        run() {
+          moveSelection(1)
+        },
+      },
+      {
+        id: "compressed-context.drops.open",
+        title: copy().drops.openCompare,
+        bind: "enter",
+        run() {
+          if (active() !== undefined) setComparing(true)
+        },
+      },
+    ],
+  }))
+
+  /** 火花线按终端宽度封顶：至少 MIN_SPARK_CHARS、至多 MAX_SPARK_CHARS；宽度缺失时用封顶值。 */
+  const sparkLimit = createMemo(() => {
+    const width = props.context.renderer.width
+    if (!Number.isFinite(width) || width <= 0) return MAX_SPARK_CHARS
+    return Math.max(MIN_SPARK_CHARS, Math.min(MAX_SPARK_CHARS, Math.floor(width) - 24))
+  })
+  /** 参与画火花的记录：最旧在左、最新在右；超限时只保留最近 sparkLimit 条。 */
+  const sparkDrops = createMemo(() => [...drops()].reverse().slice(-sparkLimit()))
 
   // 侧栏只下发元数据；完整报文在选中记录变化时单条读取，避免打开 TUI 时搬运全部大对象。
   createEffect(() => {
@@ -181,13 +274,21 @@ export function DropsDialog(props: {
         }
       >
         <box flexDirection="row" height={1}>
-          <For each={[...drops()].reverse()}>
+          <For each={sparkDrops()}>
             {(drop) => <text fg={barColor(drop.dropPp, theme)}>{barGlyph(drop.dropPp)}</text>}
           </For>
           <text fg={theme.text.muted}>{`  ${copy().drops.spark}`}</text>
         </box>
 
-        <scrollbox height={listHeight()} scrollY={true} width="100%" flexShrink={0}>
+        <scrollbox
+          ref={(box: ScrollBoxRenderable) => {
+            listBox = box
+          }}
+          height={listHeight()}
+          scrollY={true}
+          width="100%"
+          flexShrink={0}
+        >
           <For each={drops()}>
             {(drop) => {
               const isActive = () => active()?.messageID === drop.messageID
@@ -196,6 +297,7 @@ export function DropsDialog(props: {
               }
               return (
                 <box
+                  id={`drops-row-${drop.messageID}`}
                   flexDirection="row"
                   height={1}
                   gap={1}
@@ -232,7 +334,7 @@ export function DropsDialog(props: {
 
         <Show when={active()}>
           {(drop) => (
-            <scrollbox height={detailHeight()} scrollY={true} focused={true} width="100%" flexShrink={0}>
+            <scrollbox height={detailHeight()} scrollY={true} width="100%" flexShrink={0}>
               <DropDetail
                 context={props.context}
                 sessionID={props.sessionID}
