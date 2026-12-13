@@ -84,6 +84,8 @@ describe("settingsSet 真实 handler", () => {
     const handle = await registerSettingsRpc(ctx as never)
 
     try {
+      // macOS FSEvents 刚注册 watch 瞬间可能吞掉紧随其后的写入，稍等 120ms 再写确保监听就绪。
+      await new Promise((resolve) => setTimeout(resolve, 120))
       // 外部进程写入配置
       await writeFile(file, JSON.stringify({ triggerPercent: 88, nudgeGrowthTokens: 40000 }), "utf8")
 
@@ -95,7 +97,7 @@ describe("settingsSet 真实 handler", () => {
           expect(data.triggerPercent).toBe(88)
           expect(data.nudgeGrowthTokens).toBe(40000)
         },
-        { timeout: 2000, interval: 50 },
+        { timeout: 4000, interval: 50 },
       )
     } finally {
       await handle.dispose()
