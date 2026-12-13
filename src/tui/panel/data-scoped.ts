@@ -102,11 +102,14 @@ function cachedRequest<T>(
         cache.delete(key)
         cache.set(key, { at: Date.now(), value })
         trimCache(cache)
+      } else if (cache.get(key)?.inflight === inflight) {
+        // load 内部吞错返回 undefined 时必须清掉 inflight，避免后续永远命中已完结的 undefined Promise。
+        cache.delete(key)
       }
       return value
     })
     .catch(() => {
-      cache.delete(key)
+      if (cache.get(key)?.inflight === inflight) cache.delete(key)
       return undefined
     })
   cache.set(key, { at: entry?.at ?? 0, inflight })
