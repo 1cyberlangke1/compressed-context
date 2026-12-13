@@ -52,20 +52,6 @@ export function nudgeLabel(settings: Settings, copy: Messages): string {
   return settings.nudgeGrowthTokens === 0 ? copy.settings.off : formatTokens(settings.nudgeGrowthTokens)
 }
 
-/** 输入：设置；输出：计费守护摆放标签。 */
-export function billingGuardPlacementLabel(settings: Settings, copy: Messages): string {
-  switch (settings.billingGuardPlacement) {
-    case "sidebar":
-      return copy.settings.billingGuardPlacementSidebar
-    case "footer":
-      return copy.settings.billingGuardPlacementFooter
-    case "both":
-      return copy.settings.billingGuardPlacementBoth
-    case "auto":
-      return copy.settings.billingGuardPlacementAuto
-  }
-}
-
 /** 输入：设置；输出：当前摘要格式标签。 */
 export function summaryFormatLabel(settings: Settings, copy: Messages): string {
   if (settings.summaryFormat === "babel") return copy.settings.summaryFormatBabel
@@ -231,7 +217,6 @@ export function buildSettingsOptions(input: {
     enableCheckpointTreeTool: toggle("enableCheckpointTreeTool", copy.settings.enableCheckpointTreeTool),
     cacheDropsEnabled: toggle("cacheDropsEnabled", copy.settings.cacheDropsEnabled),
     cacheDropsIgnoreAppend: toggle("cacheDropsIgnoreAppend", copy.settings.cacheDropsIgnoreAppend),
-    billingGuardEnabled: toggle("billingGuardEnabled", copy.settings.billingGuardEnabled),
     blockPercent: {
       title: copy.settings.summaryBlockPercent,
       value: "blockPercent",
@@ -309,12 +294,6 @@ export function buildSettingsOptions(input: {
       title: copy.settings.language,
       value: "language",
       footer: localeLabel(settings, copy),
-      category: copy.settings.categories.interface,
-    },
-    billingGuardPlacement: {
-      title: copy.settings.billingGuardPlacement,
-      value: "billingGuardPlacement",
-      footer: billingGuardPlacementLabel(settings, copy),
       category: copy.settings.categories.interface,
     },
   }

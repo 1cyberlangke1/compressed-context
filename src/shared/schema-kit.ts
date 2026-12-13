@@ -695,22 +695,6 @@ export const SETTINGS_SPEC = {
     defaultValue: false,
     uiStateReason: "已关闭原生压缩提醒的一次性本地状态，关闭后不再弹出提示，不进设置菜单",
   }),
-  billingGuardEnabled: defineBooleanSetting("billingGuardEnabled", {
-    defaultValue: true,
-    server: true,
-    action: "billingGuardEnabled",
-    group: "switches",
-  }),
-  billingGuardPlacement: defineEnumSetting(
-    "billingGuardPlacement",
-    ["auto", "sidebar", "footer", "both"] as const,
-    {
-      defaultValue: "auto",
-      server: true,
-      action: "billingGuardPlacement",
-      group: "interface",
-    },
-  ),
 } as const
 
 /**

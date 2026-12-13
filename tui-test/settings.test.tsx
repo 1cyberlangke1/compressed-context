@@ -196,7 +196,6 @@ describe("SettingsCommand", () => {
         "showSummaries",
         "showCacheDrops",
         "language",
-        "billingGuardPlacement",
       ])
     } finally {
       app.renderer.destroy()

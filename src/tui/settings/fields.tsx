@@ -21,7 +21,6 @@ import {
   MIN_DECOMPRESS_INLINE_MAX,
   MIN_DECOMPRESS_TEMP_CAP,
   MIN_DECOMPRESS_TEMP_MAX_AGE_HOURS,
-  type BillingGuardPlacement,
   type LocaleSetting,
   type Settings,
   type SummaryFormat,
@@ -263,23 +262,6 @@ export function createGlobalFields(props: {
     })
   }
 
-  const openBillingPlacement = async (): Promise<void> => {
-    const picked = await props.context.ui.dialog.select<BillingGuardPlacement>({
-      title: copy().settings.billingGuardPlacement,
-      current: props.settings.billingGuardPlacement,
-      options: [
-        { title: copy().settings.billingGuardPlacementAuto, value: "auto" },
-        { title: copy().settings.billingGuardPlacementSidebar, value: "sidebar" },
-        { title: copy().settings.billingGuardPlacementFooter, value: "footer" },
-        { title: copy().settings.billingGuardPlacementBoth, value: "both" },
-      ],
-    })
-    if (picked === undefined) return
-    await props.updateSettings((draft) => {
-      draft.billingGuardPlacement = picked
-    })
-  }
-
   /** 输入：布尔设置键；输出：无；预期：翻转后重开菜单。 */
   const toggleSetting = async (key: ToggleSetting): Promise<void> => {
     await props.updateSettings((draft) => {
@@ -347,6 +329,5 @@ export function createGlobalFields(props: {
     openDecompressCap,
     openDecompressMaxAge,
     openLocale,
-    openBillingPlacement,
   }
 }

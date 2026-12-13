@@ -149,14 +149,6 @@ export function SettingsCommand(props: {
       await fields.toggleSetting("cacheDropsIgnoreAppend")
       return false
     },
-    billingGuardEnabled: async () => {
-      await fields.toggleSetting("billingGuardEnabled")
-      return false
-    },
-    billingGuardPlacement: async () => {
-      await fields.openBillingPlacement()
-      return false
-    },
     showCacheDrops: async () => {
       await fields.toggleSetting("showCacheDrops")
       return false

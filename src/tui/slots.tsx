@@ -13,7 +13,6 @@ import type { JSX } from "solid-js"
 
 import type { Settings } from "../shared/settings.ts"
 import { DropsCommand } from "./drops-command.tsx"
-import { BillingFooter, BillingPanel } from "./panel/billing.tsx"
 import { DropsSection } from "./panel/drops.tsx"
 import { CachePanel, ModelPanel, Panel, SummaryPanel } from "./panel/panels.tsx"
 import { SettingsCommand } from "./settings.tsx"
@@ -83,18 +82,6 @@ export function defineTuiSlot<D extends TuiSlotDefinition>(definition: D): D {
  */
 export const TUI_SLOTS: readonly TuiSlotDefinition[] = [
   defineTuiSlot({
-    name: "billing-guard-panel",
-    prepend: "sidebar.content",
-    render: ({ context, sessionID, settings, updateSettings }: SidebarSlotInput) => (
-      <BillingPanel
-        context={context}
-        sessionID={sessionID}
-        settings={settings}
-        updateSettings={updateSettings}
-      />
-    ),
-  }),
-  defineTuiSlot({
     name: "model-panel",
     append: "sidebar.content",
     render: ({ context, sessionID, settings, updateSettings }: SidebarSlotInput) => (
@@ -149,18 +136,6 @@ export const TUI_SLOTS: readonly TuiSlotDefinition[] = [
         onOpen={(messageID) => {
           openDrops(sessionID, messageID)
         }}
-      />
-    ),
-  }),
-  defineTuiSlot({
-    name: "billing-guard-footer",
-    append: "prompt.footer.status",
-    render: ({ context, sessionID, settings, updateSettings }: FooterSlotInput) => (
-      <BillingFooter
-        context={context}
-        sessionID={sessionID}
-        settings={settings}
-        updateSettings={updateSettings}
       />
     ),
   }),

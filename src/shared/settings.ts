@@ -16,7 +16,6 @@ export type {
   LocaleSetting,
   SummaryLanguage,
   SummaryFormat,
-  BillingGuardPlacement,
   ContextLimit,
   CompressionSettings,
   ModelOverrideField,
@@ -30,7 +29,6 @@ export {
   LOCALE_SETTINGS,
   SUMMARY_LANGUAGES,
   SUMMARY_FORMATS,
-  BILLING_GUARD_PLACEMENTS,
   DEFAULT_SUMMARY_FORMAT,
   isSummaryFormat,
   MODEL_OVERRIDE_FIELDS,
@@ -88,8 +86,6 @@ export {
   DEFAULT_SHOW_CACHE_DROPS,
   DEFAULT_CACHE_DROPS_ENABLED,
   DEFAULT_CACHE_DROPS_IGNORE_APPEND,
-  DEFAULT_BILLING_GUARD_ENABLED,
-  DEFAULT_BILLING_GUARD_PLACEMENT,
   DEFAULT_SETTINGS,
 } from "./settings-defaults.ts"
 

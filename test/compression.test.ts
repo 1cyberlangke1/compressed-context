@@ -371,8 +371,6 @@ describe("服务端设置", () => {
       cacheDropsThreshold: 10,
       cacheDropsMaxRecords: 100,
       cacheDropsIgnoreAppend: false,
-      billingGuardEnabled: true,
-      billingGuardPlacement: "auto",
     })
     expect(
       parseServerSettings({
@@ -405,8 +403,6 @@ describe("服务端设置", () => {
       cacheDropsThreshold: 10,
       cacheDropsMaxRecords: 100,
       cacheDropsIgnoreAppend: false,
-      billingGuardEnabled: true,
-      billingGuardPlacement: "auto",
     })
     expect(parseServerSettings({ triggerPercent: 59 })).toBeUndefined()
     expect(parseServerSettings({ triggerPercent: 96 })).toBeUndefined()

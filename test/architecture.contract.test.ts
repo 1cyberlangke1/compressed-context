@@ -370,13 +370,11 @@ describe("注册表穷举对账", () => {
     const names = [...source.matchAll(/defineTuiSlot\(\{\s*\n\s*name:\s*"([^"]+)"/g)].map((m) => m[1])
     expect(new Set(names).size).toBe(names.length)
     expect(names).toEqual([
-      "billing-guard-panel",
       "model-panel",
       "context-panel",
       "cache-panel",
       "summary-panel",
       "cache-drops-panel",
-      "billing-guard-footer",
       "settings-command",
       "cache-drops-command",
     ])

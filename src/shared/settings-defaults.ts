@@ -100,9 +100,5 @@ export const DEFAULT_CACHE_DROPS_ENABLED = SETTINGS_SPEC.cacheDropsEnabled.defau
 /** 是否忽略「仅追加」造成的突变；默认关闭，默认仍完整记录。 */
 export const DEFAULT_CACHE_DROPS_IGNORE_APPEND = SETTINGS_SPEC.cacheDropsIgnoreAppend.defaultValue
 
-/** 计费守护开关与摆放（默认开启、自动摆放）。 */
-export const DEFAULT_BILLING_GUARD_ENABLED = SETTINGS_SPEC.billingGuardEnabled.defaultValue
-export const DEFAULT_BILLING_GUARD_PLACEMENT = SETTINGS_SPEC.billingGuardPlacement.defaultValue
-
 /** 全表默认值：声明派生 + 空的按模型覆盖容器。 */
 export const DEFAULT_SETTINGS: Settings = { ...settingsDefaults(SETTINGS_SPEC), models: {} }

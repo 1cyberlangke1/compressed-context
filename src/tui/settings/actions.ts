@@ -17,7 +17,6 @@ export const SETTINGS_ACTIONS = [
   "enableCheckpointTreeTool",
   "cacheDropsEnabled",
   "cacheDropsIgnoreAppend",
-  "billingGuardEnabled",
   "blockPercent",
   "totalPercent",
   "recentT1Blocks",
@@ -37,7 +36,6 @@ export const SETTINGS_ACTIONS = [
   "decompressTempMaxAgeHours",
   "decompressShowTokens",
   "language",
-  "billingGuardPlacement",
 ] as const
 
 export type SettingsAction = (typeof SETTINGS_ACTIONS)[number]
@@ -67,7 +65,6 @@ export const ACTION_GROUPS: Record<SettingsAction, SettingsGroup> = {
   enableCheckpointTreeTool: "switches",
   cacheDropsEnabled: "switches",
   cacheDropsIgnoreAppend: "switches",
-  billingGuardEnabled: "switches",
   cacheDropsThreshold: "defaults",
   cacheDropsMaxRecords: "defaults",
   show: "interface",
@@ -80,5 +77,4 @@ export const ACTION_GROUPS: Record<SettingsAction, SettingsGroup> = {
   decompressTempCap: "decompress",
   decompressTempMaxAgeHours: "decompress",
   decompressShowTokens: "decompress",
-  billingGuardPlacement: "interface",
 }
