@@ -1,6 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
 
 import { formatTokens } from "../shared/format.ts"
+import { stringify, toolInput, toolResult, toolResultText } from "../shared/parts.ts"
 import { resolveForModel, type SummaryFormat } from "../shared/settings.ts"
 import {
   contentCategories,
@@ -15,11 +16,11 @@ import { calibrationCoefs } from "./calibration.ts"
 import { isCompactionInFlight } from "./inflight.ts"
 import { eligibleMessages, type MessageLike } from "./select.ts"
 import { isSubagentSession } from "./session-role.ts"
+import type { ContentPartLike } from "./select.ts"
 import { loadServerSettings, type ServerSettings } from "./settings.ts"
-import { PENDING_TIMEOUT_MS, type State } from "./state.ts"
+import { loadState, PENDING_TIMEOUT_MS, type State } from "./state.ts"
 import { stateStore } from "./state-store.ts"
 import type { ModelRefLike } from "./summarize.ts"
-import { buildTranscript } from "./transcript.ts"
 import { MIN_SOURCE_CHARS } from "./validate.ts"
 import { resolveLimit } from "./window-limit.ts"
 
@@ -33,6 +34,69 @@ function blockedByPending(state: State): boolean {
     return marked === undefined || Date.now() - marked < PENDING_TIMEOUT_MS
   }
   return false
+}
+
+/** transcript 里工具结果的截断上限（字符数），与 buildTranscript 口径一致。 */
+const TOOL_RESULT_MAX = 2_000
+/** transcript 里工具入参的截断上限（字符数），与 buildTranscript 口径一致。 */
+const TOOL_INPUT_MAX = 500
+/** 截断时追加的省略标记长度：`…[truncated]`。 */
+const TRUNCATED_SUFFIX_CHARS = "…[truncated]".length
+
+/** 输入：原始长度与上限；输出：截断后实际拼进 transcript 的字符数。 */
+function cappedChars(length: number, max: number): number {
+  return length <= max ? length : max + TRUNCATED_SUFFIX_CHARS
+}
+
+/** 输入：单条消息的渲染长度估算；输出：字符数（与 buildTranscript 的渲染前缀对齐到字面）。 */
+function renderedChars(message: MessageLike): number {
+  let total = 0
+  const textPrefix = message.role === "user" ? "[User]\n".length : 0
+  if (typeof message.text === "string" && message.text.length > 0) total += textPrefix + message.text.length
+  const content: readonly ContentPartLike[] = Array.isArray(message.content) ? message.content : []
+  for (const part of content) {
+    if (part.type === "text") {
+      const text = part.text ?? ""
+      if (text.length > 0) total += textPrefix + text.length
+      continue
+    }
+    if (part.type === "tool") {
+      const name = part.name ?? "?"
+      total += `[Tool call ${name}] `.length + cappedChars(stringify(toolInput(part)).length, TOOL_INPUT_MAX)
+      total += 1 + `[Tool result ${name}] `.length + cappedChars(toolResultText(toolResult(part)).length, TOOL_RESULT_MAX)
+      continue
+    }
+    if (part.type === "tool-call") {
+      total += `[Tool call ${part.name ?? "?"}] `.length + cappedChars(stringify(toolInput(part)).length, TOOL_INPUT_MAX)
+      continue
+    }
+    if (part.type === "tool-result") {
+      total += `[Tool result ${part.name ?? "?"}] `.length + cappedChars(toolResultText(toolResult(part)).length, TOOL_RESULT_MAX)
+    }
+  }
+  return total
+}
+
+/**
+ * 输入：可压缩消息 + 最小字符数阈值（默认 MIN_SOURCE_CHARS）。
+ * 输出：消息拼成 transcript 后是否能达到阈值。
+ * 预期：只累加各段长度并在达标时提前返回，不构建/拼接整份 transcript 字符串；
+ *       工具入参/结果按与 buildTranscript 相同的上限截断计数，口径一致。
+ */
+export function hasMinSourceChars(
+  messages: readonly MessageLike[],
+  minChars: number = MIN_SOURCE_CHARS,
+): boolean {
+  let total = 0
+  let counted = 0
+  for (const message of messages) {
+    const chars = renderedChars(message)
+    if (chars === 0) continue
+    total += chars + (counted > 0 ? 2 : 0)
+    counted += 1
+    if (total >= minChars) return true
+  }
+  return total >= minChars
 }
 
 /**
@@ -159,6 +223,11 @@ export async function maybeNudge(input: NudgeInput): Promise<string | undefined>
     // 请求尾部已经是同一条提醒：宿主重放或 synthetic 已合入时不再追加。
     if (lastMessageIsNudge(input.messages)) return undefined
 
+    // 无锁预读：pending/phase 命中直接跳过，连分类扫描与 transcript 检查都不做。
+    // 这是优化短路，快照可能陈旧（≤ 缓存 TTL），事务内会再次权威判定。
+    const preState = await loadState(input.ctx.storage, input.sessionID)
+    if (blockedByPending(preState) || preState.phase !== undefined) return undefined
+
     // 只看会增长的内容（工具定义 + 工具结果 + 文本 + 媒体），不拿整段 prompt 做减法。
     const categories =
       input.categories ??
@@ -167,8 +236,18 @@ export async function maybeNudge(input: NudgeInput): Promise<string | undefined>
         input.coefs ?? (await calibrationCoefs(input.ctx.storage, input.model)),
       )
     const total = contentCategories(categories)
+
+    // 基线已建立且本轮增长未达阈值：步增长不足直接返回，不抢会话锁、也不做转录检查。
+    if (
+      preState.nudgeBaselineTokens !== undefined &&
+      total >= preState.nudgeBaselineTokens &&
+      total - preState.nudgeBaselineTokens < settings.nudgeGrowthTokens
+    ) {
+      return undefined
+    }
+
     const eligible = eligibleMessages(input.messages)
-    const canEmit = eligible.length > 0 && buildTranscript(eligible).length >= MIN_SOURCE_CHARS
+    const canEmit = eligible.length > 0 && hasMinSourceChars(eligible)
 
     // 测量在锁外完成；基线比较和写入必须在同一事务里，否则并发请求会重复提醒。
     const outcome = await stateStore(input.ctx.storage).transact<

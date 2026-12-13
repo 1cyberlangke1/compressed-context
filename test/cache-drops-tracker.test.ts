@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { createDropTracker, planCacheDrop } from "../src/compression/cache-drops.ts"
+import { createDropTracker, MAX_TRACKER_BYTES, planCacheDrop } from "../src/compression/cache-drops.ts"
 import type { CacheSample } from "../src/shared/cache.ts"
 
 /** 输入：命中率与 id；输出：缓存样本；用于构造相邻两条样本。 */
@@ -53,6 +53,32 @@ describe("DropTracker", () => {
     const long = "x".repeat(8 * 1024 * 1024 + 1)
     tracker.capture("s1", { body: long, at: 1, kind: "primary" })
     expect(tracker.consume("s1", "msg_1").current?.body.length).toBe(long.length)
+  })
+
+  it("总字节超过 16MB 时淘汰最旧报文，保留最新", () => {
+    const tracker = createDropTracker()
+    const nineMb = 9 * 1024 * 1024
+    const first = "a".repeat(nineMb)
+    const second = "b".repeat(nineMb)
+
+    tracker.capture("s1", { body: first, at: 1, kind: "primary" })
+    tracker.consume("s1", "m1")
+    tracker.capture("s2", { body: second, at: 2, kind: "primary" })
+    tracker.consume("s2", "m2")
+
+    // 两份合计 18MB 超上限：最旧的 s1 应被淘汰，只剩 s2 的 9MB。
+    expect(tracker.totalBytes()).toBeLessThanOrEqual(MAX_TRACKER_BYTES)
+    expect(tracker.totalBytes()).toBe(nineMb)
+    expect(tracker.consume("s2", "m3").previous?.body).toBe(second)
+    expect(tracker.consume("s1", "m4").previous).toBeUndefined()
+  })
+
+  it("单条报文超过 16MB 上限时同样被淘汰（硬顶）", () => {
+    const tracker = createDropTracker()
+    const huge = "c".repeat(MAX_TRACKER_BYTES + 1)
+    tracker.capture("s1", { body: huge, at: 1, kind: "primary" })
+    expect(tracker.totalBytes()).toBe(0)
+    expect(tracker.consume("s1", "m1").current).toBeUndefined()
   })
 
   it("clearPending 只丢弃没等到 usage 的报文，保留上一份用于跨回合对比", () => {

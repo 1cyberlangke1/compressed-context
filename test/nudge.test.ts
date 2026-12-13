@@ -6,7 +6,7 @@ import type { Plugin } from "@opencode/plugin"
 import { describe, expect, it } from "vitest"
 
 import { buildNudgeText, maybeNudge } from "../src/compression/auto.ts"
-import { NUDGE_PREFIX } from "../src/compression/nudge.ts"
+import { hasMinSourceChars, NUDGE_PREFIX } from "../src/compression/nudge.ts"
 import { DEFAULT_SERVER_SETTINGS, loadServerSettings } from "../src/compression/settings.ts"
 import { loadState, saveState, type Block, type StorageLike } from "../src/compression/state.ts"
 import type { MessageLike } from "../src/compression/select.ts"
@@ -460,6 +460,36 @@ describe("主动压缩提醒", () => {
   })
 })
 
+
+describe("hasMinSourceChars 最小字符数检查", () => {
+  it("纯文本达到 MIN_SOURCE_CHARS 时为 true，未达到时为 false", () => {
+    const enough: MessageLike[] = [
+      { id: "m0", role: "user", content: [{ type: "text", text: "start" }] },
+      { id: "m1", role: "assistant", content: [{ type: "text", text: "x".repeat(6_000) }] },
+    ]
+    expect(hasMinSourceChars(enough)).toBe(true)
+
+    const short: MessageLike[] = [
+      { id: "m0", role: "user", content: [{ type: "text", text: "start" }] },
+      { id: "m1", role: "assistant", content: [{ type: "text", text: "x".repeat(100) }] },
+    ]
+    expect(hasMinSourceChars(short)).toBe(false)
+  })
+
+  it("单个超长工具结果按 transcript 截断口径计数，不因原始长度误判达标", () => {
+    const messages: MessageLike[] = [
+      {
+        id: "m1",
+        role: "assistant",
+        content: [{ type: "tool-result", name: "read", result: { type: "text", value: "r".repeat(8_000) } }],
+      },
+    ]
+    // transcript 只保留 2000 字符工具结果 + 前缀，远低于 5000 下限。
+    expect(hasMinSourceChars(messages)).toBe(false)
+    // 给一个更低的阈值时应达标（仍按截断后长度算）。
+    expect(hasMinSourceChars(messages, 1_000)).toBe(true)
+  })
+})
 
 describe("提醒去重", () => {
   it("请求最后一条已经是本插件的提醒时不再追加，也不改状态", async () => {

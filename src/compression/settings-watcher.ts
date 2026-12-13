@@ -1,4 +1,5 @@
-import { existsSync, watch, type FSWatcher } from "node:fs"
+import { existsSync, statSync, watch, type FSWatcher } from "node:fs"
+import { stat } from "node:fs/promises"
 import { basename, dirname, resolve } from "node:path"
 
 /** 默认文件变更防抖时间（毫秒）。 */
@@ -25,6 +26,69 @@ export interface SettingsWatcher {
   dispose(): void
 }
 
+/**
+ * 输入：stat 结果（mtimeMs + size）。
+ * 输出：指纹字符串。
+ * 预期：同一文件未被写入时指纹不变；写入后 mtimeMs 或 size 至少一项变化。
+ */
+export function statFingerprint(stats: { readonly mtimeMs: number; readonly size: number }): string {
+  return `${stats.mtimeMs.toString()}:${stats.size.toString()}`
+}
+
+/**
+ * 输入：上次指纹与本次指纹（stat 失败时本次为 undefined）。
+ * 输出：文件是否真的变了。
+ * 预期：两者都存在且相等 → 未变；本次不存在但上次存在 → 删除也算变化；
+ *       上次不存在、本次出现 → 变化；两者皆无 → 未变。
+ */
+export function fingerprintChanged(
+  previous: string | undefined,
+  current: string | undefined,
+): boolean {
+  if (previous === current) return false
+  if (previous === undefined && current === undefined) return false
+  return true
+}
+
+/**
+ * 输入：文件路径列表 + 上次指纹表（会被原地更新）。
+ * 输出：指纹确实变化了的文件路径列表。
+ * 预期：异步 stat 逐个比对 (mtimeMs, size)；未变化的文件不出现在结果里，
+ *       避免目录里无关文件变动（filename 为 null 的平台）触发重载风暴。
+ */
+export async function collectChangedFiles(
+  paths: readonly string[],
+  fingerprints: Map<string, string>,
+): Promise<string[]> {
+  const changed: string[] = []
+  for (const filePath of paths) {
+    let current: string | undefined
+    try {
+      current = statFingerprint(await stat(filePath))
+    } catch {
+      current = undefined
+    }
+    const previous = fingerprints.get(filePath)
+    if (!fingerprintChanged(previous, current)) continue
+    if (current === undefined) fingerprints.delete(filePath)
+    else fingerprints.set(filePath, current)
+    changed.push(filePath)
+  }
+  return changed
+}
+
+/**
+ * 输入：一个 FSWatcher。
+ * 输出：无。
+ * 预期：挂上 error 监听吞掉文件系统错误，避免监听器错误冒泡打挂宿主；
+ *       错误后 watcher 由 dispose 统一关闭，不做自动重挂（上层重启时重建）。
+ */
+export function guardWatcherError(watcher: FSWatcher): void {
+  watcher.on("error", () => {
+    // best effort：监听失败只意味着这次外部变更可能漏检，不影响主流程。
+  })
+}
+
 function nearestExistingDir(dir: string): string | undefined {
   let current = resolve(dir)
   for (;;) {
@@ -42,8 +106,9 @@ function nearestExistingDir(dir: string): string | undefined {
  * 输出：带有 markSelfSaved 与 dispose 的监听句柄。
  * 预期：
  *   1. 提取所有目标文件的 dirname 去重，在存在的目录（或最近的已存在父目录）上挂载 fs.watch。
- *   2. 匹配 basename 或新创建的子目录，防抖合并多次系统事件（如重命名、多次写入）。
- *   3. 过滤本进程 markSelfSaved 的事件，避免自回环。
+ *   2. filename 是具体名字时只认目标 basename，无关文件直接忽略；
+ *      filename 为 null 时才用异步 stat 指纹逐个核对（且只认指纹真变了的）。
+ *   3. 过滤本进程 markSelfSaved 的事件，避免自回环；过期标记随用随清，集合保持有界。
  */
 export function watchConfigFiles(options: SettingsWatcherOptions): SettingsWatcher {
   const debounceMs = options.debounceMs ?? DEFAULT_DEBOUNCE_MS
@@ -51,6 +116,8 @@ export function watchConfigFiles(options: SettingsWatcherOptions): SettingsWatch
   const targetDirs = new Set<string>()
   const watchDirs = new Set<string>()
   const selfSavedAt = new Map<string, number>()
+  // 启动时同步取一次指纹作为基线（只在构造时发生一次）；热路径全部走异步 stat。
+  const fingerprints = new Map<string, string>()
 
   for (const file of options.files) {
     const fullPath = resolve(file)
@@ -60,6 +127,11 @@ export function watchConfigFiles(options: SettingsWatcherOptions): SettingsWatch
     targetDirs.add(dir)
     const existing = nearestExistingDir(dir)
     if (existing !== undefined) watchDirs.add(existing)
+    try {
+      fingerprints.set(fullPath, statFingerprint(statSync(fullPath)))
+    } catch {
+      // 文件尚不存在：无基线指纹，首次出现即视为变化。
+    }
   }
 
   const watchers: FSWatcher[] = []
@@ -74,42 +146,62 @@ export function watchConfigFiles(options: SettingsWatcherOptions): SettingsWatch
     void options.onChange(file)
   }
 
+  /** 输入：当前时间；输出：无；预期：删掉已过 self-saved 有效期的标记，让集合有界。 */
+  const pruneSelfSaved = (now: number): void => {
+    for (const [key, savedAt] of selfSavedAt) {
+      if (now - savedAt >= SELF_SAVED_TTL_MS) selfSavedAt.delete(key)
+    }
+  }
+
+  /**
+   * 输入：已确认变化的目标文件；输出：无。
+   * 预期：本进程刚写过就更新基线指纹后丢弃；否则防抖合并后触发回调。
+   */
+  const scheduleIfExternal = (matchedPath: string): void => {
+    pruneSelfSaved(Date.now())
+    const lastSaved = selfSavedAt.get(matchedPath)
+    if (lastSaved !== undefined && Date.now() - lastSaved < SELF_SAVED_TTL_MS) {
+      return
+    }
+    pendingFile = matchedPath
+    if (timer !== undefined) clearTimeout(timer)
+    timer = setTimeout(triggerChange, debounceMs)
+    timer.unref()
+  }
+
   for (const dir of watchDirs) {
     try {
       const watcher = watch(dir, { persistent: false }, (_eventType, filename) => {
-        if (typeof filename !== "string" || filename.length === 0) return
+        const name = Buffer.isBuffer(filename) ? filename.toString("utf8") : filename
 
-        // 匹配是否属于我们关注的目标文件
-        let matchedPath: string | undefined
-        for (const [fullPath, name] of targetFiles.entries()) {
-          if (name.toLowerCase() === filename.toLowerCase()) {
-            matchedPath = fullPath
+        if (name === null) {
+          // 平台未给出文件名时才兜底：异步核对指纹，只有真变了才触发。
+          void (async () => {
+            const changed = await collectChangedFiles([...targetFiles.keys()], fingerprints)
+            for (const filePath of changed) scheduleIfExternal(filePath)
+          })()
+          return
+        }
+        if (name.length === 0) return
+
+        // 有具体文件名时先按 basename 排除无关文件（同目录其他写入直接放行）。
+        // 通过后核对全部目标的指纹：多个配置层可能共用同一 basename，
+        // 事件里的名字分不清是哪一层改的，只有指纹真变了的那层才触发。
+        let nameMatched = false
+        for (const fileName of targetFiles.values()) {
+          if (fileName.toLowerCase() === name.toLowerCase()) {
+            nameMatched = true
             break
           }
         }
+        if (!nameMatched) return
 
-        // 如果不是直接匹配文件名，检查是否有新目录被创建导致目标文件现已存在
-        if (matchedPath === undefined) {
-          for (const fullPath of targetFiles.keys()) {
-            if (existsSync(fullPath)) {
-              matchedPath = fullPath
-              break
-            }
-          }
-        }
-
-        if (matchedPath === undefined) return
-
-        // 检查是否属于本进程自身保存触发
-        const lastSaved = selfSavedAt.get(matchedPath)
-        if (lastSaved !== undefined && Date.now() - lastSaved < SELF_SAVED_TTL_MS) {
-          return
-        }
-
-        pendingFile = matchedPath
-        if (timer !== undefined) clearTimeout(timer)
-        timer = setTimeout(triggerChange, debounceMs)
+        void (async () => {
+          const changed = await collectChangedFiles([...targetFiles.keys()], fingerprints)
+          for (const filePath of changed) scheduleIfExternal(filePath)
+        })()
       })
+      guardWatcherError(watcher)
       watchers.push(watcher)
     } catch {
       // 目录无权限或不支持监听时静默忽略，不崩溃
@@ -119,12 +211,8 @@ export function watchConfigFiles(options: SettingsWatcherOptions): SettingsWatch
   return {
     markSelfSaved(filePath: string): void {
       const now = Date.now()
+      pruneSelfSaved(now)
       selfSavedAt.set(resolve(filePath), now)
-      if (selfSavedAt.size > 32) {
-        for (const [key, savedAt] of selfSavedAt) {
-          if (now - savedAt >= SELF_SAVED_TTL_MS) selfSavedAt.delete(key)
-        }
-      }
     },
     dispose(): void {
       if (timer !== undefined) {
@@ -133,6 +221,7 @@ export function watchConfigFiles(options: SettingsWatcherOptions): SettingsWatch
       }
       pendingFile = undefined
       selfSavedAt.clear()
+      fingerprints.clear()
       for (const watcher of watchers) {
         try {
           watcher.close()

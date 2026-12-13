@@ -539,6 +539,47 @@ describe("宿主事件过滤", () => {
     }
   })
 
+  it("session.usage.updated 不拉 session.context 全量上下文", async () => {
+    let contextCalls = 0
+    const events: unknown[] = [
+      { type: "session.usage.updated", data: { sessionID: "ses_usage" } },
+      { type: "session.deleted", data: { sessionID: "ses_usage" } },
+    ]
+    const ctx = {
+      location: { directory: "/work" },
+      storage: memoryStorage(),
+      event: {
+        subscribe: async function* () {
+          for (const event of events) {
+            await Promise.resolve()
+            yield event
+          }
+        },
+      },
+      session: {
+        get: ({ sessionID }: { sessionID: string }) =>
+          Promise.resolve({ sessionID, location: { directory: "/work" } }),
+        context: () => {
+          contextCalls += 1
+          return Promise.resolve([])
+        },
+      },
+    } as unknown as Plugin.Context
+
+    // 同会话串行：deleted 哨兵处理完即证明 usage.updated 已处理完。
+    await new Promise<void>((resolve) => {
+      startSessionEvents(ctx, {
+        onStepEnded: () => {
+          // usage.updated 不应误触 step 回调。
+        },
+        onSessionDeleted: () => {
+          resolve()
+        },
+      })
+    })
+    expect(contextCalls).toBe(0)
+  })
+
   it("清单外事件类型仍被运行时分发守卫忽略，且后续事件照常处理", async () => {
     const seen: string[] = []
     await runUntilDeleted(

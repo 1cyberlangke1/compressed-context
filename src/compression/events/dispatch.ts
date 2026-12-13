@@ -136,21 +136,27 @@ export function startSessionEvents(
         await recomputeSessionStats(ctx, data.sessionID)
         return
       }
-      case "session.usage.updated":
+      case "session.usage.updated": {
+        const data = event.data as { sessionID: string }
+        if (!(await owns(data.sessionID))) return
+        // usage.updated 每个 step 都发；全量拉 session.context 在这里纯属重复工作——
+        // 主请求样本已由 step.ended 的增量路径 (onStepEnded) 记录，辅助请求由
+        // generate/title 等钩子直接记账。这里只确认归属，不拉整段上下文。
+        // 真正的全量补写留给同轮结束的 session.idle 只做一次。
+        return
+      }
       case "session.idle": {
         const data = event.data as { sessionID: string }
         if (!(await owns(data.sessionID))) return
         // session.idle 在新版本里已标记 deprecated，usage.updated 每个 step 都会发；
         // 两个都接，谁先到都能补写（按 messageID 去重）。
         await recordCacheHistory(ctx, data.sessionID)
-        if (event.type === "session.idle") {
-          // 一轮结束：把内存里攒的样本与校准落盘（debounce 之外的最后一道保险）。
-          await Promise.all([
-            flushCacheHistorySamples(ctx.storage, data.sessionID),
-            flushCalibration(ctx.storage),
-          ])
-          options.onSessionIdle?.(data.sessionID)
-        }
+        // 一轮结束：把内存里攒的样本与校准落盘（debounce 之外的最后一道保险）。
+        await Promise.all([
+          flushCacheHistorySamples(ctx.storage, data.sessionID),
+          flushCalibration(ctx.storage),
+        ])
+        options.onSessionIdle?.(data.sessionID)
         return
       }
       case "session.execution.succeeded": {

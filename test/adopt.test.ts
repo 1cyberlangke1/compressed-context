@@ -80,4 +80,19 @@ describe("原生 checkpoint 收养", () => {
     expect(await adoptNativeCheckpoint(ctx, "ses_native", [checkpointMessage])).toBe(false)
     expect((await loadState(storage, "ses_native")).blocks).toHaveLength(1)
   })
+
+  it("已有块时无锁预检直接短路，不读消息文本", async () => {
+    const storage = memoryStorage()
+    const ctx = { storage } as unknown as Plugin.Context
+    await adoptNativeCheckpoint(ctx, "ses_native", [checkpointMessage])
+    // text 是毒丸 getter：若代码先拼文本再判状态，这里会直接抛错。
+    const poisoned: MessageLike = { id: "poison", role: "user", content: [] }
+    Object.defineProperty(poisoned, "text", {
+      get(): string {
+        throw new Error("must not read message text")
+      },
+    })
+    expect(await adoptNativeCheckpoint(ctx, "ses_native", [poisoned])).toBe(false)
+    expect((await loadState(storage, "ses_native")).blocks).toHaveLength(1)
+  })
 })

@@ -1,9 +1,16 @@
+import { statSync, type FSWatcher } from "node:fs"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { afterEach, describe, expect, test, vi } from "vitest"
 
-import { watchConfigFiles } from "../src/compression/settings-watcher.ts"
+import {
+  collectChangedFiles,
+  fingerprintChanged,
+  guardWatcherError,
+  statFingerprint,
+  watchConfigFiles,
+} from "../src/compression/settings-watcher.ts"
 
 const cleanup: string[] = []
 
@@ -82,5 +89,58 @@ describe("watchConfigFiles 配置监听器", () => {
     await writeFile(file, JSON.stringify({ triggerPercent: 90 }), "utf8")
     await new Promise((resolve) => setTimeout(resolve, 150))
     expect(calls).toBe(0)
+  })
+
+  test("同目录无关文件写入不触发回调", async () => {
+    const { dir, file } = await workspace()
+    let calls = 0
+
+    const watcher = watchConfigFiles({
+      files: [file],
+      debounceMs: 50,
+      onChange: () => {
+        calls += 1
+      },
+    })
+
+    try {
+      await writeFile(join(dir, "unrelated.txt"), "noise", "utf8")
+      await writeFile(join(dir, "opencode.json"), "{}", "utf8")
+      await new Promise((resolve) => setTimeout(resolve, 250))
+      expect(calls).toBe(0)
+    } finally {
+      watcher.dispose()
+    }
+  })
+
+  test("filename 为 null 的兜底路径靠指纹判定：未变不报、真变才报", async () => {
+    const { file } = await workspace()
+    const fingerprints = new Map<string, string>()
+    fingerprints.set(file, statFingerprint(statSync(file)))
+
+    // 文件没动：指纹相同，不应误报。
+    expect(await collectChangedFiles([file], fingerprints)).toEqual([])
+    expect(fingerprintChanged(fingerprints.get(file), fingerprints.get(file))).toBe(false)
+
+    // 文件被写入（size 变化）：应报出该文件并刷新基线。
+    await writeFile(file, JSON.stringify({ triggerPercent: 42 }), "utf8")
+    expect(await collectChangedFiles([file], fingerprints)).toEqual([file])
+    // 基线刷新后再次核对：已无变化，不再重复报。
+    expect(await collectChangedFiles([file], fingerprints)).toEqual([])
+  })
+
+  test("watcher error 事件被安全吞掉，监听器不因错误崩溃", () => {
+    const listeners = new Map<string, (error: Error) => void>()
+    const fakeWatcher = {
+      on(event: string, handler: (error: Error) => void) {
+        listeners.set(event, handler)
+        return this
+      },
+    } as unknown as FSWatcher
+
+    guardWatcherError(fakeWatcher)
+    const handler = listeners.get("error")
+    expect(handler).toBeTypeOf("function")
+    expect(() => handler?.(new Error("watcher exploded"))).not.toThrow()
   })
 })

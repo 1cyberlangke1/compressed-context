@@ -20,10 +20,11 @@ import {
   type CacheRequestKind,
   type RequestDiff,
 } from "../shared/cache-drops.ts"
-import { setBounded } from "../shared/bounded.ts"
-
 /** 追踪器最多在内存中保留的会话数；防止长期运行保留上百份超大请求体导致内存膨胀。 */
 export const MAX_TRACKED_SESSIONS = 32
+
+/** 追踪器持有的请求体总字节上限（16MB）；超过时按最旧优先淘汰，直到回到上限内。 */
+export const MAX_TRACKER_BYTES = 16 * 1024 * 1024
 
 /** 抓到的上游原始请求；messageID 要等 usage 才能确定。 */
 export interface CapturedRequest {
@@ -57,37 +58,102 @@ export interface DropTracker {
   forget(sessionID: string): void
   /** 输出：当前持有状态的会话数；用于测试与排障。 */
   size(): number
+  /** 输出：当前持有的请求体总字节数（按字符数计，ASCII 报文与字节数相等）；用于测试与排障。 */
+  totalBytes(): number
 }
 
-/** 输入：可选会话容量上限；输出：新的独立追踪器。预期：LRU 淘汰防止内存无限增长；生产走 `dropTracker()`。 */
-export function createDropTracker(maxSessions: number = MAX_TRACKED_SESSIONS): DropTracker {
+/**
+ * 输入：可选会话容量上限与总字节上限。
+ * 输出：新的独立追踪器。
+ * 预期：会话数与总字节双重封顶；超限时按插入顺序淘汰最旧条目（previous 优先于 pending），
+ *       生产走 `dropTracker()`，其字节上限为 MAX_TRACKER_BYTES（16MB）。
+ */
+export function createDropTracker(
+  maxSessions: number = MAX_TRACKED_SESSIONS,
+  maxBytes: number = MAX_TRACKER_BYTES,
+): DropTracker {
   const limit = Math.max(1, maxSessions)
+  const byteLimit = Math.max(0, maxBytes)
   const pending = new Map<string, CapturedRequest>()
   const previous = new Map<string, ConsumedRequest>()
+  let heldBytes = 0
+
+  /** 输入：报文；输出：其占用的字节数估算（字符数；ASCII 报文与字节数相等，不额外编码分配）。 */
+  const bodyBytes = (request: CapturedRequest): number => request.body.length
+
+  /**
+   * 输入：目标表 + 会话 + 报文。
+   * 输出：无。
+   * 预期：同会话覆盖刷新 LRU 顺序并修正总字节；先按会话数上限淘汰，再按字节上限淘汰最旧条目。
+   */
+  function put<K extends CapturedRequest>(map: Map<string, K>, sessionID: string, request: K): void {
+    const replaced = map.get(sessionID)
+    if (replaced !== undefined) heldBytes -= bodyBytes(replaced)
+    map.delete(sessionID)
+    map.set(sessionID, request)
+    heldBytes += bodyBytes(request)
+    while (map.size > limit) {
+      const oldest = map.keys().next().value
+      if (oldest === undefined) break
+      const evicted = map.get(oldest)
+      map.delete(oldest)
+      if (evicted !== undefined) heldBytes -= bodyBytes(evicted)
+    }
+    pruneBytes()
+  }
+
+  /**
+   * 输入：无。
+   * 输出：无。
+   * 预期：总字节超上限时先淘汰 previous 的最旧条目，再淘汰 pending 的最旧条目，
+   *       直到回到上限内或表为空；单条超限报文同样被淘汰，保证上限是硬顶。
+   */
+  function pruneBytes(): void {
+    while (heldBytes > byteLimit) {
+      const target = previous.size > 0 ? previous : pending
+      const oldest = target.keys().next().value
+      if (oldest === undefined) break
+      const evicted = target.get(oldest)
+      target.delete(oldest)
+      if (evicted !== undefined) heldBytes -= bodyBytes(evicted)
+    }
+  }
+
+  /** 输入：目标表 + 会话；输出：被移除的报文（没有则 undefined），并同步总字节。 */
+  function remove<K extends CapturedRequest>(map: Map<string, K>, sessionID: string): K | undefined {
+    const evicted = map.get(sessionID)
+    if (evicted === undefined) return undefined
+    map.delete(sessionID)
+    heldBytes -= bodyBytes(evicted)
+    return evicted
+  }
+
   return {
     capture(sessionID, request) {
-      setBounded(pending, sessionID, request, limit)
+      put(pending, sessionID, request)
     },
     consume(sessionID, messageID) {
-      const current = pending.get(sessionID)
-      pending.delete(sessionID)
+      const current = remove(pending, sessionID)
       const prev = previous.get(sessionID)
       // 只在抓到报文时推进 previous，避免把「没抓到的空轮」当成新基准。
-      if (current !== undefined) setBounded(previous, sessionID, { ...current, messageID }, limit)
+      if (current !== undefined) put(previous, sessionID, { ...current, messageID })
       return {
         ...(current === undefined ? {} : { current }),
         ...(prev === undefined ? {} : { previous: prev }),
       }
     },
     clearPending(sessionID) {
-      pending.delete(sessionID)
+      remove(pending, sessionID)
     },
     forget(sessionID) {
-      pending.delete(sessionID)
-      previous.delete(sessionID)
+      remove(pending, sessionID)
+      remove(previous, sessionID)
     },
     size() {
       return pending.size + previous.size
+    },
+    totalBytes() {
+      return heldBytes
     },
   }
 }

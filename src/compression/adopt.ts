@@ -5,6 +5,7 @@ import { CHECKPOINT_PREFIX, RECENT_TAG, SUMMARY_TAG } from "../shared/parts.ts"
 import { isCompactionInFlight } from "./inflight.ts"
 import { toMarkdownSummary } from "./markdown.ts"
 import { isCheckpoint, messageText, type MessageLike } from "./select.ts"
+import { loadState } from "./state.ts"
 import { stateStore } from "./state-store.ts"
 
 /** 原生 checkpoint 里抽出的摘要与 recent 上下文。 */
@@ -39,6 +40,11 @@ export async function adoptNativeCheckpoint(
 ): Promise<boolean> {
   // 压缩期间只允许 compaction 钩子写 state；收养原生 checkpoint 也要让路。
   if (isCompactionInFlight(sessionID)) return false
+
+  // 无锁预读短路：已有块或 pending 时本轮不可能收养，省掉 checkpoint 文本拼接、
+  // 正则扫描与事务写锁。快照可能陈旧，下面事务内再权威判定一次。
+  const existing = await loadState(ctx.storage, sessionID)
+  if (existing.blocks.length > 0 || existing.pending !== undefined) return false
 
   const checkpoint = messages.findLast((message) => isCheckpoint(message))
   if (checkpoint === undefined) return false
