@@ -37,6 +37,8 @@ const result = await Bun.build({
   format: "esm",
   // 依赖一律不打包：宿主模块稍后换成虚拟 id，其余裸模块（node 内建等）交给运行时。
   packages: "external",
+  // 产物随 npm 包分发给每台机器，开启 minify 压体积；字符串字面量保持不变，下面的宿主模块改写不受影响。
+  minify: true,
   plugins: [
     // Solid 变换只改文件内容，并把生成的运行时导入指向 @opentui/solid 的虚拟 id。
     createSolidTransformPlugin({ moduleName: runtimeModuleId("@opentui/solid") }),

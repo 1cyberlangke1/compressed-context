@@ -2,8 +2,8 @@
  * 行级差异：把两段文本按行对齐，供并排对比视图渲染。
  *
  * 只做纯计算，不依赖终端库。对齐规则：
- * 1. 先吃掉公共前缀和公共后缀，中间段才做 LCS。
- * 2. 中间段过大时按位置硬配对，避免 O(n*m) 撑爆内存。
+ * 1. 先吃掉公共前缀和公共后缀，中间段才做 Myers O((N+M)D) 最小编辑脚本。
+ * 2. 中间段过大（或编辑距离过大）时按位置硬配对，避免撑爆内存。
  * 3. 一次连续的新增/删除块里按顺序配对，左右同行展示。
  */
 
@@ -20,8 +20,14 @@ export interface LineDiffRow {
   readonly kind: "same" | "change"
 }
 
-/** 中间段 LCS 允许的最大格子数；超过就按位置配对。 */
-const MAX_LCS_CELLS = 4_000_000
+/** 中间段 Myers 允许的最大 N×M；超过就按位置配对。 */
+const MAX_MYERS_CELLS = 4_000_000
+
+/**
+ * Myers 前向搜索的编辑距离上限；超过就按位置配对。
+ * 回溯轨迹按每层实际跨度切片保存，总量约 D²/2，上限把峰值内存压在约 8MB。
+ */
+const MAX_MYERS_D = 2_048
 
 /** 输入：文本；输出：按行拆开的数组；保留空行，行尾 `\r` 去掉。 */
 export function splitLines(text: string): readonly string[] {
@@ -71,8 +77,10 @@ function diffMiddle(
   if (right.length === 0) {
     return left.map((text, index) => changeRow({ no: leftOffset + index + 1, text }, undefined))
   }
-  if (left.length * right.length > MAX_LCS_CELLS) return pairByIndex(left, right, leftOffset, rightOffset)
-  return pairOps(lcsOps(left, right), left, right, leftOffset, rightOffset)
+  if (left.length * right.length > MAX_MYERS_CELLS) return pairByIndex(left, right, leftOffset, rightOffset)
+  const ops = myersOps(left, right)
+  if (ops === undefined) return pairByIndex(left, right, leftOffset, rightOffset)
+  return pairOps(ops, left, right, leftOffset, rightOffset)
 }
 
 /** LCS 回溯用的一步。 */
@@ -83,54 +91,77 @@ type Op =
 
 /**
  * 输入：两侧行。
- * 输出：保持顺序的相同/删除/新增操作序列。
- * 预期：suffix DP 从尾向前填，回溯从头部开始，天然得到正序结果。
+ * 输出：最小编辑脚本对应的相同/删除/新增操作序列；编辑距离超过上限时 undefined。
+ * 预期：Myers O((N+M)D) 前向搜索逐层推进对角线并记录轨迹，回溯得到正序操作；
+ *       平局时优先删除左侧行，再由 `pairOps` 把连续变更块按位置配对；
+ *       输出格式与行配对规则不变，重复行间的锚点选择由最小编辑脚本决定。
  */
-function lcsOps(left: readonly string[], right: readonly string[]): readonly Op[] {
-  const cols = right.length + 1
-  const dp = new Int32Array((left.length + 1) * cols)
-  for (let i = left.length - 1; i >= 0; i -= 1) {
-    for (let j = right.length - 1; j >= 0; j -= 1) {
-      const here = i * cols + j
-      if (left[i] === right[j]) {
-        dp[here] = (dp[(i + 1) * cols + j + 1] ?? 0) + 1
-        continue
+function myersOps(left: readonly string[], right: readonly string[]): readonly Op[] | undefined {
+  const n = left.length
+  const m = right.length
+  const max = n + m
+  const offset = max + 1
+  const v = new Int32Array(2 * max + 3)
+  // trace[d] 是第 d 层搜索开始前的 V 切片，覆盖对角线 k ∈ [-(d+1), d+1]，下标 = k + d + 1。
+  const trace: Int32Array[] = []
+  let foundD = -1
+  for (let d = 0; d <= max; d += 1) {
+    if (d > MAX_MYERS_D) return undefined
+    trace.push(v.slice(offset - d - 1, offset + d + 2))
+    for (let k = -d; k <= d; k += 2) {
+      let x: number
+      if (k === -d || (k !== d && (v[offset + k - 1] ?? 0) < (v[offset + k + 1] ?? 0))) {
+        x = v[offset + k + 1] ?? 0
+      } else {
+        x = (v[offset + k - 1] ?? 0) + 1
       }
-      const skipLeft = dp[(i + 1) * cols + j] ?? 0
-      const skipRight = dp[i * cols + j + 1] ?? 0
-      dp[here] = skipLeft >= skipRight ? skipLeft : skipRight
+      let y = x - k
+      while (x < n && y < m && left[x] === right[y]) {
+        x += 1
+        y += 1
+      }
+      v[offset + k] = x
+      if (x >= n && y >= m) {
+        foundD = d
+        break
+      }
     }
+    if (foundD >= 0) break
   }
+  if (foundD < 0) return undefined
 
-  const ops: Op[] = []
-  let i = 0
-  let j = 0
-  while (i < left.length && j < right.length) {
-    if (left[i] === right[j]) {
-      ops.push({ kind: "same", left: i, right: j })
-      i += 1
-      j += 1
-      continue
+  const reversed: Op[] = []
+  let x = n
+  let y = m
+  for (let d = foundD; d >= 1; d -= 1) {
+    const vPrev = trace[d]
+    if (vPrev === undefined) return undefined
+    const base = d + 1
+    const k = x - y
+    const prevK =
+      k === -d || (k !== d && (vPrev[k - 1 + base] ?? 0) < (vPrev[k + 1 + base] ?? 0)) ? k + 1 : k - 1
+    const prevX = vPrev[prevK + base] ?? 0
+    const prevY = prevX - prevK
+    while (x > prevX && y > prevY) {
+      reversed.push({ kind: "same", left: x - 1, right: y - 1 })
+      x -= 1
+      y -= 1
     }
-    const skipLeft = dp[(i + 1) * cols + j] ?? 0
-    const skipRight = dp[i * cols + j + 1] ?? 0
-    if (skipLeft >= skipRight) {
-      ops.push({ kind: "left", left: i })
-      i += 1
+    if (x === prevX) {
+      reversed.push({ kind: "right", right: y - 1 })
+      y -= 1
     } else {
-      ops.push({ kind: "right", right: j })
-      j += 1
+      reversed.push({ kind: "left", left: x - 1 })
+      x -= 1
     }
   }
-  while (i < left.length) {
-    ops.push({ kind: "left", left: i })
-    i += 1
+  while (x > 0 && y > 0) {
+    reversed.push({ kind: "same", left: x - 1, right: y - 1 })
+    x -= 1
+    y -= 1
   }
-  while (j < right.length) {
-    ops.push({ kind: "right", right: j })
-    j += 1
-  }
-  return ops
+  reversed.reverse()
+  return reversed
 }
 
 /** 输入：差异操作序列 + 两侧行 + 行号偏移；输出：左右配对后的行。 */

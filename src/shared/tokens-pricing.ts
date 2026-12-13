@@ -43,6 +43,7 @@ export function clearTokenCaches(): void {
   textBucketStats.hits = 0
   textBucketStats.misses = 0
   textBucketStats.chars = 0
+  priceMemo = undefined
 }
 
 /**
@@ -108,14 +109,27 @@ export function bucketize(text: string): BucketCounts {
 }
 
 /**
+ * 定价结果单份备忘：`bucketize` 返回的计数对象是缓存的只读引用，同一引用 + 同一系数对象重复定价直接命中。
+ * 预期：计数与系数都按只读约定使用；`clearTokenCaches` 一并清空。
+ */
+let priceMemo:
+  | { readonly counts: BucketCounts; readonly coefs: BucketCoefs; readonly value: number }
+  | undefined
+
+/**
  * 输入：桶计数 + 系数。
  * 输出：原始线性 token 估算，向上取整。
  * 预期：校准学习使用这个不带安全余量的值；真正对外估算走 conservativeTokens。
  */
 export function priceBuckets(counts: BucketCounts, coefs: BucketCoefs = DEFAULT_BUCKET_COEFS): number {
+  if (priceMemo?.counts === counts && priceMemo.coefs === coefs) return priceMemo.value
   let total = 0
-  for (const name of BUCKET_NAMES) total += counts[name] * coefs[name]
-  return total <= 0 ? 0 : Math.ceil(total)
+  for (const name of BUCKET_NAMES) {
+    total += counts[name] * coefs[name]
+  }
+  const value = total <= 0 ? 0 : Math.ceil(total)
+  priceMemo = { counts, coefs, value }
+  return value
 }
 
 /** 输入：文本 + 系数；输出：token 估算；预期：所有取整只向上，绝不低于原始线性值。 */

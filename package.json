@@ -54,6 +54,7 @@
     "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm test:tui && pnpm build:tui && pnpm check:package",
     "check:package": "node scripts/check-package.mjs",
     "build:tui": "bun scripts/build-tui.mjs",
+    "bench": "bun scripts/bench.ts --assert",
     "prepack": "bun run sync:version && bun run build:tui",
     "test": "vitest run",
     "test:tui": "cd tui-test && bun test",

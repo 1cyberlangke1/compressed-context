@@ -15,13 +15,13 @@ import type {
   CacheDropSegment,
 } from "./cache-drops-types.ts"
 import {
-  fieldsFromObject,
+  canonicalJson,
+  jsonDeepEqual,
   outlineAndTreeFromBody,
-  outlineOf,
   parseJsonObject,
   requestOf,
+  segmentsOfObject,
   treeFromObject,
-  type Field,
 } from "./cache-drops-json.ts"
 import { EXCERPT_LEAD, EXCERPT_LENGTH, firstDiffCodePoint, sliceCodePoints } from "./cache-drops-text.ts"
 
@@ -50,33 +50,59 @@ function excerptOf(segment: string, prevText: string, nextText: string, offset: 
   }
 }
 
-/** 输入：字段 + 段内下标；输出：段标识（`messages[3]` / `system`）。 */
-function segmentName(field: Field, index: number): string {
-  return field.array ? `${field.key}[${index.toString()}]` : field.key
+/** 输入：字段名 + 是否数组字段 + 段内下标；输出：段标识（`messages[3]` / `system`）。 */
+function segmentName(key: string, array: boolean, index: number): string {
+  return array ? `${key}[${index.toString()}]` : key
 }
 
 /**
- * 输入：变化的字段 + 是否窗口后移。
+ * 输入：字段名 + 是否数组字段 + 是否窗口后移。
  * 输出：缓存突变归类。
  * 预期：只按字段语义判断，不依赖厂商协议名；未知标量归为请求参数。
  */
-function causeOf(field: Field, windowShift: boolean): CacheDropCause {
-  const name = field.key.toLowerCase()
+function causeOf(key: string, array: boolean, windowShift: boolean): CacheDropCause {
+  const name = key.toLowerCase()
   if (name.includes("tool")) return "tools"
   if (name.includes("system") || name.includes("instruction") || name.includes("prompt")) return "system"
-  if (field.array) return windowShift ? "window" : "history"
+  if (array) return windowShift ? "window" : "history"
   return "params"
 }
 
-/** 输入：两侧字段；输出：首条数组字段的首项是否是上一轮更靠后的某项（窗口后移）。 */
-function isWindowShift(prev: readonly Field[], next: readonly Field[]): boolean {
-  const field = next.find((item) => item.array)
-  if (field === undefined) return false
-  const first = field.items[0]
-  if (first === undefined) return false
-  const before = prev.find((item) => item.key === field.key)
-  if (before === undefined) return false
-  return before.items.findIndex((item) => item === first) > 0
+/** 输入：字段值；输出：按段计的项数（数组逐元素、其余字段整体一项，与旧 `Field.items` 口径一致）。 */
+function itemCount(value: unknown): number {
+  return Array.isArray(value) ? value.length : 1
+}
+
+/** 输入：字段值 + 段内下标；输出：该段原始值（数组取元素、其余字段下标 0 取整体）。 */
+function itemAt(value: unknown, index: number): unknown {
+  return Array.isArray(value) ? value[index] : index === 0 ? value : undefined
+}
+
+/**
+ * 输入：两侧顶层对象。
+ * 输出：首条数组字段的首项是否是上一轮更靠后的某项（窗口后移）。
+ * 预期：只在需要归类且确有数组字段差异时调用；只把首条数组字段的首项与上一轮同字段逐项比串。
+ */
+function isWindowShift(
+  prev: Readonly<Record<string, unknown>>,
+  next: Readonly<Record<string, unknown>>,
+): boolean {
+  let firstKey: string | undefined
+  let firstValue: unknown
+  for (const key of Object.keys(next)) {
+    const value = next[key]
+    if (Array.isArray(value)) {
+      firstKey = key
+      firstValue = value[0]
+      break
+    }
+  }
+  if (firstKey === undefined || firstValue === undefined) return false
+  if (!Object.prototype.hasOwnProperty.call(prev, firstKey)) return false
+  const before = prev[firstKey]
+  if (!Array.isArray(before)) return false
+  const first = canonicalJson(firstValue)
+  return before.findIndex((item) => canonicalJson(item) === first) > 0
 }
 
 /** 输入：段标识 + 两侧原文；输出：新增/删除段的断点（偏移固定为 0）。 */
@@ -104,56 +130,68 @@ export function diffRequests(prevBody: string, nextBody: string): RequestDiff {
   const prevObj = parseJsonObject(prevBody)
   const nextObj = parseJsonObject(nextBody)
   if (prevObj === undefined || nextObj === undefined) return { cause: "none", outline: [], tree: [] }
-  const prev = fieldsFromObject(prevObj)
-  const next = fieldsFromObject(nextObj)
-  const outline = outlineOf(next)
+  // 语义相等（仅键序/空白不同）：栈比较不序列化整棵报文，直接走 none。
+  if (jsonDeepEqual(prevObj, nextObj)) {
+    return { cause: "none", outline: segmentsOfObject(nextObj), tree: treeFromObject(nextObj) }
+  }
+  const outline = segmentsOfObject(nextObj)
   const tree = treeFromObject(nextObj)
-  const prevByKey = new Map(prev.map((field) => [field.key, field] as const))
-  const nextByKey = new Map(next.map((field) => [field.key, field] as const))
-  const windowShift = isWindowShift(prev, next)
-  let grown: { readonly field: Field; readonly index: number } | undefined
+  // 窗口后移只在真正归类时求值一次并缓存；逐段对比全部懒序列化（只序列化走到差异的那一段）。
+  let windowShiftCache: boolean | undefined
+  const windowShift = (): boolean => {
+    windowShiftCache ??= isWindowShift(prevObj, nextObj)
+    return windowShiftCache
+  }
+  let grown: { readonly key: string; readonly index: number } | undefined
 
-  for (const field of next) {
-    const before = prevByKey.get(field.key)
-    if (before === undefined) {
-      const first = field.items[0]
+  for (const key of Object.keys(nextObj)) {
+    const nextValue = nextObj[key]
+    const nextArray = Array.isArray(nextValue)
+    if (!Object.prototype.hasOwnProperty.call(prevObj, key)) {
+      const first = itemAt(nextValue, 0)
       if (first === undefined) continue
-      const segment = segmentName(field, 0)
+      const text = canonicalJson(first)
+      const segment = segmentName(key, nextArray, 0)
       return {
-        cause: causeOf(field, windowShift),
-        breakPoint: edgeBreak(segment, "", first),
+        cause: causeOf(key, nextArray, windowShift()),
+        breakPoint: edgeBreak(segment, "", text),
         outline,
         tree,
-        request: requestOf(segment, first),
+        request: requestOf(segment, text),
       }
     }
-    const limit = Math.min(before.items.length, field.items.length)
+    const prevValue = prevObj[key]
+    const prevCount = itemCount(prevValue)
+    const nextCount = itemCount(nextValue)
+    const limit = Math.min(prevCount, nextCount)
     for (let index = 0; index < limit; index += 1) {
-      const left = before.items[index]
-      const right = field.items[index]
-      if (left === undefined || right === undefined || left === right) continue
-      const segment = segmentName(field, index)
+      if (jsonDeepEqual(itemAt(prevValue, index), itemAt(nextValue, index))) continue
+      const left = canonicalJson(itemAt(prevValue, index))
+      const right = canonicalJson(itemAt(nextValue, index))
+      const segment = segmentName(key, nextArray, index)
       return {
-        cause: causeOf(field, windowShift),
+        cause: causeOf(key, nextArray, windowShift()),
         breakPoint: excerptOf(segment, left, right, firstDiffCodePoint(left, right)),
         outline,
         tree,
         request: requestOf(segment, right),
       }
     }
-    if (field.items.length > before.items.length && grown === undefined) {
-      grown = { field, index: before.items.length }
+    if (nextCount > prevCount && grown === undefined) {
+      grown = { key, index: prevCount }
     }
   }
 
   // 整段字段消失：按请求顺序报第一个缺失字段。
-  for (const field of prev) {
-    if (nextByKey.has(field.key)) continue
-    const removed = field.items[0]
-    if (removed === undefined) continue
-    const segment = segmentName(field, 0)
+  for (const key of Object.keys(prevObj)) {
+    if (Object.prototype.hasOwnProperty.call(nextObj, key)) continue
+    const prevValue = prevObj[key]
+    const removedRaw = itemAt(prevValue, 0)
+    if (removedRaw === undefined) continue
+    const removed = canonicalJson(removedRaw)
+    const segment = segmentName(key, Array.isArray(prevValue), 0)
     return {
-      cause: causeOf(field, false),
+      cause: causeOf(key, Array.isArray(prevValue), false),
       breakPoint: edgeBreak(segment, removed, ""),
       outline,
       tree,
@@ -162,14 +200,18 @@ export function diffRequests(prevBody: string, nextBody: string): RequestDiff {
   }
 
   // 同一字段尾部被截断。
-  for (const field of next) {
-    const before = prevByKey.get(field.key)
-    if (before === undefined || before.items.length <= field.items.length) continue
-    const removed = before.items[field.items.length]
-    if (removed === undefined) continue
-    const segment = segmentName(field, field.items.length)
+  for (const key of Object.keys(nextObj)) {
+    if (!Object.prototype.hasOwnProperty.call(prevObj, key)) continue
+    const prevValue = prevObj[key]
+    const nextValue = nextObj[key]
+    const nextCount = itemCount(nextValue)
+    if (itemCount(prevValue) <= nextCount) continue
+    const removedRaw = itemAt(prevValue, nextCount)
+    if (removedRaw === undefined) continue
+    const removed = canonicalJson(removedRaw)
+    const segment = segmentName(key, Array.isArray(nextValue), nextCount)
     return {
-      cause: causeOf(field, windowShift),
+      cause: causeOf(key, Array.isArray(nextValue), windowShift()),
       breakPoint: edgeBreak(segment, removed, ""),
       outline,
       tree,
@@ -178,14 +220,15 @@ export function diffRequests(prevBody: string, nextBody: string): RequestDiff {
   }
 
   if (grown !== undefined) {
-    const added = grown.field.items[grown.index]
-    if (added === undefined) return { cause: "append", outline, tree }
+    const addedRaw = itemAt(nextObj[grown.key], grown.index)
+    if (addedRaw === undefined) return { cause: "append", outline, tree }
+    const added = canonicalJson(addedRaw)
     return {
       cause: "append",
       outline,
       tree,
       appended: {
-        segment: segmentName(grown.field, grown.index),
+        segment: segmentName(grown.key, Array.isArray(nextObj[grown.key]), grown.index),
         offset: 0,
         before: "",
         after: sliceCodePoints(added, 0, EXCERPT_LENGTH).text,

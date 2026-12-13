@@ -33,6 +33,7 @@ import { cacheHistoryKey, cacheSamplesKey, type CacheHistory, type CacheSample }
 import { diffRequests } from "../src/shared/cache-drops.ts"
 import {
   addAppendedText,
+  bucketize,
   clearTokenCaches,
   countText,
   estimateBuckets,
@@ -42,6 +43,11 @@ import {
   type MessageLike,
 } from "../src/shared/tokens.ts"
 import { checkLatestVersion } from "../src/shared/update.ts"
+import { applyObservation, isCoefArrayInRange } from "../src/compression/calibration-learn.ts"
+import { DEFAULT_CALIBRATION } from "../src/compression/calibration-types.ts"
+import { diffLines } from "../src/shared/line-diff.ts"
+import { accumulateBuckets, emptyBuckets } from "../src/shared/tokens-buckets.ts"
+import { renderBrailleChart } from "../src/tui/chart/cache-chart.ts"
 
 function percentile(sorted: readonly number[], p: number): number {
   if (sorted.length === 0) return 0
@@ -868,4 +874,104 @@ async function runBench() {
   }
 }
 
-await runBench()
+/** 输入：无；输出：重复执行次数下单次平均耗时（毫秒，含一次预热）。 */
+function timeAvgMs(iters: number, fn: () => void): number {
+  fn()
+  const start = performance.now()
+  for (let i = 0; i < iters; i += 1) fn()
+  return (performance.now() - start) / iters
+}
+
+/**
+ * 微基准断言模式（`--assert`）：只测四条热路径与一份真实规模的上下文估算，
+ * 每项同时做结果正确性校验与宽松耗时上限断言，防止数量级回退混进来。
+ * 输出：stdout JSON 报告；全部通过返回 true，否则 false（调用方设退出码 1）。
+ */
+async function runMicroBench(): Promise<boolean> {
+  const failures: string[] = []
+  const check = (name: string, ok: boolean, detail: string): void => {
+    if (!ok) failures.push(`${name}: ${detail}`)
+  }
+  const results: Record<string, unknown> = {}
+
+  // 1. tokens-buckets：~200KB 中英代码混合文本冷扫描 + 与 bucketize 缓存结果逐桶一致。
+  const mixedText =
+    "export function processRecordData(inputRecord: Record<string, unknown>): number {\n" +
+    "  const camelCaseTotal = 123456789 + inputRecord['关键值'].length;\n" +
+    "  return camelCaseTotal * 42; // コメント中文注释\n".repeat(2600)
+  clearTokenCaches()
+  const coldCounts = bucketize(mixedText)
+  const freshCounts = emptyBuckets()
+  accumulateBuckets(mixedText, freshCounts)
+  check(
+    "tokens-buckets.equivalence",
+    JSON.stringify(coldCounts) === JSON.stringify(freshCounts),
+    "accumulateBuckets 与 bucketize 冷扫描不一致",
+  )
+  const bucketAvgMs = timeAvgMs(30, () => {
+    const target = emptyBuckets()
+    accumulateBuckets(mixedText, target)
+  })
+  results["tokens-buckets"] = { avgMs: round(bucketAvgMs, 3), chars: mixedText.length }
+  check("tokens-buckets.budget", bucketAvgMs < 50, `avg ${bucketAvgMs.toFixed(3)}ms >= 50ms`)
+
+  // 2. line-diff：2000 行、约 5% 增删改；左右行完整性（无丢失、无重复）+ 耗时预算。
+  const leftLines = Array.from({ length: 2000 }, (_, i) => `line-${i.toString()}`)
+  const rightLines: string[] = []
+  leftLines.forEach((line, i) => {
+    if (i % 37 === 0) return
+    rightLines.push(i % 53 === 0 ? `changed-${i.toString()}` : line)
+    if (i % 91 === 0) rightLines.push(`inserted-${i.toString()}`)
+  })
+  let reconstructedOk = false
+  const diffAvgMs = timeAvgMs(20, () => {
+    const rows = diffLines(leftLines.join("\n"), rightLines.join("\n"))
+    const leftBack = rows.flatMap((row) => (row.left === undefined ? [] : [row.left.text]))
+    const rightBack = rows.flatMap((row) => (row.right === undefined ? [] : [row.right.text]))
+    reconstructedOk =
+      leftBack.join("\n") === leftLines.join("\n") && rightBack.join("\n") === rightLines.join("\n")
+  })
+  check("line-diff.reconstruction", reconstructedOk, "左右行重组与原文不一致")
+  results["line-diff"] = { avgMs: round(diffAvgMs, 3), leftLines: leftLines.length }
+  check("line-diff.budget", diffAvgMs < 100, `avg ${diffAvgMs.toFixed(3)}ms >= 100ms`)
+
+  // 3. cache-chart：120 个样本、28×10 画布渲染 100 次 + 尺寸断言。
+  const hitRates = Array.from({ length: 120 }, (_, i) => (i * 37) % 101)
+  let chartShapeOk = false
+  const chartAvgMs = timeAvgMs(100, () => {
+    const rows = renderBrailleChart(hitRates, 28, 10, (pct) => (pct >= 50 ? "#0f0" : "#f00"))
+    chartShapeOk = rows.length === 10 && rows.every((row) => row.length === 28)
+  })
+  check("cache-chart.shape", chartShapeOk, "渲染尺寸不是 10×28")
+  results["cache-chart"] = { avgMs: round(chartAvgMs, 3), samples: hitRates.length }
+  check("cache-chart.budget", chartAvgMs < 20, `avg ${chartAvgMs.toFixed(3)}ms >= 20ms`)
+
+  // 4. calibration-learn：同一观测链式学习 200 次，系数必须落在合法区间且状态确实前进。
+  const conv = buildConversation(30)
+  const calSample = { buckets: estimateBuckets(conv), mediaTokens: 0, realTokens: 120_000 }
+  let learned = DEFAULT_CALIBRATION
+  const calibAvgMs = timeAvgMs(200, () => {
+    learned = applyObservation(learned, calSample)
+  })
+  check("calibration-learn.progress", learned !== DEFAULT_CALIBRATION, "观测后状态未前进")
+  check("calibration-learn.range", isCoefArrayInRange(learned.coefs), "学习系数越界")
+  results["calibration-learn"] = { avgMs: round(calibAvgMs, 3), samples: learned.samples }
+  check("calibration-learn.budget", calibAvgMs < 20, `avg ${calibAvgMs.toFixed(3)}ms >= 20ms`)
+
+  // 5. 真实规模预算：30 轮对话全量上下文估算 5 次平均耗时（重复对象命中文本桶缓存）。
+  const estimateAvgMs = timeAvgMs(5, () => {
+    estimateContext({ system: conv.system, tools: conv.tools, messages: conv.messages })
+  })
+  results["estimate-context-30turns"] = { avgMs: round(estimateAvgMs, 3) }
+  check("estimate-context.budget", estimateAvgMs < 300, `avg ${estimateAvgMs.toFixed(3)}ms >= 300ms`)
+
+  const ok = failures.length === 0
+  console.log(JSON.stringify({ ok, failures, micro: results }, null, 2))
+  return ok
+}
+
+if (process.argv.includes("--assert")) {
+  process.exitCode = (await runMicroBench()) ? 0 : 1
+} else {
+  await runBench()
+}

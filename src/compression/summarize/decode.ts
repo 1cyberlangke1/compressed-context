@@ -3,6 +3,20 @@ import { jsonrepair } from "jsonrepair"
 import { toSummary } from "../normalize.ts"
 import type { Summary } from "../schema.ts"
 
+/**
+ * 输入：候选 JSON 文本。
+ * 输出：解析值；文本本身合法时直接解析。
+ * 预期：多数模型输出本来就是合法 JSON，先直解析成功即返回；只有抛错才走 `jsonrepair` 修复重试，
+ *       避免对合法文本多付一遍修复扫描（合法文本的修复结果与直解析一致）。
+ */
+function parseRepaired(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return JSON.parse(jsonrepair(text))
+  }
+}
+
 function parseJson(text: string): unknown {
   const cleaned = text
     .trim()
@@ -12,9 +26,9 @@ function parseJson(text: string): unknown {
   const start = cleaned.indexOf("{")
   const end = cleaned.lastIndexOf("}")
   const candidate = start >= 0 && end > start ? cleaned.slice(start, end + 1) : cleaned
-  const parsed: unknown = JSON.parse(jsonrepair(candidate))
+  const parsed: unknown = parseRepaired(candidate)
   // 有些模型会把 JSON 再编码成字符串；解一层。
-  return typeof parsed === "string" ? JSON.parse(jsonrepair(parsed)) : parsed
+  return typeof parsed === "string" ? parseRepaired(parsed) : parsed
 }
 
 export function parseJsonSafe(text: string): unknown {

@@ -27,17 +27,18 @@ export interface ChartColors {
 
 /**
  * Braille 点阵位映射：每个字符 2 列 × 4 行。
- * 数组下标是 [dy][dx]，值是 U+2800 的位。
+ * 一维表下标是 `dy * 2 + dx`，值是 U+2800 的位。
  */
-const BRAILLE_BITS = [
-  [0x01, 0x08],
-  [0x02, 0x10],
-  [0x04, 0x20],
-  [0x40, 0x80],
-] as const
+const BRAILLE_BITS = new Uint8Array([0x01, 0x08, 0x02, 0x10, 0x04, 0x20, 0x40, 0x80])
+
+/** 全部 256 种 Braille 字符预生成，渲染时按位掩码直查，免逐格 `String.fromCharCode`。 */
+const BRAILLE_CHARS: readonly string[] = Array.from({ length: 256 }, (_, bits) =>
+  String.fromCodePoint(0x2800 + bits),
+)
 
 /** 空 cell 用不换行空格，防止 TUI 把连续空格吞掉。 */
 const EMPTY_CELL = "\u00A0"
+const EMPTY_CHART_CELL: ChartCell = { char: EMPTY_CELL, color: "" }
 
 /** 网格线字符；只在没有折线点的 cell 上显示。 */
 const GRID_CELL = "·"
@@ -122,15 +123,15 @@ export function hitRateColor(pct: number, colors: ChartColors): string {
   return toHex(rgb)
 }
 
-/** 输入：点阵坐标；输出：无；预期：越界点忽略。 */
-function plot(points: Set<number>, width: number, height: number, x: number, y: number): void {
+/** 输入：点阵坐标；输出：无；预期：越界点忽略；点阵是 `Uint8Array` 位图（1=有点）。 */
+function plot(points: Uint8Array, width: number, height: number, x: number, y: number): void {
   if (x < 0 || x >= width || y < 0 || y >= height) return
-  points.add(y * width + x)
+  points[y * width + x] = 1
 }
 
 /** 输入：两个点阵坐标；输出：无；预期：Bresenham 直线写入 points。 */
 function line(
-  points: Set<number>,
+  points: Uint8Array,
   width: number,
   height: number,
   x0: number,
@@ -191,7 +192,7 @@ export function renderBrailleChart(
   const rows = Math.max(1, Math.floor(height))
   const dotWidth = columns * 2
   const dotHeight = rows * 4
-  const points = new Set<number>()
+  const points = new Uint8Array(dotWidth * dotHeight)
   // 上下各留 1 个点阵行，避免 0%/100% 贴边看起来越过刻度。
   const top = 1
   const bottom = Math.max(top, dotHeight - 2)
@@ -220,24 +221,36 @@ export function renderBrailleChart(
     }
   }
 
+  // 网格行预展开成位图：逐格免数组扫描；逐列百分比与颜色只算一次（同列 4 行共享）。
+  const gridFlags = new Uint8Array(rows)
+  for (const gridRow of gridRows) {
+    if (gridRow >= 0 && gridRow < rows) gridFlags[gridRow] = 1
+  }
+  const columnColors = new Array<string>(columns)
+  for (let column = 0; column < columns; column += 1) {
+    columnColors[column] = color(valueAtColumn(column, columns, values))
+  }
+  const gridCell: ChartCell = { char: GRID_CELL, color: gridColor }
+
   const result: ChartCell[][] = []
   for (let row = 0; row < rows; row += 1) {
+    // 连续空段/网格段直接共享只读单元实例（run-length 共享），只有带点的格子逐格新建。
     const cells: ChartCell[] = []
+    const isGridRow = gridFlags[row] === 1
     for (let column = 0; column < columns; column += 1) {
       let bits = 0
       for (let dy = 0; dy < 4; dy += 1) {
         for (let dx = 0; dx < 2; dx += 1) {
-          if (points.has((row * 4 + dy) * dotWidth + (column * 2 + dx))) {
-            bits |= BRAILLE_BITS[dy]?.[dx] ?? 0
+          if (points[(row * 4 + dy) * dotWidth + (column * 2 + dx)] === 1) {
+            bits |= BRAILLE_BITS[dy * 2 + dx] ?? 0
           }
         }
       }
-      const pct = valueAtColumn(column, columns, values)
-      const grid = bits === 0 && gridRows.includes(row)
-      cells.push({
-        char: bits === 0 ? (grid ? GRID_CELL : EMPTY_CELL) : String.fromCharCode(0x2800 + bits),
-        color: bits === 0 ? (grid ? gridColor : "") : color(pct),
-      })
+      if (bits === 0) {
+        cells.push(isGridRow ? gridCell : EMPTY_CHART_CELL)
+        continue
+      }
+      cells.push({ char: BRAILLE_CHARS[bits] ?? EMPTY_CELL, color: columnColors[column] ?? "" })
     }
     result.push(cells)
   }

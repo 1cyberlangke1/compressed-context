@@ -6,8 +6,9 @@ import {
   priceText,
   type BucketCoefs,
 } from "../../shared/tokens.ts"
+import { renderActiveSummary } from "../active-summary-cache.ts"
 import { pickMergeGroup } from "../distill.ts"
-import { activeBlocks, renderAll } from "../render.ts"
+import { activeBlocks } from "../render.ts"
 import { clearPhase, PENDING_TIMEOUT_MS, type State } from "../state.ts"
 import { stateStore } from "../state-store.ts"
 
@@ -29,11 +30,13 @@ export function blockedByState(state: State): boolean {
 }
 
 /**
- * 输入：会话状态 + 合并后的设置 + 生效窗口 + 桶系数。
+ * 输入：sessionID + 会话状态 + 合并后的设置 + 生效窗口 + 桶系数。
  * 输出：摘要链是否超过 token 预算。
- * 预期：窗口未知或过小时无法比较，直接返回 false。
+ * 预期：窗口未知或过小时无法比较，直接返回 false；摘要文本走 `renderActiveSummary` 缓存，
+ *       与下发给模型的活跃摘要同源同渲染、零重复渲染。
  */
 export function summaryOverBudget(
+  sessionID: string,
   state: State,
   settings: ReturnType<typeof resolveForModel>,
   windowTokens: number | undefined,
@@ -43,7 +46,7 @@ export function summaryOverBudget(
   const limits = resolveSummaryLimits(settings, windowTokens)
   // 窗口本身小于预留区时预算没有意义（budget 会退化成 1），继续入队只会每轮白压 8 刀。
   if (windowTokens <= MIN_SUMMARY_WINDOW_TOKENS) return false
-  const summary = renderAll(state.blocks, state.pending, {
+  const summary = renderActiveSummary(sessionID, state, {
     showTimeline: settings.showTimeline,
     showBlockTokens: settings.showBlockTokens,
   })
@@ -84,7 +87,7 @@ export async function clearStalePhaseIfWithinBudget(
   windowTokens: number | undefined,
   coefs: BucketCoefs,
 ): Promise<void> {
-  if (summaryOverBudget(state, settings, windowTokens, coefs)) return
+  if (summaryOverBudget(sessionID, state, settings, windowTokens, coefs)) return
   await stateStore(ctx.storage).transact(sessionID, (current) => {
     if (current.phase === undefined) return { result: undefined }
     return { next: clearPhase(current), result: undefined }

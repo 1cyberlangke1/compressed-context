@@ -9,7 +9,7 @@
  */
 import { attachmentTokens } from "./media.ts"
 import { CHECKPOINT_PREFIX, RECENT_TAG, SUMMARY_TAG, stringify, toolInput, toolResult, toolResultText } from "./parts.ts"
-import { BUCKET_NAMES, emptyBuckets, type BucketCoefs, type BucketName } from "./tokens-buckets.ts"
+import { BUCKET_NAMES, emptyBuckets, type BucketCoefs, type BucketCounts, type BucketName } from "./tokens-buckets.ts"
 import { utf8ByteLength } from "./tokens-ceiling.ts"
 import { bucketize, priceBuckets } from "./tokens-pricing.ts"
 import type { ContentPartLike, MessageLike, SystemPartLike, ToolDefinitionLike } from "./tokens-types.ts"
@@ -37,6 +37,40 @@ function addText(acc: Acc, text: string): void {
   const counts = bucketize(text)
   for (const name of BUCKET_NAMES) acc.buckets[name] += counts[name]
   acc.bytes += utf8ByteLength(text)
+}
+
+/** 一段文本的桶计数 + UTF-8 字节数（按消息部件对象缓存，避免重复上下文重放时整段重扫兼重算字节）。 */
+interface TextContribution {
+  readonly text: string
+  readonly counts: BucketCounts
+  readonly bytes: number
+}
+
+/**
+ * 按部件对象身份缓存文本贡献，同时比对原文引用防流式原地改写 `part.text` 命中脏值。
+ * 预期：WeakMap 随对象被回收自然消失，不需要显式淘汰；checkpoint 部件整体跳过本缓存（在上层拆分）。
+ */
+const partContributionCache = new WeakMap<object, TextContribution>()
+
+/** 输入：部件对象 + 其文本；输出：该文本的贡献；同一对象且文本未变时零扫描直接复用。 */
+function contributionOf(part: object, text: string): TextContribution {
+  const hit = partContributionCache.get(part)
+  if (hit?.text === text) return hit
+  const contribution: TextContribution = { text, counts: bucketize(text), bytes: utf8ByteLength(text) }
+  partContributionCache.set(part, contribution)
+  return contribution
+}
+
+/** 输入：累加器 + 贡献；输出：无；预期：原地累加，与 `addText` 的逐桶相加完全一致。 */
+function addContribution(acc: Acc, contribution: TextContribution): void {
+  for (const name of BUCKET_NAMES) acc.buckets[name] += contribution.counts[name]
+  acc.bytes += contribution.bytes
+}
+
+/** 输入：累加器 + 部件对象 + 文本；输出：无；预期：走对象级缓存累加；空文本直接跳过。 */
+function addPartText(acc: Acc, part: object, text: string): void {
+  if (text.length === 0) return
+  addContribution(acc, contributionOf(part, text))
 }
 
 /** 输入：累加器 + 直接 token 数；输出：无。 */
@@ -67,7 +101,7 @@ function collectToolResultItem(item: unknown, acc: Acc): void {
         | undefined
     }
     if (typed.type === "text" && typeof typed.text === "string") {
-      addText(acc, typed.text)
+      addPartText(acc, item, typed.text)
       return
     }
     if (typed.type === "file") {
@@ -85,6 +119,8 @@ function collectToolResultItem(item: unknown, acc: Acc): void {
       )
       return
     }
+    addPartText(acc, item, toolResultText(item))
+    return
   }
   addText(acc, toolResultText(item))
 }
@@ -113,13 +149,33 @@ function collectToolResult(result: unknown, acc: Acc): void {
   addText(acc, toolResultText(result))
 }
 
+/** 按部件对象缓存 checkpoint 拆分结果，同时比对原文引用防原地改写；累加器建成后只读。 */
+const checkpointCache = new WeakMap<object, { readonly text: string; readonly summary: Acc; readonly recent: Acc }>()
+
+/**
+ * 输入：checkpoint 文本 + 部件对象。
+ * 输出：摘要与最近上下文两部分的累加器。
+ * 预期：只把 <summary> 计入摘要；<recent-context> 是逐字保留的最近对话，
+ *       单独计数，避免把最近上下文误当成摘要；同一部件对象且文本未变时复用拆分结果。
+ */
+function collectCheckpoint(
+  part: object,
+  text: string,
+): { readonly summary: Acc; readonly recent: Acc } {
+  const hit = checkpointCache.get(part)
+  if (hit?.text === text) return hit
+  const built = collectCheckpointText(text)
+  checkpointCache.set(part, { text, ...built })
+  return built
+}
+
 /**
  * 输入：checkpoint 文本。
  * 输出：摘要与最近上下文两部分的累加器。
  * 预期：只把 <summary> 计入摘要；<recent-context> 是逐字保留的最近对话，
  *       单独计数，避免把最近上下文误当成摘要。
  */
-function collectCheckpoint(text: string): { readonly summary: Acc; readonly recent: Acc } {
+function collectCheckpointText(text: string): { readonly summary: Acc; readonly recent: Acc } {
   const summary = SUMMARY_TAG.exec(text)?.[1]
   const recent = RECENT_TAG.exec(text)?.[1]
   if (summary === undefined && recent === undefined) {
@@ -182,7 +238,7 @@ export function collectBuckets(input: {
         case "text": {
           const value = part.text ?? ""
           if (value.trimStart().startsWith(CHECKPOINT_PREFIX)) {
-            const checkpoint = collectCheckpoint(value)
+            const checkpoint = collectCheckpoint(part, value)
             for (const name of BUCKET_NAMES) categories.summaries.buckets[name] += checkpoint.summary.buckets[name]
             categories.summaries.extra += checkpoint.summary.extra
             categories.summaries.bytes += checkpoint.summary.bytes
@@ -191,16 +247,16 @@ export function collectBuckets(input: {
             categories.recent.extra = checkpoint.recent.extra
             categories.recent.bytes = checkpoint.recent.bytes
           } else {
-            addText(categories.text, value)
+            addPartText(categories.text, part, value)
           }
           break
         }
         case "reasoning": {
-          addText(categories.text, part.text ?? "")
+          addPartText(categories.text, part, part.text ?? "")
           break
         }
         case "tool-call": {
-          addText(categories.tool, `${part.name ?? ""}${stringify(toolInput(part))}`)
+          addPartText(categories.tool, part, `${part.name ?? ""}${stringify(toolInput(part))}`)
           break
         }
         case "tool-result": {
@@ -208,7 +264,7 @@ export function collectBuckets(input: {
           break
         }
         case "tool": {
-          addText(categories.tool, `${part.name ?? ""}${stringify(toolInput(part))}`)
+          addPartText(categories.tool, part, `${part.name ?? ""}${stringify(toolInput(part))}`)
           collectToolResult(toolResult(part), categories.tool)
           break
         }

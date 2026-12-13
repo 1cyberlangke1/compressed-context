@@ -15,32 +15,34 @@
 
 import type { StepTokens } from "./cache.ts"
 
-/** 单个对象的数值字段归类结果。 */
-interface ObjectUsage {
-  readonly totalInput?: number
-  readonly plainInput?: number
-  readonly hasCacheHint: boolean
-  readonly output: number
-  readonly read: number
-  readonly write: number
+/** 跨分片累加的 usage 计数（原地维护，逐字段取最大值）。 */
+interface UsageAcc {
+  totalInput?: number
+  plainInput?: number
+  hasCacheHint: boolean
+  output: number
+  read: number
+  write: number
 }
 
-const EMPTY: ObjectUsage = { hasCacheHint: false, output: 0, read: 0, write: 0 }
+/**
+ * usage 键名预过滤：`classifyInto` 能命中的归一化键（cached/cache*、prompt、input/output tokens、
+ * completion、candidates、thought）的原始文本超集。整行/整文不含任一子串时不可能有可归类数值，
+ * 直接跳过反序列化，省掉大响应体里绝大多数分片的解析与遍历。
+ */
+const USAGE_HINT = /(?:cach|prompt|completion|candidates|thought|input_?tokens|output_?tokens)/i
 
 /** 输入：键名；输出：小写、去掉分隔符后的形式，便于通用匹配。 */
 function normalizeKey(key: string): string {
   return key.toLowerCase().replace(/[^a-z0-9]/g, "")
 }
 
-/** 输入：任意值；输出：普通对象或 undefined。 */
-function objectOf(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined
-}
-
-/** 输入：普通对象；输出：该对象里能识别出的 usage 数值。 */
-function classify(record: Record<string, unknown>): ObjectUsage {
+/**
+ * 输入：普通对象 + 可变累加器；输出：无（原地并入）。
+ * 预期：与旧 `classify` + `mergeMax` 组合逐字段等价——同一对象同时有 `input_tokens` 与缓存字段时
+ *       只贡献 `plainInput`，不贡献 `totalInput`；其余字段跨对象取最大值。
+ */
+function classifyInto(record: Record<string, unknown>, acc: UsageAcc): void {
   let totalInput: number | undefined
   let plainInput: number | undefined
   let output = 0
@@ -48,7 +50,8 @@ function classify(record: Record<string, unknown>): ObjectUsage {
   let write = 0
   let hasCacheHint = false
 
-  for (const [key, value] of Object.entries(record)) {
+  for (const key of Object.keys(record)) {
+    const value = record[key]
     if (typeof value !== "number" || !Number.isFinite(value) || value < 0) continue
     const name = normalizeKey(key)
     if (name.includes("cached") || name.includes("cacheread") || name.includes("cachehit")) {
@@ -82,51 +85,54 @@ function classify(record: Record<string, unknown>): ObjectUsage {
 
   // 同一对象同时有 input_tokens 与缓存字段：input_tokens 是非缓存输入。
   if (plainInput !== undefined && hasCacheHint) {
-    return { plainInput, hasCacheHint, output, read, write }
+    acc.plainInput = Math.max(acc.plainInput ?? 0, plainInput)
+  } else {
+    const input = totalInput ?? plainInput
+    if (input !== undefined) acc.totalInput = Math.max(acc.totalInput ?? 0, input)
   }
-  const input = totalInput ?? plainInput
-  return {
-    ...(input === undefined ? {} : { totalInput: input }),
-    hasCacheHint,
-    output,
-    read,
-    write,
+  acc.hasCacheHint = acc.hasCacheHint || hasCacheHint
+  acc.output = Math.max(acc.output, output)
+  acc.read = Math.max(acc.read, read)
+  acc.write = Math.max(acc.write, write)
+}
+
+/**
+ * 输入：JSON 根节点列表 + 可变累加器；输出：无（原地累加）。
+ * 预期：显式栈迭代遍历（节点栈与深度栈并行），只对普通对象分类、数组只下钻；深度受限，避免恶意嵌套。
+ */
+function walkRoots(roots: readonly unknown[], acc: UsageAcc): void {
+  const nodes: unknown[] = []
+  const depths: number[] = []
+  for (let index = roots.length - 1; index >= 0; index -= 1) {
+    nodes.push(roots[index])
+    depths.push(0)
+  }
+  while (nodes.length > 0) {
+    const node = nodes.pop()
+    const depth = depths.pop() ?? 0
+    if (depth > 10 || node === null || typeof node !== "object") continue
+    if (Array.isArray(node)) {
+      for (let index = node.length - 1; index >= 0; index -= 1) {
+        nodes.push(node[index])
+        depths.push(depth + 1)
+      }
+      continue
+    }
+    const record = node as Record<string, unknown>
+    classifyInto(record, acc)
+    const keys = Object.keys(record)
+    for (let index = keys.length - 1; index >= 0; index -= 1) {
+      nodes.push(record[keys[index] ?? ""])
+      depths.push(depth + 1)
+    }
   }
 }
 
-/** 输入：累加器 + 新对象；输出：逐字段取最大值。 */
-function mergeMax(target: ObjectUsage, next: ObjectUsage): ObjectUsage {
-  return {
-    ...(target.totalInput === undefined && next.totalInput === undefined
-      ? {}
-      : { totalInput: Math.max(target.totalInput ?? 0, next.totalInput ?? 0) }),
-    ...(target.plainInput === undefined && next.plainInput === undefined
-      ? {}
-      : { plainInput: Math.max(target.plainInput ?? 0, next.plainInput ?? 0) }),
-    hasCacheHint: target.hasCacheHint || next.hasCacheHint,
-    output: Math.max(target.output, next.output),
-    read: Math.max(target.read, next.read),
-    write: Math.max(target.write, next.write),
-  }
-}
-
-/** 输入：任意 JSON 节点 + 累加器；输出：遍历后的累加器。预期：深度受限，避免恶意嵌套。 */
-function walk(node: unknown, acc: ObjectUsage, depth: number): ObjectUsage {
-  if (depth > 10) return acc
-  if (Array.isArray(node)) {
-    const items: readonly unknown[] = node
-    return items.reduce<ObjectUsage>((next, item) => walk(item, next, depth + 1), acc)
-  }
-  const record = objectOf(node)
-  if (record === undefined) return acc
-  const withUsage = mergeMax(acc, classify(record))
-  return Object.values(record).reduce<ObjectUsage>((next, item) => walk(item, next, depth + 1), withUsage)
-}
-
-/** 输入：原始响应文本；输出：要遍历的 JSON 根节点列表。预期：兼容裸 JSON 与 SSE。 */
+/** 输入：原始响应文本；输出：要遍历的 JSON 根节点列表。预期：兼容裸 JSON 与 SSE；无 usage 提示的子串整段跳过。 */
 function rootsOf(text: string): readonly unknown[] {
   const trimmed = text.trim()
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    if (!USAGE_HINT.test(trimmed)) return []
     try {
       return [JSON.parse(trimmed)]
     } catch {
@@ -134,9 +140,16 @@ function rootsOf(text: string): readonly unknown[] {
     }
   }
   const roots: unknown[] = []
-  for (const line of text.split(/\r?\n/)) {
-    const candidate = line.startsWith("data:") ? line.slice(5).trim() : line.trim()
+  let start = 0
+  while (start <= text.length) {
+    const newline = text.indexOf("\n", start)
+    const lineEnd = newline < 0 ? text.length : newline
+    const rawLine = text.slice(start, lineEnd)
+    start = newline < 0 ? text.length + 1 : newline + 1
+    const withoutCr = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine
+    const candidate = withoutCr.startsWith("data:") ? withoutCr.slice(5).trim() : withoutCr.trim()
     if (!candidate.startsWith("{") && !candidate.startsWith("[")) continue
+    if (!USAGE_HINT.test(candidate)) continue
     try {
       roots.push(JSON.parse(candidate))
     } catch {
@@ -148,7 +161,8 @@ function rootsOf(text: string): readonly unknown[] {
 
 /** 输入：原始响应文本；输出：这次请求的 usage；解析不到返回 undefined。 */
 export function usageFromWireBody(text: string): StepTokens | undefined {
-  const acc = rootsOf(text).reduce<ObjectUsage>((next, root) => walk(root, next, 0), EMPTY)
+  const acc: UsageAcc = { hasCacheHint: false, output: 0, read: 0, write: 0 }
+  walkRoots(rootsOf(text), acc)
   const fromTotal = Math.max(0, (acc.totalInput ?? 0) - acc.read - acc.write)
   const input = Math.max(fromTotal, acc.plainInput ?? 0)
   const total = input + acc.output + acc.read + acc.write

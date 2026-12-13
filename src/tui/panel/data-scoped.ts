@@ -248,50 +248,25 @@ export function usePanelData(input: {
       }
     }),
   )
-  onCleanup(
-    input.context.data.on("session.compaction.ended", (event) => {
-      if (event.data.sessionID !== input.sessionID) return
-      invalidate(statsCache, statsKey)
-      invalidate(historyCache, cacheKey)
-      invalidate(blocksCache, blocksKey)
-      void refresh()
-      void refreshCache()
-      void refreshBlocks()
-    }),
-  )
-  onCleanup(
-    input.context.data.on("session.idle", (event) => {
-      if (event.data.sessionID !== input.sessionID) return
-      invalidate(statsCache, statsKey)
-      invalidate(historyCache, cacheKey)
-      invalidate(blocksCache, blocksKey)
-      void refresh()
-      void refreshCache()
-      void refreshBlocks()
-    }),
-  )
-  onCleanup(
-    input.context.data.on("session.execution.succeeded", (event) => {
-      if (event.data.sessionID !== input.sessionID) return
-      invalidate(statsCache, statsKey)
-      invalidate(historyCache, cacheKey)
-      invalidate(blocksCache, blocksKey)
-      void refresh()
-      void refreshCache()
-      void refreshBlocks()
-    }),
-  )
-  onCleanup(
-    input.context.data.on("session.revert.committed", (event) => {
-      if (event.data.sessionID !== input.sessionID) return
-      invalidate(statsCache, statsKey)
-      invalidate(historyCache, cacheKey)
-      invalidate(blocksCache, blocksKey)
-      void refresh()
-      void refreshCache()
-      void refreshBlocks()
-    }),
-  )
+  // 四个“会话状态落定”事件的刷新动作完全相同，合并为一个处理器循环订阅，避免四份重复闭包。
+  const onSessionSettled = (event: { readonly data: { readonly sessionID: string } }): void => {
+    if (event.data.sessionID !== input.sessionID) return
+    invalidate(statsCache, statsKey)
+    invalidate(historyCache, cacheKey)
+    invalidate(blocksCache, blocksKey)
+    void refresh()
+    void refreshCache()
+    void refreshBlocks()
+  }
+  const settledEvents = [
+    "session.compaction.ended",
+    "session.idle",
+    "session.execution.succeeded",
+    "session.revert.committed",
+  ] as const
+  for (const type of settledEvents) {
+    onCleanup(input.context.data.on(type, onSessionSettled))
+  }
   onCleanup(
     input.context.data.on("session.metadata.updated", (event) => {
       if (event.data.sessionID !== input.sessionID) return

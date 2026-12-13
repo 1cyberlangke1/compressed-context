@@ -64,7 +64,7 @@ async function handleMergeOrDisabled(input: {
   readonly limit: number | undefined
   readonly coefs: BucketCoefs
 }): Promise<boolean> {
-  const overBudget = summaryOverBudget(input.state, input.settings, input.limit, input.coefs)
+  const overBudget = summaryOverBudget(input.sessionID, input.state, input.settings, input.limit, input.coefs)
   if (input.state.phase !== undefined) {
     if (overBudget && (await hasSinceCompaction(input.ctx, input.sessionID, "content"))) {
       await requestCompaction(input.ctx, input.sessionID)

@@ -1,5 +1,5 @@
 import type { Plugin } from "@opencode/plugin"
-import { Schema } from "effect"
+import * as Schema from "effect/Schema"
 
 import { diagnostic, diagnosticResult, type Diagnostic } from "../shared/diagnostic.ts"
 import { resolveSummaryLimits, type SummaryFormat } from "../shared/settings.ts"
