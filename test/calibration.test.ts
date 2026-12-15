@@ -202,14 +202,16 @@ describe("calibration 学习", () => {
     )
   })
 
-  it("偏差超过 50% 的观测不参与学习，但仍抬高低估上限", () => {
+  it("偏差超过 50% 的观测整条忽略，不再抬高低估上限", () => {
     const buckets = asciiBuckets(80_000)
     const prior = priceBuckets(buckets, DEFAULT_BUCKET_COEFS)
     const target = Math.round(prior * 3)
     const next = applyObservation(DEFAULT_CALIBRATION, { buckets, realTokens: target, mediaTokens: 0 })
+    // 3x 属于脏观测：连上界都不更新，避免一次异常采样永久放大后续估算。
+    expect(next).toBe(DEFAULT_CALIBRATION)
     expect(next.samples).toBe(0)
     expect(next.coefs).toEqual(DEFAULT_CALIBRATION.coefs)
-    expect(priceBuckets(buckets, effectiveCoefsOf(next).coefs)).toBeGreaterThanOrEqual(target)
+    expect(priceBuckets(buckets, effectiveCoefsOf(next).coefs)).toBe(prior)
   })
 
   it("低估一半的观测不再被丢弃（对称基准）", () => {
@@ -561,6 +563,58 @@ describe("Batch 2B 四层上界估算", () => {
     expect(loadPrefixAnchor("sess-iso", "prov/a")).toBeUndefined()
   })
 
+  it("脏观测整条忽略，不抬高任何上界、不学系数也不写脏 EMA", () => {
+    const { state, buckets } = trainedState(1.3, 30)
+    const spikeTarget = Math.round(priceBuckets(buckets, DEFAULT_BUCKET_COEFS) * 10)
+    const dirty = applyObservation(state, { buckets, realTokens: spikeTarget, mediaTokens: 0 })
+    // 偏差 >50% 的观测不可信：必须原样返回，不能像旧逻辑那样在过滤前把上界永久钉高。
+    expect(dirty).toBe(state)
+  })
+
+  it("单次低估抬高的上界会随安全观测逐步衰减回稳", () => {
+    const { buckets, target } = trainedState(1.3, 30)
+    let state = applyObservation(DEFAULT_CALIBRATION, {
+      buckets,
+      realTokens: Math.round(target * 1.3),
+      mediaTokens: 0,
+    })
+    const raised = state.maxRatioPrior ?? 1
+    expect(raised).toBeGreaterThan(1.5)
+    const seen: number[] = []
+    for (let i = 0; i < 30; i += 1) {
+      state = applyObservation(state, { buckets, realTokens: target, mediaTokens: 0 })
+      seen.push(state.maxRatioPrior ?? 1)
+    }
+    // 训练目标本身是先验的 1.3x：上界衰减到 1.3 附近并停住，不会永久停在最初尖峰 1.69。
+    expect(seen[0] ?? 1).toBeLessThan(raised)
+    expect(seen[seen.length - 1] ?? 1).toBeCloseTo(1.3, 3)
+    expect(state.maxRatioLearned ?? 1).toBeLessThan(1.2)
+  })
+
+  it("旧版被污染的上界状态解析时重置，保留学习系数与样本", () => {
+    const buckets = asciiBuckets(80_000)
+    const priorPred = priceBuckets(buckets, DEFAULT_BUCKET_COEFS)
+    const legacyRecord: Record<string, unknown> = {
+      ...DEFAULT_CALIBRATION,
+      samples: 67,
+      emaPrior: 0.16,
+      emaLearned: 0.48,
+      maxRatioPrior: 4.55,
+      maxRatioLearned: 3.21,
+      safetyFactor: 2.09,
+    }
+    delete legacyRecord["boundVersion"]
+    const parsed = parseCalibration(legacyRecord)
+    expect(parsed).toBeDefined()
+    if (parsed === undefined) return
+    expect(parsed.samples).toBe(67)
+    expect(parsed.maxRatioPrior).toBe(1)
+    expect(parsed.maxRatioLearned).toBe(1)
+    expect(parsed.safetyFactor).toBe(1)
+    // 旧版固定放大约 4.55x；迁移后应回到先验估算量级。
+    expect(priceBuckets(buckets, effectiveCoefsOf(parsed).coefs)).toBeCloseTo(priorPred, 6)
+  })
+
   it("安全因子按模型隔离且旧 JSON 缺字段向后兼容", async () => {
     const storage = memoryStorage()
     const modelA = freshModel()
@@ -583,7 +637,7 @@ describe("Batch 2B 四层上界估算", () => {
     expect(safetyFactorOf(1.5)).toBe(1.5)
   })
 
-  it("effectiveCoefsOf 对 maxRatio 与 safetyFactor 取最大值而不平方放大", () => {
+  it("尖峰倍率不再永久钉死：脏观测不放大，安全观测衰减", () => {
     const buckets = asciiBuckets(80_000)
     const priorPred = priceBuckets(buckets, DEFAULT_BUCKET_COEFS)
     const spike = Math.round(priorPred * 10)
@@ -592,10 +646,17 @@ describe("Batch 2B 四层上界估算", () => {
       realTokens: spike,
       mediaTokens: 0,
     })
+    // 10x 属于脏观测，整条忽略：生效估算保持先验量级，不会永久钉在尖峰倍率。
     const effective = effectiveCoefsOf(spiked).coefs
-    const scaledPred = priceBuckets(buckets, effective)
-    // 保底不低估，但不得因 maxRatio * safetyFactor 平方放大到 50x+。
-    expect(scaledPred).toBeGreaterThanOrEqual(spike)
-    expect(scaledPred).toBeLessThan(spike * 1.5)
+    expect(priceBuckets(buckets, effective)).toBe(priorPred)
+    // 过滤后的温和低估仍会抬上界，但倍率有界且可随安全观测衰减。
+    const lifted = applyObservation(DEFAULT_CALIBRATION, {
+      buckets,
+      realTokens: Math.round(priorPred * 1.4),
+      mediaTokens: 0,
+    })
+    const liftedPred = priceBuckets(buckets, effectiveCoefsOf(lifted).coefs)
+    expect(liftedPred).toBeGreaterThanOrEqual(Math.round(priorPred * 1.4))
+    expect(liftedPred).toBeLessThan(priorPred * 2)
   })
 })

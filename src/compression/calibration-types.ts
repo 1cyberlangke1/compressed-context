@@ -38,10 +38,12 @@ export interface CalibrationState {
   readonly biasPrior?: number
   /** 学习值预测的相对偏差 EMA；旧状态缺字段按 0。 */
   readonly biasLearned?: number
-  /** 先验预测见过的最小 target/pred 上限比；用于把输出往高估方向抬。 */
+  /** 先验预测见过的目标/预测上界比；随安全观测衰减，仅干净观测更新。 */
   readonly maxRatioPrior?: number
-  /** 学习值预测见过的最小 target/pred 上限比；用于把输出往高估方向抬。 */
+  /** 学习值预测见过的目标/预测上界比；随安全观测衰减，仅干净观测更新。 */
   readonly maxRatioLearned?: number
+  /** 上界机制版本；旧版（无此字段）的持久化上界可能被脏观测永久抬高，解析时重置。 */
+  readonly boundVersion?: number
   /** 是否是用户手填的系数；手填后立刻生效，第一次观测起交回影子判定。 */
   readonly manual?: boolean
   /**
@@ -114,6 +116,9 @@ function initialCovariance(): number[] {
   return p
 }
 
+/** 上界机制版本：v2 起脏观测整条忽略，且上界随安全观测衰减。 */
+export const BOUND_VERSION = 2
+
 /** 缓存先验数组，避免每次观测或校验重复遍历构造。 */
 export const PRIOR_ARRAY: readonly number[] = coefsToArray(DEFAULT_BUCKET_COEFS)
 
@@ -129,6 +134,7 @@ export const DEFAULT_CALIBRATION: CalibrationState = {
   biasLearned: 0,
   maxRatioPrior: 1,
   maxRatioLearned: 1,
+  boundVersion: BOUND_VERSION,
   safetyFactor: 1,
 }
 
@@ -202,6 +208,9 @@ export function parseCalibration(value: unknown): CalibrationState | undefined {
   ) {
     return undefined
   }
+  // 旧版（无 boundVersion）的 maxRatio/safetyFactor 可能在脏观测结算时被永久抬高；
+  // 迁移时丢弃这两个上界、保留学习系数与样本，让后续干净观测重新建立保守余量。
+  const currentBounds = record["boundVersion"] === BOUND_VERSION
   return {
     coefs,
     p,
@@ -212,10 +221,11 @@ export function parseCalibration(value: unknown): CalibrationState | undefined {
     // 旧状态没有偏差字段：显式补 0，允许后续观测积累出方向。
     biasPrior: readNumber(record["biasPrior"]) ?? 0,
     biasLearned: readNumber(record["biasLearned"]) ?? 0,
-    maxRatioPrior: upperRatio(readNumber(record["maxRatioPrior"])),
-    maxRatioLearned: upperRatio(readNumber(record["maxRatioLearned"])),
+    maxRatioPrior: currentBounds ? upperRatio(readNumber(record["maxRatioPrior"])) : 1,
+    maxRatioLearned: currentBounds ? upperRatio(readNumber(record["maxRatioLearned"])) : 1,
+    boundVersion: BOUND_VERSION,
     // 旧状态没有安全因子：按 1（Layer 2 刚上线时的冷启动值）。
-    safetyFactor: safetyFactorOf(readNumber(record["safetyFactor"])),
+    safetyFactor: currentBounds ? safetyFactorOf(readNumber(record["safetyFactor"])) : 1,
     ...(record["manual"] === true ? { manual: true } : {}),
   }
 }

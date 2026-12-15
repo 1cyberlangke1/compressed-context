@@ -8,6 +8,7 @@ import {
 import {
   arrayToCoefs,
   bandOf,
+  BOUND_VERSION,
   calibrationKey,
   DEFAULT_CALIBRATION,
   DIM,
@@ -69,13 +70,20 @@ export function applyObservation(state: CalibrationState, sample: CalibrationSam
   const predLearned = priceBuckets(sample.buckets, learned)
   const predPrior = priceBuckets(sample.buckets, DEFAULT_BUCKET_COEFS)
   if (predLearned <= 0 || predPrior <= 0) return state
-  // 先记录「真实比预测大」的比例，再做脏观测过滤：
-  // 即使这次偏差大到不能参与系数学习，它仍是低估证据，必须把后续估算抬上去。
-  const maxRatioPrior = Math.max(upperRatio(state.maxRatioPrior), target / predPrior)
-  const maxRatioLearned = Math.max(upperRatio(state.maxRatioLearned), target / predLearned)
+  // 对称基准：相对 max(估算,真实)。旧写法相对估算，低估会被放大（真实=估算2倍时判成100%丢掉），
+  // 高估被缩小，于是低估模型永远进不来学；对称后低估/高估同幅度一视同仁，真脏观测仍照样丢。
+  const skew = Math.abs(predLearned - target) / Math.max(predLearned, target)
+  // 脏观测整条忽略：不能在过滤前更新上界，否则一次异常采样就会把 maxRatio/安全因子永久钉高，
+  // 让后续所有估算被整体放大数倍（用户实际遇到过 4.55x 固定放大）。
+  if (skew > MAX_OBSERVATION_SKEW) return state
+
+  // 上界比只吸收本次干净观测，并按 SAFETY_DECAY 向 1 衰减，预测追上后自动回稳。
+  const decayedPrior = 1 + (upperRatio(state.maxRatioPrior) - 1) * SAFETY_DECAY
+  const decayedLearned = 1 + (upperRatio(state.maxRatioLearned) - 1) * SAFETY_DECAY
+  const maxRatioPrior = Math.max(decayedPrior, target / predPrior)
+  const maxRatioLearned = Math.max(decayedLearned, target / predLearned)
   // Layer 1+2（更新前口径）：y_ucb = w^T x + z*sqrt(x^T P x + sigma^2)，w 为当前学习系数。
-  // 低估（target > m*y_ucb）立即上跳 m；安全则缓慢衰减回 1，间隔脏观测过滤之前先结算，
-  // 保证惊吓尖峰同样抬高安全因子。
+  // 低估（target > m*y_ucb）立即上跳 m；安全则缓慢衰减回 1。
   const meanLearned = predLearned
   const sigma = Math.max(SIGMA_FLOOR_TOKENS, SIGMA_REL * meanLearned)
   const phiPphi = quadraticForm(state.p, phi)
@@ -85,16 +93,13 @@ export function applyObservation(state: CalibrationState, sample: CalibrationSam
     yUcb > 0 && target > safetyBefore * yUcb
       ? Math.max(safetyBefore, (target / yUcb) * (1 + SAFETY_EPS))
       : 1 + (safetyBefore - 1) * SAFETY_DECAY
-  const ratioState =
-    maxRatioPrior === upperRatio(state.maxRatioPrior) &&
-    maxRatioLearned === upperRatio(state.maxRatioLearned) &&
-    safetyFactor === safetyBefore
-      ? state
-      : { ...state, maxRatioPrior, maxRatioLearned, safetyFactor }
-  // 对称基准：相对 max(估算,真实)。旧写法相对估算，低估会被放大（真实=估算2倍时判成100%丢掉），
-  // 高估被缩小，于是低估模型永远进不来学；对称后低估/高估同幅度一视同仁，真脏观测仍照样丢。
-  const skew = Math.abs(predLearned - target) / Math.max(predLearned, target)
-  if (skew > MAX_OBSERVATION_SKEW) return ratioState
+  const ratioState: CalibrationState = {
+    ...state,
+    maxRatioPrior,
+    maxRatioLearned,
+    safetyFactor,
+    boundVersion: BOUND_VERSION,
+  }
 
   // 误差取绝对值用于「谁更准」的切换判定；偏差保留符号供展示是估多了还是估少了。
   const errorLearned = Math.abs(predLearned - target) / target
@@ -187,6 +192,7 @@ export function applyObservation(state: CalibrationState, sample: CalibrationSam
     biasLearned,
     maxRatioPrior,
     maxRatioLearned,
+    boundVersion: BOUND_VERSION,
     safetyFactor: finalSafety,
     // 第一次观测起，手填值也要和先验比一比；影子判定接手。
     manual: false,
