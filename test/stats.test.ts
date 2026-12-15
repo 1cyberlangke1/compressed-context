@@ -7,6 +7,7 @@ import {
   parseStats,
   PUBLISH_MIN_DELTA,
   scaleCategories,
+  scaleTokenCategories,
   shouldPublish,
   STATS_KEY,
 } from "../src/shared/stats.ts"
@@ -77,15 +78,38 @@ describe("mergeMetadata", () => {
 
 describe("scaleCategories", () => {
   it("按真实总量缩放，百分比加总接近 100", () => {
-    const rows = scaleCategories(createStats(categories, 1), 12_000)
-    expect(rows.reduce((sum, row) => sum + row.value, 0)).toBe(12_000)
-    expect(rows.find((row) => row.key === "tool")?.value).toBe(4_800)
+    const rows = scaleCategories(createStats(categories, 1), 9_000)
+    expect(rows.reduce((sum, row) => sum + row.value, 0)).toBe(9_000)
+    expect(rows.find((row) => row.key === "tool")?.value).toBe(3_600)
     expect(rows.reduce((sum, row) => sum + row.pct, 0)).toBeGreaterThanOrEqual(99)
+  })
+
+  it("真实总量超出本地估算 0.5x~2x 时保持未缩放，不把失真倍率乘进各行", () => {
+    const high = scaleCategories(createStats(categories, 1), 12_000)
+    expect(high.find((row) => row.key === "system")?.value).toBe(1_000)
+    expect(high.reduce((sum, row) => sum + row.value, 0)).toBe(5_000)
+    const low = scaleCategories(createStats(categories, 1), 2_000)
+    expect(low.find((row) => row.key === "tool")?.value).toBe(2_000)
+    expect(low.reduce((sum, row) => sum + row.value, 0)).toBe(5_000)
   })
 
   it("估算为 0 时全部为 0", () => {
     const stats = createStats({ system: 0, tools: 0, tool: 0, text: 0, recent: 0, summaries: 0, media: 0 }, 1)
     expect(scaleCategories(stats, 10_000).every((row) => row.value === 0 && row.pct === 0)).toBe(true)
+  })
+})
+
+describe("scaleTokenCategories", () => {
+  it("强制缩放时合计精确等于目标总量，四舍五入差额补到最大类别", () => {
+    const source = { system: 1, tools: 1, tool: 1, text: 1, recent: 0, summaries: 0, media: 0 }
+    const scaled = scaleTokenCategories(source, 10, { force: true })
+    expect(scaled.system + scaled.tools + scaled.tool + scaled.text).toBe(10)
+  })
+
+  it("非强制时倍率超出范围原样返回", () => {
+    const source = { system: 1_000, tools: 500, tool: 2_000, text: 1_500, recent: 0, summaries: 0, media: 0 }
+    expect(scaleTokenCategories(source, 30_000)).toEqual(source)
+    expect(scaleTokenCategories(source, 9_000).tool).toBe(3_600)
   })
 })
 

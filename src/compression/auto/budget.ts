@@ -1,11 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
 
 import { resolveSummaryLimits, type resolveForModel } from "../../shared/settings.ts"
-import {
-  DEFAULT_BUCKET_COEFS,
-  priceText,
-  type BucketCoefs,
-} from "../../shared/tokens.ts"
+import { priceText } from "../../shared/tokens.ts"
 import { renderActiveSummary } from "../active-summary-cache.ts"
 import { pickMergeGroup } from "../distill.ts"
 import { activeBlocks } from "../render.ts"
@@ -30,7 +26,7 @@ export function blockedByState(state: State): boolean {
 }
 
 /**
- * 输入：sessionID + 会话状态 + 合并后的设置 + 生效窗口 + 桶系数。
+ * 输入：sessionID + 会话状态 + 合并后的设置 + 生效窗口。
  * 输出：摘要链是否超过 token 预算。
  * 预期：窗口未知或过小时无法比较，直接返回 false；摘要文本走 `renderActiveSummary` 缓存，
  *       与下发给模型的活跃摘要同源同渲染、零重复渲染。
@@ -40,7 +36,6 @@ export function summaryOverBudget(
   state: State,
   settings: ReturnType<typeof resolveForModel>,
   windowTokens: number | undefined,
-  coefs: BucketCoefs = DEFAULT_BUCKET_COEFS,
 ): boolean {
   if (windowTokens === undefined) return false
   const limits = resolveSummaryLimits(settings, windowTokens)
@@ -50,7 +45,7 @@ export function summaryOverBudget(
     showTimeline: settings.showTimeline,
     showBlockTokens: settings.showBlockTokens,
   })
-  return priceText(summary, coefs) > limits.budgetTokens
+  return priceText(summary) > limits.budgetTokens
 }
 
 /**
@@ -75,7 +70,7 @@ export async function armMergePhase(ctx: Plugin.Context, sessionID: string): Pro
 }
 
 /**
- * 输入：插件上下文 + sessionID + 状态 + 设置 + 窗口 + 系数。
+ * 输入：插件上下文 + sessionID + 状态 + 设置 + 窗口。
  * 输出：无。
  * 预期：摘要回到预算内时清掉残留的 phase，避免每个请求都入队一次压缩。
  */
@@ -85,9 +80,8 @@ export async function clearStalePhaseIfWithinBudget(
   state: State,
   settings: ReturnType<typeof resolveForModel>,
   windowTokens: number | undefined,
-  coefs: BucketCoefs,
 ): Promise<void> {
-  if (summaryOverBudget(sessionID, state, settings, windowTokens, coefs)) return
+  if (summaryOverBudget(sessionID, state, settings, windowTokens)) return
   await stateStore(ctx.storage).transact(sessionID, (current) => {
     if (current.phase === undefined) return { result: undefined }
     return { next: clearPhase(current), result: undefined }

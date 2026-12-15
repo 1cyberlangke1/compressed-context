@@ -20,17 +20,7 @@ import { recomputeSessionStats } from "./session-stats.ts"
 import { parseStats, STATS_KEY } from "../shared/stats.ts"
 import { loadState } from "./state.ts"
 import { stateStore } from "./state-store.ts"
-import { normalizeSettings, resolveSummaryLimits, type ModelIdentity } from "../shared/settings.ts"
-import {
-  coefsToArray,
-  loadCalibrationLayers,
-  loadEffectiveCalibration,
-  resetCalibration,
-  setManualCalibration,
-  type ResetScope,
-  type WritableScope,
-} from "./calibration.ts"
-import { DEFAULT_BUCKET_COEFS } from "../shared/tokens.ts"
+import { normalizeSettings, resolveSummaryLimits } from "../shared/settings.ts"
 import { resolveConfigFiles } from "../shared/config-paths.ts"
 import { watchConfigFiles } from "./settings-watcher.ts"
 import {
@@ -54,45 +44,6 @@ function readLayers(input: unknown): readonly string[] | undefined {
   if (!Array.isArray(value)) return undefined
   const layers = value.filter((item): item is string => typeof item === "string" && item.length > 0)
   return layers.length === 0 ? undefined : layers
-}
-
-/** 输入：RPC 参数里的 `providerID/modelID`；输出：模型身份；格式不对返回 undefined。 */
-function readModel(input: unknown): ModelIdentity | undefined {
-  if (typeof input !== "object" || input === null) return undefined
-  const value = (input as { readonly model?: unknown }).model
-  if (typeof value !== "string") return undefined
-  const slash = value.indexOf("/")
-  if (slash <= 0 || slash === value.length - 1) return undefined
-  return { providerID: value.slice(0, slash), id: value.slice(slash + 1) }
-}
-
-/** 输入：RPC 参数；输出：模型 + 系数数组 + 目标层；缺字段或非法返回 undefined。 */
-function readCalibrationSet(
-  input: unknown,
-): {
-  readonly model: ModelIdentity
-  readonly coefs: readonly number[]
-  readonly scope: WritableScope
-} | undefined {
-  const model = readModel(input)
-  if (model === undefined) return undefined
-  const record = input as { readonly coefs?: unknown; readonly scope?: unknown }
-  if (!Array.isArray(record.coefs)) return undefined
-  const coefs = record.coefs.filter((item): item is number => typeof item === "number" && Number.isFinite(item))
-  if (coefs.length !== record.coefs.length) return undefined
-  if (record.scope !== "exact" && record.scope !== "model") return undefined
-  return { model, coefs, scope: record.scope }
-}
-
-/** 输入：RPC 参数；输出：模型 + 重置范围；缺字段或非法返回 undefined。 */
-function readCalibrationReset(
-  input: unknown,
-): { readonly model: ModelIdentity; readonly scope: ResetScope } | undefined {
-  const model = readModel(input)
-  if (model === undefined) return undefined
-  const scope = (input as { readonly scope?: unknown }).scope
-  if (scope !== "exact" && scope !== "model" && scope !== "all") return undefined
-  return { model, scope }
 }
 
 /** 设置 RPC 的可选回调。 */
@@ -284,65 +235,6 @@ export async function registerSettingsRpc(
     nativeCompactionDisable: async (input) => {
       const path = (input as { readonly path: string }).path
       return disableNativeCompaction(path)
-    },
-    calibrationGet: async (input) => {
-      const model = readModel(input)
-      const prior = coefsToArray(DEFAULT_BUCKET_COEFS)
-      if (model === undefined) {
-        return {
-          scope: "default" as const,
-          source: "prior" as const,
-          coefs: prior,
-          samples: 0,
-          emaPrior: 0,
-          emaLearned: 0,
-          biasPrior: 0,
-          biasLearned: 0,
-          model: { coefs: prior, samples: 0, emaPrior: 0, emaLearned: 0, biasPrior: 0, biasLearned: 0 },
-        }
-      }
-      const effective = await loadEffectiveCalibration(ctx.storage, model)
-      const layers = await loadCalibrationLayers(ctx.storage, model)
-      /** 输入：单层状态；输出：RPC 用的最小快照。 */
-      const layer = (state: typeof layers.model): {
-        coefs: readonly number[]
-        samples: number
-        emaPrior: number
-        emaLearned: number
-        biasPrior: number
-        biasLearned: number
-      } => ({
-        coefs: [...state.coefs],
-        samples: state.samples,
-        emaPrior: state.emaPrior,
-        emaLearned: state.emaLearned,
-        biasPrior: state.biasPrior ?? 0,
-        biasLearned: state.biasLearned ?? 0,
-      })
-      return {
-        scope: effective.scope,
-        source: effective.source,
-        coefs: coefsToArray(effective.coefs),
-        samples: effective.state.samples,
-        emaPrior: effective.state.emaPrior,
-        emaLearned: effective.state.emaLearned,
-        biasPrior: effective.state.biasPrior ?? 0,
-        biasLearned: effective.state.biasLearned ?? 0,
-        model: layer(layers.model),
-        ...(layers.exact === undefined ? {} : { exact: layer(layers.exact) }),
-      }
-    },
-    calibrationSet: async (input) => {
-      const parsed = readCalibrationSet(input)
-      if (parsed === undefined) return { ok: false, error: "invalid coefficient" }
-      const ok = await setManualCalibration(ctx.storage, parsed.model, parsed.coefs, parsed.scope)
-      return ok ? { ok: true } : { ok: false, error: "coefficient out of range" }
-    },
-    calibrationReset: async (input) => {
-      const request = readCalibrationReset(input)
-      if (request === undefined) return { ok: false, error: "invalid scope" }
-      await resetCalibration(ctx.storage, request.model, request.scope)
-      return { ok: true }
     },
   })
 

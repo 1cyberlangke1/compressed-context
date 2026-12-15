@@ -8,11 +8,9 @@ import {
   estimateCategories,
   formatCategoryBreakdown,
   totalCategories,
-  type BucketCoefs,
   type TokenCategories,
   type ToolDefinitionLike,
 } from "../shared/tokens.ts"
-import { calibrationCoefs } from "./calibration.ts"
 import { isCompactionInFlight } from "./inflight.ts"
 import { eligibleMessages, type MessageLike } from "./select.ts"
 import { isSubagentSession } from "./session-role.ts"
@@ -197,7 +195,6 @@ export interface NudgeInput {
   readonly model: ModelRefLike
   readonly categories?: TokenCategories
   readonly settings?: ServerSettings
-  readonly coefs?: BucketCoefs
   readonly isSubagent?: boolean
 }
 
@@ -231,10 +228,7 @@ export async function maybeNudge(input: NudgeInput): Promise<string | undefined>
     // 只看会增长的内容（工具定义 + 工具结果 + 文本 + 媒体），不拿整段 prompt 做减法。
     const categories =
       input.categories ??
-      estimateCategories(
-        { system: input.system, tools: input.tools, messages: input.messages },
-        input.coefs ?? (await calibrationCoefs(input.ctx.storage, input.model)),
-      )
+      estimateCategories({ system: input.system, tools: input.tools, messages: input.messages })
     const total = contentCategories(categories)
 
     // 基线已建立且本轮增长未达阈值：步增长不足直接返回，不抢会话锁、也不做转录检查。

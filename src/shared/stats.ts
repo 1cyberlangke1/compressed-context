@@ -104,6 +104,62 @@ export function mergeMetadata(
   }
 }
 
+/** 缩放倍率允许范围：与社区 TokenScope 一致，超出后不采用该倍率。 */
+export const SCALE_MIN = 0.5
+export const SCALE_MAX = 2
+
+/** 输入：真实总量 + 本地估算总量；输出：缩放倍率；不在 0.5x~2x 内时返回 undefined。 */
+export function scaleFactorOf(realTotal: number, localTotal: number): number | undefined {
+  if (!Number.isFinite(realTotal) || !Number.isFinite(localTotal) || realTotal <= 0 || localTotal <= 0) {
+    return undefined
+  }
+  const ratio = realTotal / localTotal
+  if (!Number.isFinite(ratio) || ratio < SCALE_MIN || ratio > SCALE_MAX) return undefined
+  return ratio
+}
+
+/**
+ * 输入：分类估算 + 目标总量 + 是否强制缩放。
+ * 输出：各类别缩放后的整数估算，合计精确等于目标总量（仅在缩放时）。
+ * 预期：默认倍率不在 0.5x~2x 时原样返回未缩放估算；强制模式用于服务商真实总量锚定后的占比分配，
+ *       四舍五入差额补到最大类别，保证各行之和与总量一致。
+ */
+export function scaleTokenCategories(
+  categories: TokenCategories,
+  targetTotal: number,
+  options?: { readonly force?: boolean },
+): TokenCategories {
+  const localTotal = totalCategories(categories)
+  if (!Number.isFinite(targetTotal) || targetTotal <= 0 || localTotal <= 0) return categories
+  const ratio = targetTotal / localTotal
+  if (!Number.isFinite(ratio) || ratio <= 0) return categories
+  if (options?.force !== true && scaleFactorOf(targetTotal, localTotal) === undefined) return categories
+  const rounded = {} as Record<CategoryKey, number>
+  let sum = 0
+  let largestKey: CategoryKey = CATEGORY_KEYS[0]
+  let largestValue = -1
+  for (const key of CATEGORY_KEYS) {
+    const value = Math.round(categories[key] * ratio)
+    rounded[key] = value
+    sum += value
+    if (value > largestValue) {
+      largestValue = value
+      largestKey = key
+    }
+  }
+  const diff = Math.round(targetTotal) - sum
+  if (diff !== 0) rounded[largestKey] += diff
+  return {
+    system: rounded.system,
+    tools: rounded.tools,
+    tool: rounded.tool,
+    text: rounded.text,
+    recent: rounded.recent,
+    summaries: rounded.summaries,
+    media: rounded.media,
+  }
+}
+
 export interface ScaledCategory {
   readonly key: CategoryKey
   readonly value: number
@@ -113,15 +169,17 @@ export interface ScaledCategory {
 /**
  * 输入：估算统计 + 真实总量（0 表示上游没给）。
  * 输出：按真实总量缩放后的各类数值与百分比。
- * 预期：真实总量缺失时按原值展示；百分比分母是缩放后的合计。
+ * 预期：真实总量缺失或倍率超出 0.5x~2x 时按原值展示；百分比分母是缩放后的合计。
  */
 export function scaleCategories(stats: ContextStats, realTotal: number): readonly ScaledCategory[] {
-  const scale = realTotal > 0 && stats.estimatedTotal > 0 ? realTotal / stats.estimatedTotal : 1
-  const scaled = CATEGORY_KEYS.map((key) => ({ key, value: Math.round(stats[key] * scale) }))
-  const total = scaled.reduce((sum, item) => sum + item.value, 0)
-  return scaled.map((item) => ({
-    key: item.key,
-    value: item.value,
-    pct: total > 0 ? Math.round((item.value / total) * 100) : 0,
-  }))
+  const scaled = scaleTokenCategories(stats, realTotal)
+  const total = totalCategories(scaled)
+  return CATEGORY_KEYS.map((key) => {
+    const value = scaled[key]
+    return {
+      key,
+      value,
+      pct: total > 0 ? Math.round((value / total) * 100) : 0,
+    }
+  })
 }

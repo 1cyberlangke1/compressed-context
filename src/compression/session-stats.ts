@@ -1,37 +1,11 @@
 import type { Plugin } from "@opencode/plugin"
 
 import { CHECKPOINT_PREFIX } from "../shared/parts.ts"
-import type { ModelIdentity } from "../shared/settings.ts"
 import { createStats, mergeMetadata, parseStats, STATS_KEY, type ContextStats } from "../shared/stats.ts"
-import { DEFAULT_BUCKET_COEFS, estimateCategories, type MessageLike } from "../shared/tokens.ts"
-import { calibrationCoefs } from "./calibration.ts"
+import { estimateCategories, type MessageLike } from "../shared/tokens.ts"
 import { isSessionDeleted } from "./deleted-sessions.ts"
 import { updateSessionMetadata } from "./session-metadata.ts"
 import { sessionMessagesToMessageLikes } from "./session-message.ts"
-
-/** 输入：任意对象；输出：模型身份或 undefined。 */
-function readModelIdentity(raw: unknown): ModelIdentity | undefined {
-  if (typeof raw !== "object" || raw === null) return undefined
-  const record = raw as Record<string, unknown>
-  const model = record["model"]
-  if (typeof model !== "object" || model === null) return undefined
-  const m = model as Record<string, unknown>
-  const providerID = m["providerID"]
-  const id = m["id"]
-  if (typeof providerID !== "string" || typeof id !== "string" || providerID.length === 0 || id.length === 0) {
-    return undefined
-  }
-  return { providerID, id }
-}
-
-/** 输入：原始 session.context 消息列表；输出：最后一条带模型信息的模型身份。 */
-function latestModelFromMessages(messages: readonly unknown[]): ModelIdentity | undefined {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const model = readModelIdentity(messages[index])
-    if (model !== undefined) return model
-  }
-  return undefined
-}
 
 /** 输入：单条 compaction 摘要文本；输出：可被 estimateCategories 计数的消息。 */
 function compactionMessageLike(summary: string): MessageLike {
@@ -130,11 +104,8 @@ export async function recomputeSessionStats(
     (options?.metadata !== undefined
       ? parseStats(options.metadata[STATS_KEY])
       : parseStats((await ctx.session.get({ sessionID }).catch(() => undefined))?.metadata?.[STATS_KEY]))
-  const model = latestModelFromMessages(rawMessages)
-  const coefs =
-    model === undefined ? DEFAULT_BUCKET_COEFS : await calibrationCoefs(ctx.storage, model)
   const messages = activeWindowMessages(rawMessages, options?.summaryOverride)
-  const estimated = estimateCategories({ system: [], tools: {}, messages }, coefs)
+  const estimated = estimateCategories({ system: [], tools: {}, messages })
   const stats = createStats(
     {
       ...estimated,

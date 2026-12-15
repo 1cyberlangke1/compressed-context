@@ -25,7 +25,6 @@ import {
   recordCacheHistoryStep,
   saveCacheHistory,
 } from "../src/compression/cache-history.ts"
-import { flushCalibration, recordCalibration } from "../src/compression/calibration.ts"
 import { clearDeletedSessions } from "../src/compression/deleted-sessions.ts"
 import { HANDLED_EVENT_TYPES, isHandledEventType } from "../src/compression/events.ts"
 import { clearConfigCache } from "../src/compression/settings.ts"
@@ -43,8 +42,6 @@ import {
   type MessageLike,
 } from "../src/shared/tokens.ts"
 import { checkLatestVersion } from "../src/shared/update.ts"
-import { applyObservation, isCoefArrayInRange } from "../src/compression/calibration-learn.ts"
-import { DEFAULT_CALIBRATION } from "../src/compression/calibration-types.ts"
 import { diffLines } from "../src/shared/line-diff.ts"
 import { accumulateBuckets, emptyBuckets } from "../src/shared/tokens-buckets.ts"
 import { renderBrailleChart } from "../src/tui/chart/cache-chart.ts"
@@ -518,34 +515,6 @@ async function runBench() {
     tracker.forget("ses_drop")
     rmSync(dropDir, { recursive: true, force: true })
 
-    // 5b. Calibration 写合并：10 次同模型观测只应在 flush 时写一次。
-    const calStore = new Map<string, unknown>()
-    const calCounters = { get: 0, set: 0 }
-    const calStorage = {
-      async get(key: string) {
-        calCounters.get += 1
-        return calStore.get(key)
-      },
-      async set(key: string, value: unknown) {
-        calCounters.set += 1
-        calStore.set(key, value)
-      },
-      async remove(key: string) {
-        calStore.delete(key)
-      },
-    }
-    const calModel = { providerID: "anthropic", id: "claude-sonnet" }
-    const calBuckets = estimateBuckets(conv)
-    const calSample = { buckets: calBuckets, mediaTokens: 0, realTokens: 120_000 }
-    const calStart = performance.now()
-    for (let i = 0; i < 10; i += 1) await recordCalibration(calStorage as never, calModel, calSample)
-    const calMs = performance.now() - calStart
-    const calBeforeFlush = { ...calCounters }
-    const calFlushStart = performance.now()
-    await flushCalibration(calStorage as never)
-    const calFlushMs = performance.now() - calFlushStart
-    const calAfterFlush = { ...calCounters }
-
     // 5c. Nudge 增量估算：追加一条提醒不应重新全量扫描整个上下文。
     const measuredFull = estimateContext({ system: conv.system, tools: conv.tools, messages: conv.messages })
     const nudgeText = "[context] 自动压缩提醒：上下文已接近预算，请尽快整理。".repeat(4)
@@ -792,14 +761,6 @@ async function runBench() {
         storageSetAfterFlush: chAfterFlush.set,
         storageSetBytesAfterFlush: chAfterFlush.setBytes,
       },
-      calibration10Writes: {
-        totalMs: round(calMs),
-        storageGet: calBeforeFlush.get,
-        storageSet: calBeforeFlush.set,
-        flushMs: round(calFlushMs),
-        storageGetAfterFlush: calAfterFlush.get,
-        storageSetAfterFlush: calAfterFlush.set,
-      },
       nudgeIncrementalEstimate: {
         fullAvgMs: round(fullTimes.reduce((a, b) => a + b, 0) / fullTimes.length),
         fullP95Ms: round(percentile(fullTimes, 95)),
@@ -946,19 +907,8 @@ async function runMicroBench(): Promise<boolean> {
   results["cache-chart"] = { avgMs: round(chartAvgMs, 3), samples: hitRates.length }
   check("cache-chart.budget", chartAvgMs < 20, `avg ${chartAvgMs.toFixed(3)}ms >= 20ms`)
 
-  // 4. calibration-learn：同一观测链式学习 200 次，系数必须落在合法区间且状态确实前进。
+  // 4. 真实规模预算：30 轮对话全量上下文估算 5 次平均耗时（重复对象命中文本桶缓存）。
   const conv = buildConversation(30)
-  const calSample = { buckets: estimateBuckets(conv), mediaTokens: 0, realTokens: 120_000 }
-  let learned = DEFAULT_CALIBRATION
-  const calibAvgMs = timeAvgMs(200, () => {
-    learned = applyObservation(learned, calSample)
-  })
-  check("calibration-learn.progress", learned !== DEFAULT_CALIBRATION, "观测后状态未前进")
-  check("calibration-learn.range", isCoefArrayInRange(learned.coefs), "学习系数越界")
-  results["calibration-learn"] = { avgMs: round(calibAvgMs, 3), samples: learned.samples }
-  check("calibration-learn.budget", calibAvgMs < 20, `avg ${calibAvgMs.toFixed(3)}ms >= 20ms`)
-
-  // 5. 真实规模预算：30 轮对话全量上下文估算 5 次平均耗时（重复对象命中文本桶缓存）。
   const estimateAvgMs = timeAvgMs(5, () => {
     estimateContext({ system: conv.system, tools: conv.tools, messages: conv.messages })
   })

@@ -1,7 +1,7 @@
 /**
  * 上下文分类 token 估算（按类别汇总公开 API）。
  *
- * 输入：`collectBuckets` 的分类累加结果 + 每模型系数。
+ * 输入：`collectBuckets` 的分类累加结果 + 可选桶系数（默认固定规则）。
  * 输出：各类别的 token 估算与整段桶计数。
  * 预期：等价于分别调用 `estimateCategories` 与 `estimateBuckets`，但只遍历一次上下文；
  *       内部扫描收集在 `tokens-collect.ts`。
@@ -104,7 +104,7 @@ export function estimateHardCeiling(input: {
 /**
  * 输入：system 片段、工具定义表、消息列表、可选系数。
  * 输出：按类别汇总的 token 估算。
- * 预期：系数来自模型校准；缺省时等于离线先验。
+ * 预期：缺省使用离线拟合的固定桶系数；服务端会再用真实 usage 锚定总量。
  */
 export function estimateCategories(
   input: {
@@ -129,7 +129,7 @@ export function estimateCategories(
 /**
  * 输入：system 片段、工具定义表、消息列表。
  * 输出：整段提示词的桶计数（不含媒体）。
- * 预期：供校准模块把「真实 prompt token ÷ 桶计数」作为观测样本。
+ * 预期：供需要桶级统计的调用方复用单次扫描结果。
  */
 export function estimateBuckets(input: {
   readonly system: readonly SystemPartLike[]

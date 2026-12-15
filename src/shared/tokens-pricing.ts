@@ -119,7 +119,7 @@ let priceMemo:
 /**
  * 输入：桶计数 + 系数。
  * 输出：原始线性 token 估算，向上取整。
- * 预期：校准学习使用这个不带安全余量的值；真正对外估算走 conservativeTokens。
+ * 预期：所有文本估算统一使用这个不带安全余量的值；总量锚定在服务端用真实 usage。
  */
 export function priceBuckets(counts: BucketCounts, coefs: BucketCoefs = DEFAULT_BUCKET_COEFS): number {
   if (priceMemo?.counts === counts && priceMemo.coefs === coefs) return priceMemo.value
@@ -140,7 +140,7 @@ export function priceText(text: string, coefs: BucketCoefs = DEFAULT_BUCKET_COEF
 /**
  * 输入：文本。
  * 输出：固定默认系数下的 token 估算。
- * 预期：块字符上限、摘要校验这类「字符口径」的地方继续用它，不受模型校准影响。
+ * 预期：块字符上限、摘要校验这类「字符口径」的地方继续用它，不受真实 usage 锚定影响。
  */
 export function countText(text: string): number {
   const n = text.length

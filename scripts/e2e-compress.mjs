@@ -1333,7 +1333,7 @@ const stateFor = (sessionID) => {
   await setSettings(50, 1_000_000, 95, { summaryBlockPercent: 20, recentT1Blocks: 0 })
   // 输入：链式合并用例。
   // 输出：新会话 ID。
-  // 预期：使用原生 1M 窗口模型；small 只有 20k，会让高预算阶段被校准后的摘要估算提前判超。
+  // 预期：使用原生 1M 窗口模型；small 只有 20k，会让高预算阶段被摘要估算提前判超。
   const chainSession = await newSession("e2e-merge-chain", undefined, "fake")
   for (let round = 0; round < 4; round += 1) {
     await promptSession(chainSession, longText)

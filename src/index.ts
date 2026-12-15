@@ -8,6 +8,14 @@ import {
 } from "./compression/auto.ts"
 import { recordCacheHistoryStep, recordCacheHistoryUsage, flushAllCacheHistorySamples } from "./compression/cache-history.ts"
 import { dropTracker } from "./compression/cache-drops.ts"
+import {
+  anchoredEstimate,
+  clearUsageAnchor,
+  createUsageAnchor,
+  loadUsageAnchor,
+  rememberUsageAnchor,
+  usageAnchorModelKey,
+} from "./compression/usage-anchor.ts"
 import { adoptNativeCheckpoint } from "./compression/adopt.ts"
 import { handleCompaction } from "./compression/compaction.ts"
 import { cleanupStaleTempFiles } from "./compression/decompress.ts"
@@ -19,26 +27,24 @@ import { registerSettingsRpc, type Disposable } from "./compression/settings-rpc
 import { registerCompressTool } from "./compression/tool.ts"
 import { registerDecompressTool } from "./compression/decompress-tool.ts"
 import { registerCheckpointTreeTool } from "./compression/checkpoint-tree-tool.ts"
-import {
-  anchorModelKey,
-  clearPrefixAnchor,
-  createPrefixAnchor,
-  deltaFromAnchor,
-  estimateAnchoredUpperBound,
-  fingerprintOfBuckets,
-  flushCalibration,
-  loadEffectiveCalibration,
-  loadPrefixAnchor,
-  recordCalibration,
-  rememberPrefixAnchor,
-  type CalibrationSample,
-} from "./compression/calibration.ts"
 import { createKernel, defineFeature, type Feature } from "./core/kernel.ts"
 import { setBounded } from "./shared/bounded.ts"
 import { effectiveDecompressTempMaxAgeHours } from "./shared/settings.ts"
 import { usageFromWireBody } from "./shared/wire-usage.ts"
-import { createStats, mergeMetadata, shouldPublish, type ContextStats } from "./shared/stats.ts"
-import { addAppendedText, estimateContext, totalCategories } from "./shared/tokens.ts"
+import {
+  createStats,
+  mergeMetadata,
+  scaleTokenCategories,
+  shouldPublish,
+  type ContextStats,
+} from "./shared/stats.ts"
+import {
+  addAppendedText,
+  estimateContext,
+  totalCategories,
+  type BucketCounts,
+  type TokenCategories,
+} from "./shared/tokens.ts"
 
 /** 进程内每实例缓存的最大会话条目数，防止长期运行内存无限增长。 */
 const MAX_MEMORY_SESSIONS = 128
@@ -53,17 +59,16 @@ export default Plugin.define({
    */
   async setup(ctx) {
     const published = new Map<string, ContextStats>()
-    /** 最近一次 context 钩子算出的字符构成：等这一步的 usage 回来时作校准样本。 */
+    /** 最近一次请求的本地估算快照：等这一步的 usage 回来时升级成真实锚。 */
     const pendingSamples = new Map<
       string,
       {
         readonly model: { readonly providerID: string; readonly id: string }
-        readonly sample: Omit<CalibrationSample, "realTokens">
-        readonly at: number
+        readonly buckets: BucketCounts
+        readonly mediaTokens: number
+        readonly localTotal: number
         readonly messageCount: number
-        readonly fingerprint: string
-        /** 文本部分硬顶（总硬顶减媒体 token），供锚的增量硬顶计算。 */
-        readonly hardCeilingText: number
+        readonly at: number
       }
     >()
     const SAMPLE_MAX_AGE_MS = 10 * 60_000
@@ -85,7 +90,6 @@ export default Plugin.define({
     const clearSessionMemory = (sessionID: string): void => {
       published.delete(sessionID)
       pendingSamples.delete(sessionID)
-      clearPrefixAnchor(sessionID)
       dropTracker().clearPending(sessionID)
     }
 
@@ -93,7 +97,7 @@ export default Plugin.define({
     const forgetMemory = (sessionID: string): void => {
       published.delete(sessionID)
       pendingSamples.delete(sessionID)
-      clearPrefixAnchor(sessionID)
+      clearUsageAnchor(sessionID)
       forgetSessionRole(ctx, sessionID)
       forgetPromptTokens(ctx, sessionID)
       dropTracker().forget(sessionID)
@@ -233,43 +237,20 @@ export default Plugin.define({
             pendingSamples.delete(sessionID)
             if (Date.now() - pending.at <= SAMPLE_MAX_AGE_MS) {
               const realTotal = tokens.input + tokens.cache.read + tokens.cache.write
-              const modelKey = anchorModelKey(pending.model)
-              const anchor = loadPrefixAnchor(sessionID, modelKey)
-              // Layer 0：锚有效时只把增量喂给校准，未测量增量为零时跳过学习（record 内部会挡）。
-              const delta =
-                anchor === undefined
-                  ? undefined
-                  : deltaFromAnchor(anchor, {
-                      buckets: pending.sample.buckets,
-                      messageCount: pending.messageCount,
-                      mediaTokens: pending.sample.mediaTokens,
-                    })
-              if (anchor !== undefined && delta === undefined) clearPrefixAnchor(sessionID, modelKey)
-              const learnSample: CalibrationSample =
-                delta === undefined || anchor === undefined
-                  ? {
-                      buckets: pending.sample.buckets,
-                      mediaTokens: pending.sample.mediaTokens,
-                      realTokens: realTotal,
-                    }
-                  : {
-                      buckets: delta.buckets,
-                      mediaTokens: delta.mediaTokens,
-                      realTokens: realTotal - anchor.anchorTokens,
-                    }
-              await recordCalibration(ctx.storage, pending.model, learnSample)
-              rememberPrefixAnchor(
-                createPrefixAnchor({
-                  sessionID,
-                  modelKey,
-                  fingerprint: pending.fingerprint,
-                  messageCount: pending.messageCount,
-                  buckets: pending.sample.buckets,
-                  mediaTokens: pending.sample.mediaTokens,
-                  anchorTokens: realTotal,
-                  hardCeiling: pending.hardCeilingText,
-                }),
-              )
+              if (realTotal > 0) {
+                rememberUsageAnchor(
+                  createUsageAnchor({
+                    sessionID,
+                    modelKey: usageAnchorModelKey(pending.model),
+                    messageCount: pending.messageCount,
+                    buckets: pending.buckets,
+                    mediaTokens: pending.mediaTokens,
+                    localTotal: pending.localTotal,
+                    realTotal,
+                    at: Date.now(),
+                  }),
+                )
+              }
             }
           }
           await maybeAutoCompressStep({ ctx, sessionID, tokens })
@@ -300,23 +281,41 @@ export default Plugin.define({
       applyToolPolicyWith(roleHidden, settings, input.tools)
     }
 
+    /** 输入：本地估算结果；输出：按真实锚缩放后的分类。预期：锚失效时清锚并回落本地估算。 */
+    const anchorCategories = (
+      sessionID: string,
+      modelKey: string,
+      local: { readonly categories: TokenCategories; readonly buckets: BucketCounts },
+      messageCount: number,
+    ): TokenCategories => {
+      const anchor = loadUsageAnchor(sessionID, modelKey)
+      if (anchor === undefined) return local.categories
+      const estimated = anchoredEstimate(anchor, {
+        buckets: local.buckets,
+        messageCount,
+        mediaTokens: local.categories.media,
+        localTotal: totalCategories(local.categories),
+      })
+      if (estimated === undefined) {
+        clearUsageAnchor(sessionID, modelKey)
+        return local.categories
+      }
+      return scaleTokenCategories(local.categories, estimated.total, { force: true })
+    }
+
     disposables.push(
       await ctx.session.hook("context", async (event) => {
-        const [isSubagent, settings, effective] = await Promise.all([
+        const [isSubagent, settings] = await Promise.all([
           isSubagentSession(ctx, event.sessionID),
           loadServerSettings(ctx),
-          loadEffectiveCalibration(ctx.storage, event.model),
         ])
-        const coefs = effective.coefs
         applyToolPolicyWith(isSubagent, settings, event.tools)
 
         await adoptNativeCheckpoint(ctx, event.sessionID, event.messages)
 
-        // 单次上下文遍历同时算出 categories 与 buckets，供 nudge / stats / calibration / auto 复用。
-        let measured = estimateContext(
-          { system: event.system, tools: event.tools, messages: event.messages },
-          coefs,
-        )
+        // 单次上下文遍历同时算出本地 categories 与 buckets，供 nudge / stats / auto 复用。
+        let local = estimateContext({ system: event.system, tools: event.tools, messages: event.messages })
+        const modelKey = usageAnchorModelKey(event.model)
         const notice = await maybeNudge({
           ctx,
           sessionID: event.sessionID,
@@ -324,58 +323,28 @@ export default Plugin.define({
           system: event.system,
           tools: event.tools,
           model: event.model,
-          categories: measured.categories,
+          categories: anchorCategories(event.sessionID, modelKey, local, event.messages.length),
           settings,
-          coefs,
           isSubagent,
         })
         // 提醒只追加一条纯文本：只扫描这段新增文本，避免整段上下文二次全量遍历。
-        if (notice !== undefined) measured = addAppendedText(measured, notice, coefs)
-
-        // Layer 0：锚有效时已发送前缀按真实值锁定，只对增量跑上界估算并回填 text 类别；
-        // 前缀变短/被改写（桶回退）时清锚，下轮按全量估算并重新学习。
-        const modelKey = anchorModelKey(event.model)
-        const anchor = loadPrefixAnchor(event.sessionID, modelKey)
-        if (anchor !== undefined) {
-          const current = {
-            buckets: measured.buckets,
-            messageCount: event.messages.length,
-            mediaTokens: measured.categories.media,
-            hardCeiling: measured.hardCeiling - measured.categories.media,
-          }
-          if (deltaFromAnchor(anchor, current) === undefined) {
-            clearPrefixAnchor(event.sessionID, modelKey)
-          } else {
-            const anchored = estimateAnchoredUpperBound(effective.state, anchor, current)
-            const diff = anchored - totalCategories(measured.categories)
-            if (diff !== 0) {
-              measured = {
-                ...measured,
-                categories: {
-                  ...measured.categories,
-                  text: Math.max(0, measured.categories.text + diff),
-                },
-              }
-            }
-          }
-        }
+        if (notice !== undefined) local = addAppendedText(local, notice)
+        // 最终请求以真实 usage 锚 + 合理倍率的本地增量为准；锚失效时回退默认本地估算。
+        const categories = anchorCategories(event.sessionID, modelKey, local, event.messages.length)
 
         const now = Date.now()
-        const stats = createStats(measured.categories, now)
-        // 记下这次请求的字符构成：usage 回来后按同一份统计校准系数。
+        const stats = createStats(categories, now)
+        // 记下这次请求的本地构成：step.ended 的 usage 回来后升级成真实锚。
         setBounded(
           pendingSamples,
           event.sessionID,
           {
             model: { providerID: event.model.providerID, id: event.model.id },
-            sample: {
-              buckets: measured.buckets,
-              mediaTokens: stats.media,
-            },
-            at: now,
+            buckets: local.buckets,
+            mediaTokens: local.categories.media,
+            localTotal: totalCategories(local.categories),
             messageCount: event.messages.length,
-            fingerprint: fingerprintOfBuckets(measured.buckets, event.messages.length),
-            hardCeilingText: measured.hardCeiling - stats.media,
+            at: now,
           },
           MAX_MEMORY_SESSIONS,
         )
@@ -391,9 +360,8 @@ export default Plugin.define({
           system: event.system,
           tools: event.tools,
           model: event.model,
-          categories: measured.categories,
+          categories,
           settings,
-          coefs,
         })
       }),
     )
@@ -402,8 +370,9 @@ export default Plugin.define({
       await ctx.session.hook("compaction", async (event) => {
         // 原生压缩请求走这里而非 context：同样的隐藏逻辑必须生效。
         await applyToolPolicy({ sessionID: event.sessionID, tools: event.tools })
-        // 压缩会改写真实上下文，旧的 step prompt 统计不再代表下一次请求。
+        // 压缩会改写真实上下文，旧的 step prompt 统计与真实锚不再代表下一次请求。
         forgetPromptTokens(ctx, event.sessionID)
+        clearUsageAnchor(event.sessionID)
         return handleCompaction(ctx, event)
       }),
     )
@@ -422,11 +391,8 @@ export default Plugin.define({
     return async () => {
       disposed = true
       stopEvents()
-      // 卸载前把内存里合并的样本与校准落盘，否则最后一次 turn 的观测会丢。
-      await Promise.all([
-        flushAllCacheHistorySamples(ctx.storage),
-        flushCalibration(ctx.storage),
-      ])
+      // 卸载前把内存里合并的缓存历史样本落盘，否则最后一次 turn 的观测会丢。
+      await flushAllCacheHistorySamples(ctx.storage)
       published.clear()
       pendingSamples.clear()
       await httpSyncChain.catch(() => undefined)

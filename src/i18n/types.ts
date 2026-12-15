@@ -201,30 +201,6 @@ export interface Messages {
     readonly overrideNone: string
     readonly overrideResetAll: string
     readonly overrideDelete: string
-    readonly calibration: string
-    readonly calibrationHint: string
-    readonly calibrationInvalid: string
-    readonly calibrationUnset: string
-    readonly calibrationExactScope: string
-    readonly calibrationModelScope: string
-    readonly calibrationScopeUnset: string
-    readonly calibrationResetExact: string
-    readonly calibrationResetModel: string
-    readonly calibrationBuckets: {
-      readonly cjk: string
-      readonly latin: string
-      readonly other: string
-      readonly num: string
-      readonly ws: string
-      readonly asciiPunct: string
-      readonly punctRun: string
-      readonly word2: string
-      readonly word35: string
-      readonly word68: string
-      readonly longChars: string
-      readonly camel: string
-      readonly caps: string
-    }
     readonly modelConfigured: string
     readonly overrideInheritAction: string
     readonly overrideCustom: string
@@ -269,7 +245,6 @@ export interface Messages {
       readonly total: string
       readonly nudge: string
       readonly recent: string
-      readonly calibration: string
     }
   }
   readonly languages: {

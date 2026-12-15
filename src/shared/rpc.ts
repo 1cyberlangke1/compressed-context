@@ -4,7 +4,6 @@ import type { SummaryBlock } from "./blocks.ts"
 import type { CacheSample } from "./cache.ts"
 import type { CacheDrop, CacheDropBodies } from "./cache-drops.ts"
 import type { BlockUpdateResult, EditBlockErrorCode } from "./rpc-blocks.ts"
-import type { CalibrationLayer, CalibrationSnapshot } from "./rpc-calibration.ts"
 import type { Settings } from "./settings.ts"
 import type { ContextStats } from "./stats.ts"
 import { OkJson } from "./rpc-common.ts"
@@ -18,18 +17,11 @@ import {
   CacheDropBodiesOutputJson,
   CacheHistoryOutputJson,
 } from "./rpc-cache.ts"
-import {
-  CalibrationInputJson,
-  CalibrationOutputJson,
-  CalibrationResetInputJson,
-  CalibrationSetInputJson,
-} from "./rpc-calibration.ts"
 import { SessionInputJson } from "./rpc-common.ts"
 import { SettingsGetInputJson, SettingsInputJson, SettingsOutputJson } from "./rpc-settings.ts"
 import { StatsOutputJson } from "./rpc-stats.ts"
 
 export type { BlockUpdateResult, EditBlockErrorCode }
-export type { CalibrationLayer, CalibrationSnapshot }
 /** 原生压缩写配置：TUI 只传路径，jsonc-parser 留在服务端。 */
 const NativeCompactionDisableInputJson = {
   type: "object",
@@ -69,9 +61,6 @@ export const ContextRpc: Rpc.PortableDefinition = {
       input: NativeCompactionDisableInputJson,
       output: NativeCompactionDisableOutputJson,
     },
-    calibrationGet: { input: CalibrationInputJson, output: CalibrationOutputJson },
-    calibrationSet: { input: CalibrationSetInputJson, output: OkJson },
-    calibrationReset: { input: CalibrationResetInputJson, output: OkJson },
   },
   events: {
     settingsUpdated: { schema: SettingsOutputJson },
@@ -126,22 +115,6 @@ export interface ContextRpcClient {
     input: {
       readonly path: string
     },
-    options?: { readonly location?: { readonly directory: string } },
-  ): Promise<{ readonly ok: boolean; readonly error?: string }>
-  calibrationGet(
-    input: { readonly model: string },
-    options?: { readonly location?: { readonly directory: string } },
-  ): Promise<CalibrationSnapshot>
-  calibrationSet(
-    input: {
-      readonly model: string
-      readonly coefs: readonly number[]
-      readonly scope: "exact" | "model"
-    },
-    options?: { readonly location?: { readonly directory: string } },
-  ): Promise<{ readonly ok: boolean; readonly error?: string }>
-  calibrationReset(
-    input: { readonly model: string; readonly scope: "exact" | "model" | "all" },
     options?: { readonly location?: { readonly directory: string } },
   ): Promise<{ readonly ok: boolean; readonly error?: string }>
   readonly events: {

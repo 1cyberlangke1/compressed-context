@@ -3,14 +3,11 @@ import type { Plugin } from "@opencode/plugin"
 import { sameLocation, type LocationLike } from "../../shared/location.ts"
 import { resolveForModel, triggerTokens } from "../../shared/settings.ts"
 import {
-  DEFAULT_BUCKET_COEFS,
   estimateCategories,
   totalCategories,
-  type BucketCoefs,
   type TokenCategories,
   type ToolDefinitionLike,
 } from "../../shared/tokens.ts"
-import { calibrationCoefs } from "../calibration.ts"
 import { isCompactionInFlight } from "../inflight.ts"
 import { eligibleMessages, type MessageLike } from "../select.ts"
 import { readSessionSnapshot } from "../session-ownership.ts"
@@ -47,12 +44,11 @@ export interface AutoInput {
   readonly model: ModelRefLike
   readonly categories?: TokenCategories
   readonly settings?: ServerSettings
-  readonly coefs?: BucketCoefs
   readonly session?: { readonly location?: LocationLike }
 }
 
 /**
- * 输入：上下文 + sessionID + 状态 + 已合并设置 + 生效窗口 + 系数。
+ * 输入：上下文 + sessionID + 状态 + 已合并设置 + 生效窗口。
  * 输出：是否已完成本轮决策（true 表示已处理合并链/自动开关关闭，调用方直接返回）。
  * 预期：context 钩子与 step.ended 路径共用同一套摘要超预算与合并链推进逻辑。
  */
@@ -62,9 +58,8 @@ async function handleMergeOrDisabled(input: {
   readonly state: State
   readonly settings: ReturnType<typeof resolveForModel>
   readonly limit: number | undefined
-  readonly coefs: BucketCoefs
 }): Promise<boolean> {
-  const overBudget = summaryOverBudget(input.sessionID, input.state, input.settings, input.limit, input.coefs)
+  const overBudget = summaryOverBudget(input.sessionID, input.state, input.settings, input.limit)
   if (input.state.phase !== undefined) {
     if (overBudget && (await hasSinceCompaction(input.ctx, input.sessionID, "content"))) {
       await requestCompaction(input.ctx, input.sessionID)
@@ -75,7 +70,6 @@ async function handleMergeOrDisabled(input: {
         input.state,
         input.settings,
         input.limit,
-        input.coefs,
       )
     }
     return true
@@ -96,7 +90,7 @@ async function handleMergeOrDisabled(input: {
 }
 
 /**
- * 输入：服务端上下文 + 当前请求（可选附带已预计算的 session / settings / coefs / categories）。
+ * 输入：服务端上下文 + 当前请求（可选附带已预计算的 session / settings / categories）。
  * 输出：无。
  * 预期：只有两件事——已开头的合并链继续跑；开了自动压缩且用量过线时入队。
  *       失败只记 lastError，不关闭自动压缩。
@@ -113,12 +107,11 @@ export async function maybeAutoCompress(input: AutoInput): Promise<void> {
     if (blockedByState(state)) return
     const serverSettings = input.settings ?? (await loadServerSettings(input.ctx))
     const settings = resolveForModel(serverSettings, input.model)
-    const coefs = input.coefs ?? (await calibrationCoefs(input.ctx.storage, input.model))
     const limit =
       (await resolveLimit(input.ctx, input.model, settings.contextLimit, input.sessionID)) ??
       (await effectiveLimit(input.ctx.storage, input.sessionID, input.model))
 
-    if (await handleMergeOrDisabled({ ctx: input.ctx, sessionID: input.sessionID, state, settings, limit, coefs })) {
+    if (await handleMergeOrDisabled({ ctx: input.ctx, sessionID: input.sessionID, state, settings, limit })) {
       return
     }
     if (limit === undefined) return
@@ -126,10 +119,7 @@ export async function maybeAutoCompress(input: AutoInput): Promise<void> {
       input.categories !== undefined
         ? totalCategories(input.categories)
         : totalCategories(
-            estimateCategories(
-              { system: input.system, tools: input.tools, messages: input.messages },
-              coefs,
-            ),
+            estimateCategories({ system: input.system, tools: input.tools, messages: input.messages }),
           )
     // 真实 usage 缺失时才读一次历史；读到的消息同时供 hasSinceCompaction 复用。
     let sessionMessages: readonly ContextMessage[] | undefined
@@ -150,7 +140,8 @@ export async function maybeAutoCompress(input: AutoInput): Promise<void> {
         }
       }
     }
-    const total = measured ?? estimated
+    // 本轮请求已有本地估算（context 路径会附带锚定后的分类）时优先用它，避免用到上一轮旧 usage。
+    const total = input.categories !== undefined ? estimated : (measured ?? estimated)
     const threshold = triggerTokens(settings, limit)
     if (threshold === undefined || total < threshold) return
     if (!(await hasSinceCompaction(input.ctx, input.sessionID, "user", sessionMessages))) return
@@ -188,10 +179,6 @@ export async function maybeAutoCompressStep(input: {
     if (blockedByState(state)) return
 
     const settings = resolveForModel(await loadServerSettings(input.ctx), session.model)
-    const coefs =
-      session.model === undefined
-        ? DEFAULT_BUCKET_COEFS
-        : await calibrationCoefs(input.ctx.storage, session.model)
     const effective = await effectiveLimit(input.ctx.storage, input.sessionID, session.model)
 
     if (
@@ -201,7 +188,6 @@ export async function maybeAutoCompressStep(input: {
         state,
         settings,
         limit: effective,
-        coefs,
       })
     ) {
       return

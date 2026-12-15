@@ -1,10 +1,9 @@
 import type { Context } from "@opencode/plugin/tui/context"
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js"
+import { createMemo, For } from "solid-js"
 
 import { resolveMessages } from "../../i18n/index.ts"
 import { modelTint, tintAt } from "../../shared/model-color.ts"
 import { fieldLayers, layerLabel, summarySegments, type Layer } from "../../shared/model-summary.ts"
-import { contextRpc, rpcLocation, type CalibrationSnapshot } from "../../shared/rpc.ts"
 import { localeArgument, resolveForModel, type Settings } from "../../shared/settings.ts"
 import { toHex, toRgb } from "../chart/color.ts"
 import type { UpdateSettings } from "../types.ts"
@@ -89,38 +88,6 @@ export function ModelPanel(props: {
 
   const chars = createMemo(() => Array.from(modelName()))
 
-  /** 该模型当前的估算误差；服务端不可用时不显示这一段。 */
-  const [calibration, setCalibration] = createSignal<CalibrationSnapshot>()
-
-  createEffect(() => {
-    const model = current()
-    if (model === undefined) {
-      setCalibration(undefined)
-      return
-    }
-    void (async () => {
-      try {
-        const got = await contextRpc(props.context.client).calibrationGet(
-          { model: `${model.providerID}/${model.modelID}` },
-          rpcLocation(props.context),
-        )
-        setCalibration(got)
-      } catch {
-        setCalibration(undefined)
-      }
-    })()
-  })
-
-  /** 生效模型最近一次的平均相对误差（先验或学习值，看当前用哪套）。 */
-  const estimateError = createMemo(() => {
-    const snapshot = calibration()
-    if (snapshot === undefined) return undefined
-    const prior = snapshot.source === "prior"
-    const error = prior ? snapshot.emaPrior : snapshot.emaLearned
-    const bias = prior ? snapshot.biasPrior : snapshot.biasLearned
-    return error > 0 ? { error, bias } : undefined
-  })
-
   return (
     <box flexDirection="column">
       <text>
@@ -135,18 +102,6 @@ export function ModelPanel(props: {
         <For each={segments()}>
           {(segment) => <text fg={colorOf(segment.layer)}>{segment.text}</text>}
         </For>
-        <Show when={estimateError()}>
-          {(value) => {
-            // bias = (估算-真实)/真实：负=低估，正=高估；符号追加在误差百分比前，便于看方向。
-            const bias = value().bias
-            const sign = bias < 0 ? "-" : bias > 0 ? "+" : ""
-            return (
-              <text fg={theme.text.muted}>
-                {`${copy().modelPanel.icons.calibration} ${sign}${(value().error * 100).toFixed(1)}%`}
-              </text>
-            )
-          }}
-        </Show>
       </box>
     </box>
   )

@@ -17,7 +17,6 @@ import {
 } from "./settings/options.ts"
 import { createGlobalFields } from "./settings/fields.tsx"
 import { createModelEditor, type Flow } from "./settings/model-editor.tsx"
-import { createCalibration } from "./settings/calibration.tsx"
 import { createUpdateMenu, DEFAULT_UPDATE_DEPS, type UpdateDeps } from "./update-menu.tsx"
 import { updateEntryState } from "./update-entry.ts"
 import type { UpdateSettings } from "./types.ts"
@@ -26,7 +25,7 @@ import type { UpdateSettings } from "./types.ts"
  * 输入：TUI 插件上下文 + 设置；`updateDeps` 仅供测试注入。
  * 输出：注册 /compressed-context 命令（斜杠 + 命令面板）。
  * 预期：打开设置菜单；所有文案来自语言文件，切换语言后命令会重新注册。
- *       字段开窗、按模型编辑、校准分别委托同目录子模块的工厂，入口只组装导航。
+ *       字段开窗、按模型编辑分别委托同目录子模块的工厂，入口只组装导航。
  */
 export function SettingsCommand(props: {
   readonly context: Context
@@ -83,13 +82,6 @@ export function SettingsCommand(props: {
     updateSettings: props.updateSettings,
     copy,
   })
-  const calibration = createCalibration({
-    context: props.context,
-    copy,
-    currentModel: modelEditor.currentModel,
-    keyLabel: modelEditor.keyLabel,
-  })
-
   /**
    * 每个菜单项自己的处理（穷举表：新增动作漏写处理器时编译期报错，不再静默无-op）。
    * 返回 true 表示已经在屏幕上打开了弹窗：调用方不要再重开列表，否则会把弹窗顶掉。
@@ -222,29 +214,21 @@ export function SettingsCommand(props: {
     }
   }
 
-  /** 输入：无；输出：back 回第一层，done 结束。预期：按模型的三项循环。 */
+  /** 输入：无；输出：back 回第一层，done 结束。预期：按模型的两项循环。 */
   async function openModelSection(): Promise<Flow> {
     for (;;) {
       const model = modelEditor.currentModel()
       const currentKey = currentKeyOf(modelEditor.modelEntries(), model)
-      const calibrationState =
-        model === undefined ? undefined : await calibration.fetchCalibration(`${model.providerID}/${model.id}`)
-      const picked = await props.context.ui.dialog.select<"current" | "overrides" | "calibration">({
+      const picked = await props.context.ui.dialog.select<"current" | "overrides">({
         title: copy().settings.sectionModel,
         options: buildModelSectionOptions({
           settings: props.settings,
           copy: copy(),
           ...(currentKey === undefined ? {} : { currentModel: modelEditor.keyLabel(currentKey) }),
-          ...(model === undefined ? {} : { calibration: calibration.calibrationFooter(calibrationState) }),
         }),
       })
       if (picked === undefined) return "back"
-      const result =
-        picked === "current"
-          ? await modelEditor.openCurrentModel()
-          : picked === "overrides"
-            ? await modelEditor.openOverrides()
-            : await calibration.openCalibration()
+      const result = picked === "current" ? await modelEditor.openCurrentModel() : await modelEditor.openOverrides()
       if (result === "done") return "done"
     }
   }

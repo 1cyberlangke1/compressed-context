@@ -122,9 +122,8 @@ export function Panel(props: {
   const rows = createMemo(() => {
     const value = data.stats()
     if (value === undefined || value.estimatedTotal <= 0) return []
-    // 不做「按真实总量缩放」：分类数字就是压缩阈值判定用的那一套估算，
-    // 这样侧栏显示的摘要量超过预算时，判定那边也一定超。
-    return scaleCategories(value, 0).filter((row) => row.value > 0)
+    // 分类行按真实 usage 缩放并把倍率夹在 0.5x~2x；超出范围或压缩后无真实 usage 时保持本地估算。
+    return scaleCategories(value, realUsed() ?? 0).filter((row) => row.value > 0)
   })
 
   const toggleExpanded = (): void => {
