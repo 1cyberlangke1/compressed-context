@@ -17,6 +17,10 @@ export type CategoryKey = (typeof CATEGORY_KEYS)[number]
 export interface ContextStats extends TokenCategories {
   readonly estimatedTotal: number
   readonly at: number
+  /** 最新一条已完成请求发出前的估算总量；无真实反馈时缺省。 */
+  readonly lastEstimate?: number
+  /** 同一请求 provider 返回的真实 prompt token（input + cache.read + cache.write）。 */
+  readonly lastReal?: number
 }
 
 /** 两次写入之间至少要有这么多 token 的变化，避免 durable 事件被刷屏。 */
@@ -25,6 +29,22 @@ export const PUBLISH_MIN_DELTA = 2_000
 /** 输入：分类估算 + 时间戳；输出：带合计的统计对象。 */
 export function createStats(categories: TokenCategories, now: number): ContextStats {
   return { ...categories, estimatedTotal: totalCategories(categories), at: now }
+}
+
+/** 输入：现有统计（可能没有）+ 最近请求估算与真实值；输出：附加了最新请求对比字段的统计。 */
+export function withLastRequest(
+  stats: ContextStats | undefined,
+  lastEstimate: number,
+  lastReal: number,
+  now: number,
+): ContextStats {
+  const base =
+    stats ??
+    createStats(
+      { system: 0, tools: 0, tool: 0, text: 0, recent: 0, summaries: 0, media: 0 },
+      now,
+    )
+  return { ...base, lastEstimate, lastReal }
 }
 
 /** 输入：任意 metadata 值；输出：合法数字或 undefined。 */
@@ -50,6 +70,8 @@ export function parseStats(value: unknown): ContextStats | undefined {
   const media = readNumber(record["media"])
   const estimatedTotal = readNumber(record["estimatedTotal"])
   const at = readNumber(record["at"])
+  const lastEstimate = record["lastEstimate"] === undefined ? undefined : readNumber(record["lastEstimate"])
+  const lastReal = record["lastReal"] === undefined ? undefined : readNumber(record["lastReal"])
   if (
     system === undefined ||
     tools === undefined ||
@@ -63,7 +85,20 @@ export function parseStats(value: unknown): ContextStats | undefined {
   ) {
     return undefined
   }
-  return { system, tools, tool, text, recent, summaries, media, estimatedTotal, at }
+  return {
+    system,
+    tools,
+    tool,
+    text,
+    recent,
+    summaries,
+    media,
+    estimatedTotal,
+    at,
+    ...(lastEstimate !== undefined && lastReal !== undefined && lastReal > 0
+      ? { lastEstimate, lastReal }
+      : {}),
+  }
 }
 
 /**
@@ -88,6 +123,10 @@ export function mergeMetadata(
   metadata: Readonly<Record<string, JsonValue>> | undefined,
   stats: ContextStats,
 ): Record<string, JsonValue> {
+  const previous = parseStats(metadata?.[STATS_KEY])
+  // 发布新一轮上下文估算时保留上一条请求的真实对比，直到下一次 step.ended 覆盖。
+  const lastEstimate = stats.lastEstimate ?? previous?.lastEstimate
+  const lastReal = stats.lastReal ?? previous?.lastReal
   return {
     ...(metadata ?? {}),
     [STATS_KEY]: {
@@ -100,6 +139,9 @@ export function mergeMetadata(
       media: stats.media,
       estimatedTotal: stats.estimatedTotal,
       at: stats.at,
+      ...(lastEstimate !== undefined && lastReal !== undefined
+        ? { lastEstimate, lastReal }
+        : {}),
     },
   }
 }

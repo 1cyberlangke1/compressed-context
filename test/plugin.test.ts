@@ -10,10 +10,8 @@ import {
   loadCacheHistoryLight,
 } from "../src/compression/cache-history.ts"
 import {
-  clearUsageAnchor,
-  createUsageAnchor,
-  rememberUsageAnchor,
-} from "../src/compression/usage-anchor.ts"
+  exactScaleKey,
+} from "../src/compression/estimate-scale.ts"
 import { parseStats, STATS_KEY } from "../src/shared/stats.ts"
 import { estimateContext, totalCategories } from "../src/shared/tokens.ts"
 
@@ -122,39 +120,35 @@ describe("服务端插件入口", () => {
     expect(tools).toEqual(["compress", "decompress", "checkpoint_tree"])
   })
 
-  it("context 钩子按真实 usage 锚缩放本地分类估算", async () => {
-    const { ctx, hooks, updates } = createFakeContext()
+  it("context 钩子按有界自适应倍率缩放本地分类估算", async () => {
+    const data = new Map<string, unknown>()
+    const storage = {
+      get: (key: string) => Promise.resolve(data.get(key)),
+      set: (key: string, value: unknown) => {
+        data.set(key, value)
+        return Promise.resolve()
+      },
+      remove: (key: string) => {
+        data.delete(key)
+        return Promise.resolve()
+      },
+      scan: () => Promise.resolve({ entries: [] }),
+    } as unknown as Plugin.Context["storage"]
+    const { ctx, hooks, updates } = createFakeContext({ storage })
     await plugin.setup(ctx)
     const contextHook = hooks.find((hook) => hook.name === "context")?.callback
     expect(contextHook).toBeDefined()
-    const sessionID = "ses_usage_anchor_flow"
+    const sessionID = "ses_estimate_scale_flow"
     const messages = [{ role: "user", content: [{ type: "text", text: "x".repeat(4_000) }] }]
     const event = { ...emptyContext, sessionID, messages }
-    try {
-      await contextHook?.(event)
-      const local = estimateContext({ system: [], tools: {}, messages })
-      rememberUsageAnchor(
-        createUsageAnchor({
-          sessionID,
-          modelKey: "provider/model",
-          messageCount: messages.length,
-          buckets: local.buckets,
-          mediaTokens: 0,
-          localTotal: totalCategories(local.categories),
-          realTotal: 30_000,
-          at: Date.now(),
-        }),
-      )
-      await contextHook?.(event)
-      const stats = parseStats(updates.at(-1)?.metadata?.[STATS_KEY])
-      // 锚真实总量 30k 与本地估算差超过 2x：仍以真实总量为准，分类占比按锚定总量强制缩放。
-      expect(stats?.estimatedTotal).toBe(30_000)
-      expect(
-        stats === undefined ? 0 : stats.system + stats.tools + stats.tool + stats.text + stats.recent + stats.summaries + stats.media,
-      ).toBe(30_000)
-    } finally {
-      clearUsageAnchor(sessionID)
-    }
+    const local = estimateContext({ system: [], tools: {}, messages })
+    data.set(exactScaleKey(event.model), { version: 1, factor: 1.5, samples: 1, updatedAt: 1 })
+    await contextHook?.(event)
+    const stats = parseStats(updates.at(-1)?.metadata?.[STATS_KEY])
+    expect(stats?.estimatedTotal).toBe(Math.round(totalCategories(local.categories) * 1.5))
+    expect(
+      stats === undefined ? 0 : stats.system + stats.tools + stats.tool + stats.text + stats.recent + stats.summaries + stats.media,
+    ).toBe(stats?.estimatedTotal)
   })
 
   it("开启缓存突变后，http 钩子会把非主请求的 usage 落进 storage", async () => {

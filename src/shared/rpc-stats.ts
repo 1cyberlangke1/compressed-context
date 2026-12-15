@@ -10,6 +10,8 @@ export const ContextStatsJson = {
     media: { type: "number" },
     estimatedTotal: { type: "number" },
     at: { type: "number" },
+    lastEstimate: { type: "number" },
+    lastReal: { type: "number" },
   },
   required: ["system", "tools", "tool", "text", "recent", "summaries", "media", "estimatedTotal", "at"],
   additionalProperties: false,

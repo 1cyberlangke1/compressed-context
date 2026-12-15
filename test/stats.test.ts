@@ -10,6 +10,7 @@ import {
   scaleTokenCategories,
   shouldPublish,
   STATS_KEY,
+  withLastRequest,
 } from "../src/shared/stats.ts"
 
 const categories = {
@@ -27,6 +28,19 @@ describe("createStats / parseStats", () => {
     const stats = createStats(categories, 123)
     expect(stats.estimatedTotal).toBe(5_000)
     expect(parseStats(stats)).toEqual(stats)
+  })
+
+  it("最新请求估算与真实值分别按字段保存，发布新上下文统计时保留对比", () => {
+    const stats = withLastRequest(createStats(categories, 1), 5_150, 5_000, 2)
+    expect(stats.lastEstimate).toBe(5_150)
+    expect(stats.lastReal).toBe(5_000)
+    expect(parseStats(stats)).toEqual(stats)
+    const merged = mergeMetadata({ other: "keep" }, stats)
+    const republished = mergeMetadata(merged, createStats({ ...categories, text: 1_600 }, 3))
+    const parsed = parseStats(republished[STATS_KEY])
+    expect(parsed?.lastEstimate).toBe(5_150)
+    expect(parsed?.lastReal).toBe(5_000)
+    expect(parsed?.text).toBe(1_600)
   })
 
   it("拒绝非对象、缺字段与负数", () => {

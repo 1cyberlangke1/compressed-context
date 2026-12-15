@@ -239,6 +239,7 @@ export const zh: Messages = {
       total: "📚",
       nudge: "🔔",
       recent: "🧷",
+      calibration: "🧮",
     },
   },
   languages: {

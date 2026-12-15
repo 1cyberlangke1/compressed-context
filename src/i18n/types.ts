@@ -245,6 +245,7 @@ export interface Messages {
       readonly total: string
       readonly nudge: string
       readonly recent: string
+      readonly calibration: string
     }
   }
   readonly languages: {

@@ -9,13 +9,11 @@ import {
 import { recordCacheHistoryStep, recordCacheHistoryUsage, flushAllCacheHistorySamples } from "./compression/cache-history.ts"
 import { dropTracker } from "./compression/cache-drops.ts"
 import {
-  anchoredEstimate,
-  clearUsageAnchor,
-  createUsageAnchor,
-  loadUsageAnchor,
-  rememberUsageAnchor,
-  usageAnchorModelKey,
-} from "./compression/usage-anchor.ts"
+  loadEffectiveScale,
+  recordScaleFeedback,
+  SCALE_FACTOR_MAX,
+  SCALE_FACTOR_MIN,
+} from "./compression/estimate-scale.ts"
 import { adoptNativeCheckpoint } from "./compression/adopt.ts"
 import { handleCompaction } from "./compression/compaction.ts"
 import { cleanupStaleTempFiles } from "./compression/decompress.ts"
@@ -34,15 +32,17 @@ import { usageFromWireBody } from "./shared/wire-usage.ts"
 import {
   createStats,
   mergeMetadata,
+  parseStats,
   scaleTokenCategories,
   shouldPublish,
+  withLastRequest,
+  STATS_KEY,
   type ContextStats,
 } from "./shared/stats.ts"
 import {
   addAppendedText,
   estimateContext,
   totalCategories,
-  type BucketCounts,
   type TokenCategories,
 } from "./shared/tokens.ts"
 
@@ -59,15 +59,15 @@ export default Plugin.define({
    */
   async setup(ctx) {
     const published = new Map<string, ContextStats>()
-    /** 最近一次请求的本地估算快照：等这一步的 usage 回来时升级成真实锚。 */
+    /** 最近一次请求的本地估算快照：等这一步的 usage 回来时做自适应反馈。 */
     const pendingSamples = new Map<
       string,
       {
         readonly model: { readonly providerID: string; readonly id: string }
-        readonly buckets: BucketCounts
+        readonly baseTokens: number
         readonly mediaTokens: number
-        readonly localTotal: number
-        readonly messageCount: number
+        /** 发出前展示/判定用的缩放后估算总量（用于最新请求对比）。 */
+        readonly estimatedTotal: number
         readonly at: number
       }
     >()
@@ -97,7 +97,6 @@ export default Plugin.define({
     const forgetMemory = (sessionID: string): void => {
       published.delete(sessionID)
       pendingSamples.delete(sessionID)
-      clearUsageAnchor(sessionID)
       forgetSessionRole(ctx, sessionID)
       forgetPromptTokens(ctx, sessionID)
       dropTracker().forget(sessionID)
@@ -238,18 +237,19 @@ export default Plugin.define({
             if (Date.now() - pending.at <= SAMPLE_MAX_AGE_MS) {
               const realTotal = tokens.input + tokens.cache.read + tokens.cache.write
               if (realTotal > 0) {
-                rememberUsageAnchor(
-                  createUsageAnchor({
-                    sessionID,
-                    modelKey: usageAnchorModelKey(pending.model),
-                    messageCount: pending.messageCount,
-                    buckets: pending.buckets,
-                    mediaTokens: pending.mediaTokens,
-                    localTotal: pending.localTotal,
-                    realTotal,
-                    at: Date.now(),
-                  }),
-                )
+                // 最近一条真实请求的估算/真实对比：写入 metadata 供模型面板显示。
+                await updateSessionMetadata(ctx, sessionID, (metadata) => {
+                  const current = parseStats(metadata?.[STATS_KEY])
+                  return mergeMetadata(
+                    metadata,
+                    withLastRequest(current, pending.estimatedTotal, realTotal, Date.now()),
+                  )
+                })
+                await recordScaleFeedback(ctx.storage, pending.model, {
+                  baseTokens: pending.baseTokens,
+                  realTokens: realTotal,
+                  mediaTokens: pending.mediaTokens,
+                })
               }
             }
           }
@@ -281,41 +281,29 @@ export default Plugin.define({
       applyToolPolicyWith(roleHidden, settings, input.tools)
     }
 
-    /** 输入：本地估算结果；输出：按真实锚缩放后的分类。预期：锚失效时清锚并回落本地估算。 */
-    const anchorCategories = (
-      sessionID: string,
-      modelKey: string,
-      local: { readonly categories: TokenCategories; readonly buckets: BucketCounts },
-      messageCount: number,
-    ): TokenCategories => {
-      const anchor = loadUsageAnchor(sessionID, modelKey)
-      if (anchor === undefined) return local.categories
-      const estimated = anchoredEstimate(anchor, {
-        buckets: local.buckets,
-        messageCount,
-        mediaTokens: local.categories.media,
-        localTotal: totalCategories(local.categories),
-      })
-      if (estimated === undefined) {
-        clearUsageAnchor(sessionID, modelKey)
-        return local.categories
-      }
-      return scaleTokenCategories(local.categories, estimated.total, { force: true })
+    /** 输入：13 桶原始分类 + 倍率；输出：合计精确等于 `round(localTotal * factor)` 的缩放分类。 */
+    const scaledCategories = (local: TokenCategories, factor: number): TokenCategories => {
+      const localTotal = totalCategories(local)
+      if (localTotal <= 0) return local
+      const effectiveFactor = Math.min(SCALE_FACTOR_MAX, Math.max(SCALE_FACTOR_MIN, factor))
+      if (effectiveFactor === 1) return local
+      return scaleTokenCategories(local, Math.round(localTotal * effectiveFactor), { force: true })
     }
 
     disposables.push(
       await ctx.session.hook("context", async (event) => {
-        const [isSubagent, settings] = await Promise.all([
+        const [isSubagent, settings, scale] = await Promise.all([
           isSubagentSession(ctx, event.sessionID),
           loadServerSettings(ctx),
+          loadEffectiveScale(ctx.storage, event.model),
         ])
+        const factor = scale.factor
         applyToolPolicyWith(isSubagent, settings, event.tools)
 
         await adoptNativeCheckpoint(ctx, event.sessionID, event.messages)
 
-        // 单次上下文遍历同时算出本地 categories 与 buckets，供 nudge / stats / auto 复用。
+        // 单次上下文遍历同时算出 13 桶本地 categories 与 buckets，供 nudge / stats / auto 复用。
         let local = estimateContext({ system: event.system, tools: event.tools, messages: event.messages })
-        const modelKey = usageAnchorModelKey(event.model)
         const notice = await maybeNudge({
           ctx,
           sessionID: event.sessionID,
@@ -323,27 +311,26 @@ export default Plugin.define({
           system: event.system,
           tools: event.tools,
           model: event.model,
-          categories: anchorCategories(event.sessionID, modelKey, local, event.messages.length),
+          categories: scaledCategories(local.categories, factor),
           settings,
           isSubagent,
         })
         // 提醒只追加一条纯文本：只扫描这段新增文本，避免整段上下文二次全量遍历。
         if (notice !== undefined) local = addAppendedText(local, notice)
-        // 最终请求以真实 usage 锚 + 合理倍率的本地增量为准；锚失效时回退默认本地估算。
-        const categories = anchorCategories(event.sessionID, modelKey, local, event.messages.length)
+        // 最终请求估算 = 13 桶固定估算 × 有界自适应倍率；原始 13 桶总量保留给反馈配对。
+        const categories = scaledCategories(local.categories, factor)
 
         const now = Date.now()
         const stats = createStats(categories, now)
-        // 记下这次请求的本地构成：step.ended 的 usage 回来后升级成真实锚。
+        // 记下这次请求的原始估算与展示估算：step.ended 的真实 usage 回来后更新倍率与对比。
         setBounded(
           pendingSamples,
           event.sessionID,
           {
             model: { providerID: event.model.providerID, id: event.model.id },
-            buckets: local.buckets,
+            baseTokens: totalCategories(local.categories),
             mediaTokens: local.categories.media,
-            localTotal: totalCategories(local.categories),
-            messageCount: event.messages.length,
+            estimatedTotal: stats.estimatedTotal,
             at: now,
           },
           MAX_MEMORY_SESSIONS,
@@ -370,9 +357,8 @@ export default Plugin.define({
       await ctx.session.hook("compaction", async (event) => {
         // 原生压缩请求走这里而非 context：同样的隐藏逻辑必须生效。
         await applyToolPolicy({ sessionID: event.sessionID, tools: event.tools })
-        // 压缩会改写真实上下文，旧的 step prompt 统计与真实锚不再代表下一次请求。
+        // 压缩会改写真实上下文，旧的 step prompt 统计不再代表下一次请求；模型倍率不清理。
         forgetPromptTokens(ctx, event.sessionID)
-        clearUsageAnchor(event.sessionID)
         return handleCompaction(ctx, event)
       }),
     )

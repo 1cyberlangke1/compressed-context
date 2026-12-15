@@ -9,8 +9,8 @@ import { ModelPanel } from "../src/tui/panel/model.tsx"
 // 断言全部对照语言文件，改文案不用动测试；固定 zh 避免跟着机器 locale 漂。
 const copy = resolveMessages("zh")
 
-/** 输入：无；输出：ModelPanel 需要的最小上下文。预期：当前模型是 gemini-3-pro，窗口 1M。 */
-function fakeContext(): Context {
+/** 输入：可选统计；输出：ModelPanel 需要的最小上下文。预期：当前模型是 gemini-3-pro，窗口 1M。 */
+function fakeContext(stats?: Record<string, unknown>): Context {
   return {
     theme: {
       text: {
@@ -27,7 +27,14 @@ function fakeContext(): Context {
       router: { current: () => ({ type: "session", sessionID: "ses_a" }) },
       toast: { show: () => {} },
     },
+    client: {
+      rpc: () => ({
+        statsGet: () => Promise.resolve(stats === undefined ? {} : { stats }),
+      }),
+      session: { get: () => Promise.resolve({ metadata: {} }) },
+    },
     data: {
+      on: () => () => {},
       location: {
         model: {
           list: () => [
@@ -45,8 +52,8 @@ function fakeContext(): Context {
 }
 
 /** 输入：设置 + 渲染宽度；输出：渲染好的 app。预期：语言固定 zh。 */
-async function mount(settings: Settings, width = 120) {
-  const context = fakeContext()
+async function mount(settings: Settings, width = 120, stats?: Record<string, unknown>) {
+  const context = fakeContext(stats)
   const app = await testRender(
     () => (
       <ModelPanel
@@ -104,6 +111,42 @@ describe("ModelPanel", () => {
       expect(frame).toContain(copy.modelPanel.sourceGlobal)
     } finally {
       app.renderer.destroy()
+    }
+  })
+
+  test("🧮 只显示最新一条请求的估算与真实值偏差，正负号对应估多和估少", async () => {
+    const baseStats = {
+      system: 100,
+      tools: 100,
+      tool: 100,
+      text: 700,
+      recent: 0,
+      summaries: 0,
+      media: 0,
+      estimatedTotal: 1_000,
+      at: 1,
+    }
+    const over = await mount(normalizeSettings({}), 120, {
+      ...baseStats,
+      lastEstimate: 1_030,
+      lastReal: 1_000,
+    })
+    try {
+      const frame = await over.waitForFrame((value) => value.includes(`${copy.modelPanel.icons.calibration} +3.0%`))
+      expect(frame).toContain(`${copy.modelPanel.icons.calibration} +3.0%`)
+    } finally {
+      over.renderer.destroy()
+    }
+    const under = await mount(normalizeSettings({}), 120, {
+      ...baseStats,
+      lastEstimate: 980,
+      lastReal: 1_000,
+    })
+    try {
+      const frame = await under.waitForFrame((value) => value.includes(`${copy.modelPanel.icons.calibration} -2.0%`))
+      expect(frame).toContain(`${copy.modelPanel.icons.calibration} -2.0%`)
+    } finally {
+      under.renderer.destroy()
     }
   })
 

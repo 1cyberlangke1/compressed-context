@@ -4,7 +4,6 @@ import { addBounded } from "../../shared/bounded.ts"
 import { sameLocation, type LocationLike } from "../../shared/location.ts"
 import { flushCacheHistorySamples, recordCacheHistory } from "../cache-history.ts"
 import { forgetSessionSnapshot } from "../session-ownership.ts"
-import { clearUsageAnchor } from "../usage-anchor.ts"
 import { recomputeSessionStats } from "../session-stats.ts"
 import { forgetStateCache } from "../state.ts"
 import { forgetSession } from "./cleanup.ts"
@@ -119,8 +118,6 @@ export function startSessionEvents(
         // 一次读取同时供应 pending 对账与统计刷新；统计不能再用压缩前的旧消息列表。
         const messages = await ctx.session.context({ sessionID: data.sessionID }).catch(() => undefined)
         await handleCompactionEvent(ctx, type, data.sessionID, failure, messages)
-        // 压缩改写上下文，旧的真实 usage 锚立即作废。
-        clearUsageAnchor(data.sessionID)
         // 压缩收尾是天然 flush 点：把内存里攒的历史样本落盘。
         await flushCacheHistorySamples(ctx.storage, data.sessionID)
         if (type === "ended") {
@@ -132,7 +129,6 @@ export function startSessionEvents(
       case "session.revert.committed": {
         const data = event.data as { sessionID: string }
         if (!(await owns(data.sessionID))) return
-        clearUsageAnchor(data.sessionID)
         await recomputeSessionStats(ctx, data.sessionID)
         return
       }
@@ -172,7 +168,6 @@ export function startSessionEvents(
         // 归属切换前先失效进程内状态快照并落盘缓冲样本：
         // 新 location 立即读盘，旧实例的 5s 缓存与未落盘样本不能跨 location 生效。
         forgetStateCache(ctx.storage, data.sessionID)
-        clearUsageAnchor(data.sessionID)
         await flushCacheHistorySamples(ctx.storage, data.sessionID)
         // payload 的 data.location 是真实目的地；信封 location 是源 location，不能拿来兜底。
         // 读不到目的地说明载荷缺失/损坏，按已迁走处理，宁可漏记也不能把旧会话重新认领。

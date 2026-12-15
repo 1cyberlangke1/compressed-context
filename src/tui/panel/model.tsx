@@ -1,5 +1,5 @@
 import type { Context } from "@opencode/plugin/tui/context"
-import { createMemo, For } from "solid-js"
+import { createMemo, For, Show } from "solid-js"
 
 import { resolveMessages } from "../../i18n/index.ts"
 import { modelTint, tintAt } from "../../shared/model-color.ts"
@@ -7,6 +7,7 @@ import { fieldLayers, layerLabel, summarySegments, type Layer } from "../../shar
 import { localeArgument, resolveForModel, type Settings } from "../../shared/settings.ts"
 import { toHex, toRgb } from "../chart/color.ts"
 import type { UpdateSettings } from "../types.ts"
+import { usePanelData } from "./data-scoped.ts"
 
 /**
  * 输入：TUI 上下文 + 设置。
@@ -22,6 +23,12 @@ export function ModelPanel(props: {
 }) {
   const theme = props.context.theme
   const copy = createMemo(() => resolveMessages(localeArgument(props.settings.locale)))
+  const data = usePanelData({
+    context: props.context,
+    sessionID: props.sessionID,
+    settings: () => props.settings,
+    scope: "context",
+  })
 
   /** 当前提示词选中的模型；拿不到时给 undefined。 */
   const current = createMemo(() => props.context.ui.model.current())
@@ -88,6 +95,17 @@ export function ModelPanel(props: {
 
   const chars = createMemo(() => Array.from(modelName()))
 
+  /** 最新一条已完成请求的偏差：正数=估多，负数=估少；没有真实 usage 时不显示。 */
+  const estimateText = createMemo(() => {
+    const stats = data.stats()
+    const estimate = stats?.lastEstimate
+    const real = stats?.lastReal
+    if (estimate === undefined || real === undefined || real <= 0) return undefined
+    const pct = ((estimate - real) / real) * 100
+    const sign = pct > 0 ? "+" : pct < 0 ? "-" : ""
+    return `${copy().modelPanel.icons.calibration} ${sign}${Math.abs(pct).toFixed(1)}%`
+  })
+
   return (
     <box flexDirection="column">
       <text>
@@ -102,6 +120,9 @@ export function ModelPanel(props: {
         <For each={segments()}>
           {(segment) => <text fg={colorOf(segment.layer)}>{segment.text}</text>}
         </For>
+        <Show when={estimateText()}>
+          {(text) => <text fg={theme.text.muted}>{text()}</text>}
+        </Show>
       </box>
     </box>
   )

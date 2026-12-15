@@ -240,6 +240,7 @@ export const en: Messages = {
       total: "📚",
       nudge: "🔔",
       recent: "🧷",
+      calibration: "🧮",
     },
   },
   languages: {
