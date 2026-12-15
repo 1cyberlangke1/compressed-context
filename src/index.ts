@@ -8,12 +8,7 @@ import {
 } from "./compression/auto.ts"
 import { recordCacheHistoryStep, recordCacheHistoryUsage, flushAllCacheHistorySamples } from "./compression/cache-history.ts"
 import { dropTracker } from "./compression/cache-drops.ts"
-import {
-  loadEffectiveScale,
-  recordScaleFeedback,
-  SCALE_FACTOR_MAX,
-  SCALE_FACTOR_MIN,
-} from "./compression/estimate-scale.ts"
+import { applyScaleTokens, loadEffectiveScale, recordScaleFeedback } from "./compression/estimate-scale.ts"
 import { adoptNativeCheckpoint } from "./compression/adopt.ts"
 import { handleCompaction } from "./compression/compaction.ts"
 import { cleanupStaleTempFiles } from "./compression/decompress.ts"
@@ -65,7 +60,6 @@ export default Plugin.define({
       {
         readonly model: { readonly providerID: string; readonly id: string }
         readonly baseTokens: number
-        readonly mediaTokens: number
         /** 发出前展示/判定用的缩放后估算总量（用于最新请求对比）。 */
         readonly estimatedTotal: number
         readonly at: number
@@ -248,7 +242,6 @@ export default Plugin.define({
                 await recordScaleFeedback(ctx.storage, pending.model, {
                   baseTokens: pending.baseTokens,
                   realTokens: realTotal,
-                  mediaTokens: pending.mediaTokens,
                 })
               }
             }
@@ -281,13 +274,11 @@ export default Plugin.define({
       applyToolPolicyWith(roleHidden, settings, input.tools)
     }
 
-    /** 输入：13 桶原始分类 + 倍率；输出：合计精确等于 `round(localTotal * factor)` 的缩放分类。 */
+    /** 输入：13 桶原始分类 + 倍率；输出：合计精确等于夹紧倍率后估算总量的缩放分类。 */
     const scaledCategories = (local: TokenCategories, factor: number): TokenCategories => {
       const localTotal = totalCategories(local)
       if (localTotal <= 0) return local
-      const effectiveFactor = Math.min(SCALE_FACTOR_MAX, Math.max(SCALE_FACTOR_MIN, factor))
-      if (effectiveFactor === 1) return local
-      return scaleTokenCategories(local, Math.round(localTotal * effectiveFactor), { force: true })
+      return scaleTokenCategories(local, applyScaleTokens(localTotal, factor), { force: true })
     }
 
     disposables.push(
@@ -329,7 +320,6 @@ export default Plugin.define({
           {
             model: { providerID: event.model.providerID, id: event.model.id },
             baseTokens: totalCategories(local.categories),
-            mediaTokens: local.categories.media,
             estimatedTotal: stats.estimatedTotal,
             at: now,
           },

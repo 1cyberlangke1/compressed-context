@@ -1,16 +1,12 @@
 import { sessionChains, withSessionLock } from "./session-lock.ts"
 import type { StorageLike } from "./state.ts"
 
-/** 自适应倍率下限：永远不低于原始 13 桶估算。 */
+/** 自适应倍率下限：不缩放，永不把估算压到原始 13 桶以下。 */
 export const SCALE_FACTOR_MIN = 1
-/** 自适应倍率硬上限：防止任何单次异常观测把后续估算带飞。 */
-export const SCALE_FACTOR_MAX = 2
-/** 真实观测修正时预留保守余量：宁可多估 1%，不允许少估。 */
-export const SCALE_MARGIN = 1.01
+/** 自适应倍率硬上限：覆盖所有被接受的观测（<=3x），同时防止脏观测带飞。 */
+export const SCALE_FACTOR_MAX = 3
 /** 安全观测时倍率向 1 回落的保留系数。 */
 export const SCALE_DECAY = 0.95
-/** 小于这个 token 数的请求不参与学习：比例噪声太大。 */
-export const MIN_SAMPLE_TOKENS = 1_000
 /** 真实/估算超过这个比值视为脏观测，整条忽略（旧事故是 4.55x）。 */
 export const MAX_OBSERVATION_RATIO = 3
 
@@ -75,24 +71,23 @@ export function parseScaleState(value: unknown): ScaleState | undefined {
 }
 
 /**
- * 输入：当前倍率 + 本次请求的本地估算/真实 prompt token（可选媒体）。
+ * 输入：当前倍率 + 本次请求的本地估算/真实 prompt token。
  * 输出：新的保守倍率；不可信或不该学习的观测返回 undefined。
- * 预期：低估时立即抬到 `真实/估算 * 1.01` 且不超过 2x；高估时向 1 缓慢回落但
- *       不低于 1、也不低于本次观测所需倍率；脏观测（>3x、小样本、带媒体、非正）整条忽略。
+ * 预期：低估时立即抬到 `真实/估算` 且覆盖所有可接受观测（最高 3x）；
+ *       高估时向 1 缓慢回落但不低于 1、也不低于本次观测所需倍率；
+ *       脏观测（>3x、非正）整条忽略。
  */
 export function computeScaleUpdate(
   currentFactor: number,
   baseTokens: number,
   realTokens: number,
-  mediaTokens = 0,
 ): number | undefined {
   if (
     !Number.isFinite(currentFactor) ||
     !Number.isFinite(baseTokens) ||
     !Number.isFinite(realTokens) ||
-    baseTokens < MIN_SAMPLE_TOKENS ||
-    realTokens <= 0 ||
-    mediaTokens > 0
+    baseTokens <= 0 ||
+    realTokens <= 0
   ) {
     return undefined
   }
@@ -101,12 +96,20 @@ export function computeScaleUpdate(
     return undefined
   }
   const current = Math.min(SCALE_FACTOR_MAX, Math.max(SCALE_FACTOR_MIN, currentFactor))
-  const required = Math.min(
-    SCALE_FACTOR_MAX,
-    Math.max(SCALE_FACTOR_MIN, observedRatio * SCALE_MARGIN),
-  )
+  const required = Math.min(SCALE_FACTOR_MAX, Math.max(SCALE_FACTOR_MIN, observedRatio))
   if (required > current) return required
-  return Math.max(SCALE_FACTOR_MIN, required, 1 + (current - 1) * SCALE_DECAY)
+  return Math.max(
+    SCALE_FACTOR_MIN,
+    required,
+    SCALE_FACTOR_MIN + (current - SCALE_FACTOR_MIN) * SCALE_DECAY,
+  )
+}
+
+/** 输入：13 桶原始总量 + 倍率；输出：夹紧倍率后向上取整的最终估算总量。 */
+export function applyScaleTokens(total: number, factor: number): number {
+  if (!Number.isFinite(total) || total <= 0) return 0
+  const clamped = Math.min(SCALE_FACTOR_MAX, Math.max(SCALE_FACTOR_MIN, factor))
+  return Math.ceil(total * clamped)
 }
 
 /** 输入：storage + 模型；输出：生效倍率与来源层。预期：精确层 > 全局层 > 默认 1。 */
@@ -126,7 +129,7 @@ export async function loadEffectiveScale(
   } catch {
     // storage 读取失败时回落到默认 1，不影响主请求。
   }
-  return { factor: 1, scope: "default" }
+  return { factor: SCALE_FACTOR_MIN, scope: "default" }
 }
 
 const chains = sessionChains(Symbol.for("compressed-context.estimate-scale-chains"))
@@ -143,17 +146,11 @@ export async function recordScaleFeedback(
   input: {
     readonly baseTokens: number
     readonly realTokens: number
-    readonly mediaTokens: number
   },
 ): Promise<number | undefined> {
   return withSessionLock(chains, normalizeScaleModelName(model.id), async () => {
     const effective = await loadEffectiveScale(storage, model)
-    const next = computeScaleUpdate(
-      effective.factor,
-      input.baseTokens,
-      input.realTokens,
-      input.mediaTokens,
-    )
+    const next = computeScaleUpdate(effective.factor, input.baseTokens, input.realTokens)
     if (next === undefined) return undefined
     const state: ScaleState = {
       version: 1,
