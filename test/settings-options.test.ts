@@ -123,7 +123,7 @@ describe("三层菜单", () => {
     ])
     expect(sections[0]?.title).toBe("默认设置")
     // 默认设置 footer 完整包含四组参数（阈值 · 提醒 · 预算 · 保留块），顺序与子菜单内严格一致
-    expect(sections[0]?.footer).toBe("80% · 50k · 10%/50% · 2")
+    expect(sections[0]?.footer).toBe("80% · 50k · 3%/10% · 2")
     expect(sections[1]?.footer).toBe("[google]gemini-3-pro")
     // 摘要分类包含完整四项（语言 · 格式 · 时间线 · 块头估算）
     expect(sections[2]?.footer).toBe("自动 · Markdown · 关 · 关")

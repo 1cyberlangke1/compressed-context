@@ -117,7 +117,7 @@ describe("保存前裁剪", () => {
   test("等于继承值的字段被去掉，全等时整条返回 undefined", () => {
     const base = resolveForModel(baseSettings(), undefined)
     expect(pruneModelOverride({ triggerPercent: 80 }, base)).toBeUndefined()
-    expect(pruneModelOverride({ triggerPercent: 85, summaryTotalPercent: 50 }, base)).toEqual({ triggerPercent: 85 })
+    expect(pruneModelOverride({ triggerPercent: 85, summaryTotalPercent: 10 }, base)).toEqual({ triggerPercent: 85 })
     // 保留压缩块数与继承值相同就删除，不同才保留。
     expect(pruneModelOverride({ recentT1Blocks: 2 }, base)).toBeUndefined()
     expect(pruneModelOverride({ recentT1Blocks: 4 }, base)).toEqual({ recentT1Blocks: 4 })

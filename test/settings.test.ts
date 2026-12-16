@@ -33,8 +33,8 @@ describe("initialSettings / normalizeSettings", () => {
       locale: "en",
       triggerPercent: 80,
       nudgeGrowthTokens: 50_000,
-      summaryBlockPercent: 10,
-      summaryTotalPercent: 50,
+      summaryBlockPercent: 3,
+      summaryTotalPercent: 10,
       recentT1Blocks: 2,
       summaryLanguage: "auto",
       summaryFormat: "markdown",
@@ -76,10 +76,10 @@ describe("initialSettings / normalizeSettings", () => {
     expect(settings.summaryLanguage).toBe("zh")
 
     for (const bad of [0, 91, Number.NaN, Number.POSITIVE_INFINITY, -1, "20"]) {
-      expect(initialSettings({ summaryBlockPercent: bad }).summaryBlockPercent).toBe(10)
+      expect(initialSettings({ summaryBlockPercent: bad }).summaryBlockPercent).toBe(3)
     }
     for (const bad of [0, 91, Number.NaN, Number.POSITIVE_INFINITY, -1, "60"]) {
-      expect(initialSettings({ summaryTotalPercent: bad }).summaryTotalPercent).toBe(50)
+      expect(initialSettings({ summaryTotalPercent: bad }).summaryTotalPercent).toBe(10)
     }
     // 单条允许大于全部：全部是合并触发线，不是单条的硬上限。
     expect(initialSettings({ summaryBlockPercent: 30, summaryTotalPercent: 20 }).summaryTotalPercent).toBe(20)
@@ -87,7 +87,7 @@ describe("initialSettings / normalizeSettings", () => {
   })
 
   it("旧设置缺失或非法时 effective 回退", () => {
-    expect(effectiveSummaryBlockPercent({ ...DEFAULT_SETTINGS, summaryBlockPercent: Number.NaN })).toBe(10)
+    expect(effectiveSummaryBlockPercent({ ...DEFAULT_SETTINGS, summaryBlockPercent: Number.NaN })).toBe(3)
     expect(
       effectiveSummaryTotalPercent({
         ...DEFAULT_SETTINGS,
@@ -115,14 +115,14 @@ describe("initialSettings / normalizeSettings", () => {
       budgetTokens: 100_000,
     })
     expect(resolveSummaryLimits(DEFAULT_SETTINGS, 200_000)).toEqual({
-      blockChars: 20_000,
-      totalChars: 100_000,
-      budgetTokens: 100_000,
+      blockChars: 6_000,
+      totalChars: 20_000,
+      budgetTokens: 20_000,
     })
     expect(resolveSummaryLimits(DEFAULT_SETTINGS, 50_000)).toEqual({
-      blockChars: 5_000,
-      totalChars: 25_000,
-      budgetTokens: 25_000,
+      blockChars: 1_500,
+      totalChars: 5_000,
+      budgetTokens: 5_000,
     })
     // 窗口小于预留时物理上放不下，上限归零，由校验报真实原因。
     expect(resolveSummaryLimits(DEFAULT_SETTINGS, SUMMARY_WINDOW_RESERVE)).toEqual({
@@ -138,7 +138,7 @@ describe("initialSettings / normalizeSettings", () => {
     expect(initialSettings({ nativeCompactionPromptDismissed: "yes" }).nativeCompactionPromptDismissed).toBe(false)
     // 旧配置残留的全局 contextLimit 被忽略；窗口只来自按模型覆盖。
     expect("contextLimit" in normalizeSettings({ contextLimit: "200k" })).toBe(false)
-    expect(normalizeSettings({ summaryBlockPercent: 200 }).summaryBlockPercent).toBe(10)
+    expect(normalizeSettings({ summaryBlockPercent: 200 }).summaryBlockPercent).toBe(3)
     expect(initialSettings({ summaryFormat: "babel" }).summaryFormat).toBe("babel")
     expect(initialSettings({ summaryFormat: "xml" }).summaryFormat).toBe("markdown")
   })

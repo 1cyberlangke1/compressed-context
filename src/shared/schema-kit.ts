@@ -521,7 +521,7 @@ export const SETTINGS_SPEC = {
     group: "defaults",
   }),
   summaryBlockPercent: definePercentSetting("summaryBlockPercent", {
-    defaultValue: 10,
+    defaultValue: 3,
     min: 1,
     max: 90,
     server: true,
@@ -530,7 +530,7 @@ export const SETTINGS_SPEC = {
     group: "defaults",
   }),
   summaryTotalPercent: definePercentSetting("summaryTotalPercent", {
-    defaultValue: 50,
+    defaultValue: 10,
     min: 1,
     max: 90,
     server: true,

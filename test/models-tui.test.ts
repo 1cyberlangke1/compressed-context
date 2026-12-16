@@ -75,8 +75,8 @@ describe("覆盖编辑屏", () => {
 
     const total = rows.find((row) => row.field === "summaryTotalPercent")
     expect(total?.overridden).toBe(false)
-    expect(total?.value).toBe("50%")
-    expect(total?.preview).toBe("≈ 500k")
+    expect(total?.value).toBe("10%")
+    expect(total?.preview).toBe("≈ 100k")
   })
 
   test("不同模型窗口下预览不同", () => {

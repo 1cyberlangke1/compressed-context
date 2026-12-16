@@ -30,7 +30,7 @@ describe("按模型设置的保存", () => {
   test("只写与继承值不同的字段", async () => {
     const { file, layers, ctx } = await workspace()
     const settings = normalizeSettings({
-      models: { "google/gemini-3-pro": { triggerPercent: 85, summaryTotalPercent: 50 } },
+      models: { "google/gemini-3-pro": { triggerPercent: 85, summaryTotalPercent: 10 } },
     })
     await saveSettings(ctx, settings, layers)
     const saved = await readJson(file)
