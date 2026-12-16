@@ -223,11 +223,12 @@ export default Plugin.define({
       onSessionIdle: clearSessionMemory,
       onSessionDeleted: forgetMemory,
       onStepEnded: ({ sessionID, messageID, tokens }) => {
-        // 输入：本 step 的 usage 事件；输出：异步落账 Promise。
-        // 预期：首个 await 前同步取走并删除本请求的 pending 快照，避免下一请求 context 覆盖槽位后错配。
+        // 输入：本 step 的 usage 事件；输出：无（后台异步落账）。
+        // 预期：同步取走并删除本请求的 pending 快照，再脱离事件队列异步处理，避免下一请求 context
+        //       覆盖槽位后错配，也避免等待事件队列里的 compaction.ended 造成时序回退。
         const pending = pendingSamples.get(sessionID)
         if (pending !== undefined) pendingSamples.delete(sessionID)
-        return (async () => {
+        void (async () => {
           await recordCacheHistoryStep(ctx, sessionID, { messageID, tokens })
           if (pending !== undefined && Date.now() - pending.at <= SAMPLE_MAX_AGE_MS) {
             const realTotal = tokens.input + tokens.cache.read + tokens.cache.write
