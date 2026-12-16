@@ -383,6 +383,72 @@ describe("DropCompare", () => {
     }
   })
 
+  test("一侧滚动后另一侧同步跟随，内容不消失", async () => {
+    keymapFactories.length = 0
+    const lines = Array.from({ length: 120 }, (_, i) => `"k${i.toString()}": ${i.toString()}`)
+    const body = `{${lines.join(",\n")}}`
+    const app = await testRender(
+      () => (
+        <DropCompare
+          context={fakeContext([])}
+          sessionID="ses_a"
+          drop={drop("m2", { body, previousBody: body })}
+          copy={copy}
+          onBack={() => {}}
+        />
+      ),
+      { width: 120, height: 40 },
+    )
+    app.renderer.start()
+    // 输入：无；输出：等待轮询与下一帧；预期：跨过 SCROLL_POLL_MS 的 80ms 让同步与虚拟窗口刷新。
+    const settle = async (): Promise<string> => {
+      await new Promise((resolve) => setTimeout(resolve, 140))
+      await app.renderOnce()
+      return app.captureCharFrame()
+    }
+    // 输入：帧 + 关键字；输出：该关键字在帧中出现的次数；预期：左右两栏同时显示时按 2 次判定。
+    const countIn = (frame: string, needle: string): number => {
+      let count = 0
+      let from = 0
+      while (true) {
+        const at = frame.indexOf(needle, from)
+        if (at < 0) return count
+        count += 1
+        from = at + needle.length
+      }
+    }
+    try {
+      await app.waitForFrame((value) => value.includes('"k0"'))
+      const columns = collectScrollboxes(app.renderer.root).filter((box) => box.scrollX)
+      const left = columns[0]
+      const right = columns[1]
+      if (left === undefined || right === undefined) throw new Error("compare columns missing")
+
+      // 只滚右栏：旧实现只改窗口不同步左栏 scrollTop，左栏会掉进空白占位区。
+      right.scrollTop = 60
+      const downRight = await settle()
+      expect(left.scrollTop).toBe(60)
+      expect(right.scrollTop).toBe(60)
+      expect(countIn(downRight, '"k59"')).toBeGreaterThanOrEqual(2)
+
+      // 只滚左栏继续向下：右栏同样必须跟随。
+      left.scrollTop = 80
+      const downLeft = await settle()
+      expect(left.scrollTop).toBe(80)
+      expect(right.scrollTop).toBe(80)
+      expect(countIn(downLeft, '"k79"')).toBeGreaterThanOrEqual(2)
+
+      // 只把右栏向上滚：另一个栏位不能把偏移按 max 拉回旧值。
+      right.scrollTop = 30
+      const upRight = await settle()
+      expect(left.scrollTop).toBe(30)
+      expect(right.scrollTop).toBe(30)
+      expect(countIn(upRight, '"k29"')).toBeGreaterThanOrEqual(2)
+    } finally {
+      app.renderer.destroy()
+    }
+  })
+
   test("节点内容超长行横向能滚到行尾（宽度不封顶 2000）", async () => {
     const node: CacheDropNode = {
       key: "content",

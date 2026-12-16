@@ -120,46 +120,55 @@ export function DropCompare(props: {
   const [offset, setOffset] = createSignal(0)
   let leftBox: ScrollBoxRenderable | undefined
   let rightBox: ScrollBoxRenderable | undefined
+  /** 上一次两栏同步到的实际 scrollTop；轮询用它判断当前是哪一栏被滚轮或滚动条移动了。 */
+  let syncedTop = 0
 
   /** 输入：目标偏移；输出：夹紧到 [0, 总行-1] 的偏移。预期：空列表时恒 0。 */
   const clampOffset = (target: number): number => {
     const max = Math.max(0, visibleRows().length - 1)
     return Math.min(max, Math.max(0, Math.floor(target)))
   }
-  /** 把回调的偏移写回两栏原生 scrollTop（内容总高不变，数值直接对应行号）。 */
-  const syncScrollTops = (): void => {
-    const top = offset()
-    if (leftBox !== undefined) leftBox.scrollTop = top
-    if (rightBox !== undefined) rightBox.scrollTop = top
+  /**
+   * 输入：目标偏移；输出：无。
+   * 预期：把偏移写回两栏原生 scrollTop，再用原生夹紧后的实际值校正共享偏移和 syncedTop；
+   *       两栏必须同时写，只写一栏会让另一栏停在旧位置、虚拟窗口重排后落入空白占位区。
+   */
+  const syncOffset = (target: number): void => {
+    const next = clampOffset(target)
+    if (leftBox !== undefined) leftBox.scrollTop = next
+    if (rightBox !== undefined) rightBox.scrollTop = next
+    const applied = leftBox?.scrollTop ?? rightBox?.scrollTop
+    const actual = applied !== undefined && Number.isFinite(applied) ? Math.floor(applied) : next
+    setOffset(actual)
+    syncedTop = actual
   }
   /** 输入：行数增量；输出：无。预期：移动共享偏移并同步两栏，Tab 切换的栏决定键盘作用对象。 */
   const moveBy = (delta: number): void => {
-    setOffset(clampOffset(offset() + delta))
-    syncScrollTops()
+    syncOffset(offset() + delta)
   }
   /** 输入：目标行号；输出：无。预期：Home/End 跳转用，同样同步两栏。 */
   const jumpTo = (target: number): void => {
-    setOffset(clampOffset(target))
-    syncScrollTops()
+    syncOffset(target)
   }
 
   // 当前报文换了就回顶：left/right 来源变化时偏移与原生滚动一起归零。
   createEffect(() => {
     void leftSource()
     void rightSource()
-    setOffset(0)
-    if (leftBox !== undefined) leftBox.scrollTop = 0
-    if (rightBox !== undefined) rightBox.scrollTop = 0
+    syncOffset(0)
   })
-  // 原生滚轮滚动不经过键盘层：轮询两栏 scrollTop，谁滚了就把共享偏移同步过去（另一栏数值不变、内容自动跟随）。
+  // 原生滚轮滚动不经过键盘层：轮询两栏 scrollTop，认出偏离同步位置的那一栏，再把两栏一起移到新位置。
   createEffect(() => {
     const timer = setInterval(() => {
-      const tops = [leftBox?.scrollTop, rightBox?.scrollTop].flatMap((value) =>
-        value !== undefined && Number.isFinite(value) ? [Math.floor(value)] : [],
-      )
-      if (tops.length === 0) return
-      const target = Math.max(...tops)
-      if (Math.abs(target - offset()) >= 1) setOffset(clampOffset(target))
+      const left = leftBox?.scrollTop
+      const right = rightBox?.scrollTop
+      if (left === undefined || right === undefined) return
+      if (left === right) {
+        if (Math.abs(left - syncedTop) >= 1) syncOffset(left)
+        return
+      }
+      const target = Math.abs(left - syncedTop) >= Math.abs(right - syncedTop) ? left : right
+      syncOffset(target)
     }, SCROLL_POLL_MS)
     onCleanup(() => {
       clearInterval(timer)
