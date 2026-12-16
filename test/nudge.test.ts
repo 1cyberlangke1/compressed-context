@@ -118,18 +118,36 @@ describe("主动压缩提醒", () => {
     expect(textCompressed).toContain("carrying forward still-open objectives")
   })
 
-  it("提醒里带上按类别的上下文构成，只列非零项", () => {
-    const text = buildNudgeText({
+  it("提醒首行只给窗口占用、不再输出分类构成；占用未知时首行只留前缀", () => {
+    const withUsage = buildNudgeText({
       growthTokens: 51_000,
-      categories: categories({ system: 12_000, tools: 5_300, tool: 45_200, text: 15_100, summaries: 38_000, media: 1_500 }),
+      categories: categories({
+        system: 12_000,
+        tools: 5_300,
+        tool: 45_200,
+        text: 15_100,
+        summaries: 38_000,
+        media: 1_500,
+      }),
+      hasCompressed: true,
+      format: "babel",
+      promptTokens: 84_000,
+      contextLimit: 200_000,
+    })
+    expect(withUsage.split("\n")[0]).toBe("[context-reminder] Window usage: ~42% (84k / 200k).")
+    expect(withUsage).not.toContain("Context:")
+    expect(withUsage).not.toContain("system |")
+    expect(withUsage).not.toContain("summaries")
+
+    const noUsage = buildNudgeText({
+      growthTokens: 51_000,
+      categories: categories({ system: 12_000, tool: 45_200, summaries: 38_000 }),
       hasCompressed: true,
       format: "babel",
     })
-    expect(text).toContain(
-      "Context: 12k system | 5.3k tools | 45k tool | 15k text | 1.5k media | 38k summaries.",
-    )
-    // recent 不参与构成行：它不是可压缩的新增内容。
-    expect(text).not.toContain("recent")
+    expect(noUsage.split("\n")[0]).toBe("[context-reminder]")
+    expect(noUsage).not.toContain("Context:")
+    expect(noUsage).not.toContain("Window usage")
   })
 
   it("Babel 提醒带正反例铁律，禁止括号里写整句", () => {
@@ -415,7 +433,7 @@ describe("主动压缩提醒", () => {
       promptTokens: 84_000,
       contextLimit: 200_000,
     })
-    expect(text).toContain("Window usage: ~42% (84k / 200k).")
+    expect(text.split("\n")[0]).toBe("[context-reminder] Window usage: ~42% (84k / 200k).")
   })
 
   it("占用或窗口未知时不写 Window usage 行", () => {
@@ -427,6 +445,7 @@ describe("主动压缩提醒", () => {
       promptTokens: 84_000,
     })
     expect(noLimit).not.toContain("Window usage")
+    expect(noLimit.split("\n")[0]).toBe("[context-reminder]")
 
     const noUsage = buildNudgeText({
       growthTokens: 51_000,
@@ -436,6 +455,7 @@ describe("主动压缩提醒", () => {
       contextLimit: 200_000,
     })
     expect(noUsage).not.toContain("Window usage")
+    expect(noUsage.split("\n")[0]).toBe("[context-reminder]")
   })
 
   it("切换模型后立刻按新模型的生效窗口显示占用", async () => {
@@ -498,7 +518,7 @@ describe("提醒去重", () => {
     messages.push({
       id: "m3",
       role: "user",
-      content: [{ type: "text", text: `${NUDGE_PREFIX} Context: 12k text.` }],
+      content: [{ type: "text", text: `${NUDGE_PREFIX} Window usage: ~1% (1k / 200k).` }],
     })
 
     expect(await maybeNudge(input(storage, messages))).toBeUndefined()

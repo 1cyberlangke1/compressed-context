@@ -42,7 +42,6 @@ export {
   estimateCategories,
   estimateContext,
   estimateHardCeiling,
-  formatCategoryBreakdown,
   totalCategories,
 } from "./tokens-context.ts"
 export {

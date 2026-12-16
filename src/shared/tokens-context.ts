@@ -6,7 +6,6 @@
  * 预期：等价于分别调用 `estimateCategories` 与 `estimateBuckets`，但只遍历一次上下文；
  *       内部扫描收集在 `tokens-collect.ts`。
  */
-import { formatTokens } from "./format.ts"
 import { BUCKET_NAMES, DEFAULT_BUCKET_COEFS, emptyBuckets, type BucketCoefs, type BucketCounts } from "./tokens-buckets.ts"
 import {
   hardCeilingFromBytes,
@@ -183,25 +182,6 @@ export function addAppendedText(
  */
 export function contentCategories(categories: TokenCategories): number {
   return categories.tools + categories.tool + categories.text + categories.media
-}
-
-/**
- * 输入：分类估算。
- * 输出：一行构成摘要，如 `12.0k system | 5.3k tools | 45.2k tool | 15.1k text | 38.0k summaries`。
- * 预期：只列出非零类别，媒体非零时插在文本之后；全为 0 时返回空串。
- */
-export function formatCategoryBreakdown(categories: TokenCategories): string {
-  const parts: string[] = []
-  const push = (label: string, value: number): void => {
-    if (value > 0) parts.push(`${formatTokens(value)} ${label}`)
-  }
-  push("system", categories.system)
-  push("tools", categories.tools)
-  push("tool", categories.tool)
-  push("text", categories.text)
-  push("media", categories.media)
-  push("summaries", categories.summaries)
-  return parts.join(" | ")
 }
 
 /** 输入：分类估算；输出：各类之和。 */

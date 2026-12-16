@@ -6,7 +6,6 @@ import { resolveForModel, type SummaryFormat } from "../shared/settings.ts"
 import {
   contentCategories,
   estimateCategories,
-  formatCategoryBreakdown,
   totalCategories,
   type TokenCategories,
   type ToolDefinitionLike,
@@ -114,9 +113,9 @@ function lastMessageIsNudge(messages: readonly MessageLike[]): boolean {
  * 输入：本次增长量、当前上下文构成、是否已有压缩块、摘要格式、
  *       当前 prompt 全桶估算占用与本次请求模型的生效窗口。
  * 输出：提醒文本。
- * 预期：先给真实构成与占用，再给「这段流还在用就放着、有结论时再压」的可核对判据，
- *       接着附该格式的摘要写法铁律，最后用一句动作锚点把回复钉在工具调用上。
- *       占用与窗口任一未知就不写占用行，不影响提醒本身。
+ * 预期：首行给前缀与窗口占用（占用未知时只留前缀），再给增长量与「这段流还在用就放着、
+ *       有结论时再压」的可核对判据，接着附该格式的摘要写法铁律，最后用动作锚点把回复钉在工具调用上。
+ *       占用与窗口任一未知就不写占用，不影响提醒本身。
  */
 export function buildNudgeText(input: {
   readonly growthTokens: number
@@ -127,8 +126,7 @@ export function buildNudgeText(input: {
   readonly contextLimit?: number
 }): string {
   const scope = input.hasCompressed ? "since the last compressed block" : "since the session started"
-  const breakdown = formatCategoryBreakdown(input.categories)
-  // 占用行：口径与阈值判定同一估算器，避免两套数字。
+  // 首行只放前缀与窗口占用：与阈值判定同一估算器，不再重复展开分类构成。
   const usage =
     input.promptTokens !== undefined &&
     input.promptTokens > 0 &&
@@ -137,8 +135,7 @@ export function buildNudgeText(input: {
       ? `Window usage: ~${Math.round((input.promptTokens / input.contextLimit) * 100).toString()}% (${formatTokens(input.promptTokens)} / ${formatTokens(input.contextLimit)}).`
       : undefined
   const lines = [
-    `${NUDGE_PREFIX}${breakdown.length > 0 ? ` Context: ${breakdown}.` : ""}`,
-    ...(usage !== undefined ? [usage] : []),
+    usage === undefined ? NUDGE_PREFIX : `${NUDGE_PREFIX} ${usage}`,
     // 增长量只算会膨胀的内容（工具定义/结果、文本、媒体），不含系统提示词、摘要块与最近保留区。
     `Content has grown by about ${formatTokens(input.growthTokens)} tokens ${scope}.`,
     // 保留「可以放着」的出口，判据是这段流是否仍在用；不写「稍后会自动压缩」这种无对象、无约束的安慰。
