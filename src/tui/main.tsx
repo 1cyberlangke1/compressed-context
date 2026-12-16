@@ -1,15 +1,11 @@
 import { Plugin } from "@opencode/plugin/tui"
-import { createStore, reconcile } from "solid-js/store"
 
-import { errorText } from "../shared/error-text.ts"
 import { contextRpc, rpcLocation } from "../shared/rpc.ts"
-import { DEFAULT_SETTINGS, normalizeSettings, type Settings } from "../shared/settings.ts"
 import { configFileLayers } from "./config-layers.ts"
-import { applySettingsMutation, snapshotSettings } from "./settings-draft.ts"
 import { maybePromptNativeCompaction } from "./native-compaction-dialog.ts"
 import { DropsDialog } from "./panel/drops-dialog.tsx"
+import { createSettingsController } from "./settings-controller.ts"
 import { registerTuiSlots } from "./slots.tsx"
-import type { UpdateSettings } from "./types.ts"
 
 export default Plugin.define({
   id: "compressed-context.tui",
@@ -24,36 +20,9 @@ export default Plugin.define({
     const rpc = contextRpc(context.client)
     // 每次调用现算路由：setup 时 context.location 可能还没就绪，不能把它固化成常量。
     const callOptions = (): ReturnType<typeof rpcLocation> => rpcLocation(context)
-    let initial = DEFAULT_SETTINGS
-    try {
-      initial = normalizeSettings({ ...(await rpc.settingsGet({ layers }, callOptions())) })
-    } catch {
-      // 服务端插件尚未加载：先用默认值，保存时再报错。
-    }
-    const [settings, setSettings] = createStore<Settings>(initial)
-
-    // 监听来自服务端的配置更新事件（外部窗口保存或直接修改配置文件）：
-    const offSettingsUpdated = rpc.events.on("settingsUpdated", (event) => {
-      setSettings(reconcile(normalizeSettings({ ...event.data })))
-    })
-
-    const updateSettings: UpdateSettings = async (mutation) => {
-      // 必须连 models 一起浅拷贝：单独 spread store 时 models 仍是 store 的代理，
-      // 往里写新键会被忽略，保存出去的 models 永远是空的。
-      const previous: Settings = snapshotSettings(settings)
-      const next = applySettingsMutation(settings, mutation)
-      setSettings(reconcile(next))
-      try {
-        const result = await rpc.settingsSet({ ...next, layers }, callOptions())
-        if (!result.ok) throw new Error(result.error ?? "settings write failed")
-      } catch (error) {
-        setSettings(reconcile(previous))
-        context.ui.toast.show({
-          message: errorText(error),
-          variant: "error",
-        })
-      }
-    }
+    // 设置读取带重试与就绪门控：热重载期间 settingsGet 失败也不能把默认值写回磁盘。
+    const controller = await createSettingsController({ context, rpc, layers, callOptions })
+    const { settings, updateSettings } = controller
 
     // 缓存突变走阅读弹窗：点侧栏行预选该条，/cache-drops 打开最新一条。
     const openDrops = (sessionID: string, messageID?: string): void => {
@@ -72,14 +41,15 @@ export default Plugin.define({
     // 宿主 sidebar.content 的 gap 负责分区之间的空行；新增槽位只改注册表一处。
     const disposeSlots = registerTuiSlots(context, { settings, updateSettings, openDrops })
 
-    // 等 UI 挂载后再弹；检测或弹窗失败都不阻塞插件启动。
+    // 等 UI 挂载后再弹；读取未就绪时不拿默认值触发原生压缩询问，检测或弹窗失败也不阻塞插件启动。
     const promptTimer = setTimeout(() => {
+      if (!controller.ready()) return
       void maybePromptNativeCompaction(context, settings, updateSettings).catch(() => undefined)
     }, 0)
 
     return () => {
       clearTimeout(promptTimer)
-      offSettingsUpdated()
+      controller.dispose()
       for (const dispose of disposeSlots) dispose()
     }
   },
