@@ -383,9 +383,9 @@ describe("DropCompare", () => {
     }
   })
 
-  test("一侧滚动后另一侧同步跟随，内容不消失", async () => {
+  test("左右两栏各自独立滚动，不互相带动", async () => {
     keymapFactories.length = 0
-    const lines = Array.from({ length: 120 }, (_, i) => `"k${i.toString()}": ${i.toString()}`)
+    const lines = Array.from({ length: 200 }, (_, i) => `"k${i.toString()}": ${i.toString()}`)
     const body = `{${lines.join(",\n")}}`
     const app = await testRender(
       () => (
@@ -400,13 +400,13 @@ describe("DropCompare", () => {
       { width: 120, height: 40 },
     )
     app.renderer.start()
-    // 输入：无；输出：等待轮询与下一帧；预期：跨过 SCROLL_POLL_MS 的 80ms 让同步与虚拟窗口刷新。
+    // 输入：无；输出：等待轮询与下一帧；预期：跨过 SCROLL_POLL_MS 的 80ms 让各自虚拟窗口刷新。
     const settle = async (): Promise<string> => {
       await new Promise((resolve) => setTimeout(resolve, 140))
       await app.renderOnce()
       return app.captureCharFrame()
     }
-    // 输入：帧 + 关键字；输出：该关键字在帧中出现的次数；预期：左右两栏同时显示时按 2 次判定。
+    // 输入：帧 + 关键字；输出：该关键字在帧中出现的次数；预期：用于判断左右栏是否各自显示。
     const countIn = (frame: string, needle: string): number => {
       let count = 0
       let from = 0
@@ -424,26 +424,56 @@ describe("DropCompare", () => {
       const right = columns[1]
       if (left === undefined || right === undefined) throw new Error("compare columns missing")
 
-      // 只滚右栏：旧实现只改窗口不同步左栏 scrollTop，左栏会掉进空白占位区。
+      // 只滚右栏：左栏必须留在顶部，右栏显示自己的后半段。
       right.scrollTop = 60
-      const downRight = await settle()
-      expect(left.scrollTop).toBe(60)
+      const rightMoved = await settle()
+      expect(left.scrollTop).toBe(0)
       expect(right.scrollTop).toBe(60)
-      expect(countIn(downRight, '"k59"')).toBeGreaterThanOrEqual(2)
+      expect(countIn(rightMoved, '"k0"')).toBe(1)
+      expect(countIn(rightMoved, '"k59"')).toBe(1)
 
-      // 只滚左栏继续向下：右栏同样必须跟随。
-      left.scrollTop = 80
-      const downLeft = await settle()
-      expect(left.scrollTop).toBe(80)
-      expect(right.scrollTop).toBe(80)
-      expect(countIn(downLeft, '"k79"')).toBeGreaterThanOrEqual(2)
+      // 再只滚左栏：右栏保持原位，左栏显示自己的后段。
+      left.scrollTop = 120
+      const leftMoved = await settle()
+      expect(left.scrollTop).toBe(120)
+      expect(right.scrollTop).toBe(60)
+      expect(countIn(leftMoved, '"k119"')).toBe(1)
+      expect(countIn(leftMoved, '"k59"')).toBe(1)
 
-      // 只把右栏向上滚：另一个栏位不能把偏移按 max 拉回旧值。
+      // 右栏向上滚也只影响自己，不拉左栏。
       right.scrollTop = 30
-      const upRight = await settle()
-      expect(left.scrollTop).toBe(30)
+      const rightUp = await settle()
+      expect(left.scrollTop).toBe(120)
       expect(right.scrollTop).toBe(30)
-      expect(countIn(upRight, '"k29"')).toBeGreaterThanOrEqual(2)
+      expect(countIn(rightUp, '"k29"')).toBe(1)
+      expect(countIn(rightUp, '"k119"')).toBe(1)
+    } finally {
+      app.renderer.destroy()
+    }
+  })
+
+  test("左右两边各自连续显示完整报文，不插空占位行", async () => {
+    const extra = Array.from({ length: 40 }, (_, i) => `"left_${i.toString()}": ${i.toString()}`)
+    const leftBody = `{${extra.join(",")},"common": 7}`
+    const rightBody = '{"common": 7}'
+    const app = await testRender(
+      () => (
+        <DropCompare
+          context={fakeContext([])}
+          sessionID="ses_a"
+          drop={drop("m2", { body: rightBody, previousBody: leftBody })}
+          copy={copy}
+          onBack={() => {}}
+        />
+      ),
+      { width: 120, height: 40 },
+    )
+    app.renderer.start()
+    try {
+      const frame = await app.waitForFrame((value) => value.includes(copy.drops.compareTitle))
+      // 左栏顶部显示上一条自己的连续开头；右栏顶部显示当前自己的第 2 行，不被左侧删除行挤到下方。
+      expect(frame).toContain('"left_0": 0')
+      expect(frame.match(/"common": 7/g)?.length ?? 0).toBe(1)
     } finally {
       app.renderer.destroy()
     }
