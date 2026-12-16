@@ -98,13 +98,13 @@ describe("scaleCategories", () => {
     expect(rows.reduce((sum, row) => sum + row.pct, 0)).toBeGreaterThanOrEqual(99)
   })
 
-  it("真实总量超出本地估算 0.5x~2x 时保持未缩放，不把失真倍率乘进各行", () => {
+  it("真实总量超出旧 0.5x~2x 范围时仍按真实总量缩放，行合计与真实一致", () => {
     const high = scaleCategories(createStats(categories, 1), 12_000)
-    expect(high.find((row) => row.key === "system")?.value).toBe(1_000)
-    expect(high.reduce((sum, row) => sum + row.value, 0)).toBe(5_000)
+    expect(high.find((row) => row.key === "system")?.value).toBe(2_400)
+    expect(high.reduce((sum, row) => sum + row.value, 0)).toBe(12_000)
     const low = scaleCategories(createStats(categories, 1), 2_000)
-    expect(low.find((row) => row.key === "tool")?.value).toBe(2_000)
-    expect(low.reduce((sum, row) => sum + row.value, 0)).toBe(5_000)
+    expect(low.find((row) => row.key === "system")?.value).toBe(400)
+    expect(low.reduce((sum, row) => sum + row.value, 0)).toBe(2_000)
   })
 
   it("估算为 0 时全部为 0", () => {

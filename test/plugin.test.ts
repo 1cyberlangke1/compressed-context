@@ -11,6 +11,7 @@ import {
 } from "../src/compression/cache-history.ts"
 import {
   exactScaleKey,
+  modelScaleKey,
 } from "../src/compression/estimate-scale.ts"
 import { parseStats, STATS_KEY } from "../src/shared/stats.ts"
 import { estimateContext, totalCategories } from "../src/shared/tokens.ts"
@@ -35,6 +36,7 @@ function createFakeContext(
     readonly directory?: string
     readonly parentID?: string
     readonly storage?: Plugin.Context["storage"]
+    readonly subscribe?: () => AsyncIterable<unknown>
   } = {},
 ) {
   const hooks: RecordedHook[] = []
@@ -42,6 +44,7 @@ function createFakeContext(
   const tools: string[] = []
   const directory = options.directory ?? tmpdir()
   let disposed = false
+  let metadata: Record<string, unknown> = { keep: "yes" }
 
   const ctx = {
     storage: options.storage ?? {
@@ -63,6 +66,7 @@ function createFakeContext(
     },
     event: {
       subscribe: () =>
+        options.subscribe?.() ??
         (async function* empty() {
           // no events in tests
         })(),
@@ -85,12 +89,14 @@ function createFakeContext(
       },
       get: () =>
         Promise.resolve({
-          metadata: { keep: "yes" },
+          metadata,
           location: { directory },
+          model: { providerID: "provider", id: "model" },
           ...(options.parentID === undefined ? {} : { parentID: options.parentID }),
         }),
       update: (input: UpdateInput) => {
         updates.push(input)
+        if (input.metadata !== undefined) metadata = input.metadata
         return Promise.resolve()
       },
       compact: () => Promise.resolve(),
@@ -107,6 +113,36 @@ const emptyContext = {
   tools: {},
   messages: [],
   model: { providerID: "provider", id: "model" },
+}
+
+/** 输入：无；输出：可手动推送事件的异步订阅流。预期：推送一条即按序让订阅体 yield 一条。 */
+function createEventQueue(): {
+  readonly subscribe: () => AsyncIterable<unknown>
+  readonly push: (event: unknown) => void
+} {
+  const pending: unknown[] = []
+  let wake: (() => void) | undefined
+  return {
+    subscribe: () => ({
+      async *[Symbol.asyncIterator]() {
+        for (;;) {
+          if (pending.length === 0) {
+            await new Promise<void>((resolve) => {
+              wake = resolve
+            })
+          }
+          const next = pending.shift()
+          if (next !== undefined) yield next
+        }
+      },
+    }),
+    push: (event) => {
+      pending.push(event)
+      const resolve = wake
+      wake = undefined
+      resolve?.()
+    },
+  }
 }
 
 describe("服务端插件入口", () => {
@@ -271,6 +307,96 @@ describe("服务端插件入口", () => {
     await hooks[0]?.callback({ ...emptyContext, tools })
 
     expect(Object.keys(tools)).toEqual(["decompress"])
+  })
+
+  it("step.ended 在等待异步记录前就取走本请求 pending，下一条 context 不会串配", async () => {
+    const events = createEventQueue()
+    const data = new Map<string, unknown>()
+    let releaseBlocked: (() => void) | undefined
+    let signalBlocked: (() => void) | undefined
+    let blockCacheRead = false
+    const blockedStarted = new Promise<void>((resolve) => {
+      signalBlocked = resolve
+    })
+    const storage = {
+      get: async (key: string) => {
+        if (blockCacheRead && key.startsWith("cache:samples:")) {
+          blockCacheRead = false
+          signalBlocked?.()
+          await new Promise<void>((resolve) => {
+            releaseBlocked = resolve
+          })
+        }
+        return data.get(key)
+      },
+      set: (key: string, value: unknown) => {
+        data.set(key, value)
+        return Promise.resolve()
+      },
+      remove: (key: string) => {
+        data.delete(key)
+        return Promise.resolve()
+      },
+      scan: () => Promise.resolve({ entries: [] }),
+    } as unknown as Plugin.Context["storage"]
+    const { ctx, hooks, updates } = createFakeContext({ storage, subscribe: events.subscribe })
+    const cleanup = await plugin.setup(ctx)
+    const contextHook = hooks.find((hook) => hook.name === "context")?.callback
+    expect(contextHook).toBeDefined()
+
+    const sessionID = "ses_pair"
+    await contextHook?.({
+      ...emptyContext,
+      sessionID,
+      messages: [{ role: "user", content: [{ type: "text", text: "a".repeat(20_000) }] }],
+    })
+    const estimateA = parseStats(updates.at(-1)?.metadata?.[STATS_KEY])?.estimatedTotal
+    expect(estimateA).toBeGreaterThan(0)
+
+    blockCacheRead = true
+    events.push({
+      type: "session.step.ended",
+      data: {
+        sessionID,
+        assistantMessageID: "m1",
+        tokens: { input: 3_500, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+      },
+    })
+    await blockedStarted
+    // 上一步 step.ended 正卡在写缓存历史；此时下一请求的 context 钩子已覆盖同一个 pending 槽位。
+    await contextHook?.({
+      ...emptyContext,
+      sessionID,
+      messages: [{ role: "user", content: [{ type: "text", text: "b".repeat(40_000) }] }],
+    })
+    const estimateB = parseStats(updates.at(-1)?.metadata?.[STATS_KEY])?.estimatedTotal
+    expect(estimateB).toBeGreaterThan(estimateA ?? 0)
+
+    releaseBlocked?.()
+    await vi.waitFor(() => {
+      expect(parseStats(updates.at(-1)?.metadata?.[STATS_KEY])?.lastReal).toBe(3_500)
+    })
+
+    events.push({
+      type: "session.step.ended",
+      data: {
+        sessionID,
+        assistantMessageID: "m2",
+        tokens: { input: 7_000, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+      },
+    })
+    await vi.waitFor(() => {
+      const stats = parseStats(updates.at(-1)?.metadata?.[STATS_KEY])
+      expect(stats?.lastEstimate).toBe(estimateB)
+      expect(stats?.lastReal).toBe(7_000)
+    })
+    await vi.waitFor(() => {
+      const scale = data.get(modelScaleKey({ providerID: "provider", id: "model" })) as
+        | { readonly factor?: number }
+        | undefined
+      expect(scale?.factor ?? 0).toBeGreaterThan(1)
+    })
+    await cleanup?.()
   })
 
   it("清理函数会注销注册", async () => {

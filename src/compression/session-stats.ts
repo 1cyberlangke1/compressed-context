@@ -1,9 +1,21 @@
 import type { Plugin } from "@opencode/plugin"
 
 import { CHECKPOINT_PREFIX } from "../shared/parts.ts"
-import { createStats, mergeMetadata, parseStats, STATS_KEY, type ContextStats } from "../shared/stats.ts"
-import { estimateCategories, type MessageLike } from "../shared/tokens.ts"
+import {
+  createStats,
+  mergeMetadata,
+  parseStats,
+  scaleTokenCategories,
+  STATS_KEY,
+  type ContextStats,
+} from "../shared/stats.ts"
+import { estimateCategories, totalCategories, type MessageLike } from "../shared/tokens.ts"
 import { isSessionDeleted } from "./deleted-sessions.ts"
+import {
+  applyScaleTokens,
+  loadEffectiveScale,
+  type ModelIdentityLike,
+} from "./estimate-scale.ts"
 import { updateSessionMetadata } from "./session-metadata.ts"
 import { sessionMessagesToMessageLikes } from "./session-message.ts"
 
@@ -61,6 +73,8 @@ export interface RecomputeStatsOptions {
   readonly messages?: readonly unknown[] | undefined
   /** 块编辑后用最新渲染的摘要正文覆盖旧 compaction 摘要。 */
   readonly summaryOverride?: string | undefined
+  /** 当前会话模型；缺省时从 session.get 查询，用于加载与 context 钩子相同的自适应倍率。 */
+  readonly model?: ModelIdentityLike | undefined
 }
 
 /** 输入：前后两份统计；输出：七类计数与总量是否完全一致（忽略时间戳）。 */
@@ -99,16 +113,25 @@ export async function recomputeSessionStats(
       return undefined
     }
   }
+  const session =
+    options?.metadata === undefined || options.model === undefined
+      ? await ctx.session.get({ sessionID }).catch(() => undefined)
+      : undefined
   const previous =
-    options?.previous ??
-    (options?.metadata !== undefined
-      ? parseStats(options.metadata[STATS_KEY])
-      : parseStats((await ctx.session.get({ sessionID }).catch(() => undefined))?.metadata?.[STATS_KEY]))
+    options?.previous ?? parseStats((options?.metadata ?? session?.metadata)?.[STATS_KEY])
+  const model = options?.model ?? session?.model
+  // 与 context 钩子同口径：消息派生分类按当前模型生效倍率缩放，避免压缩后退回未缩放估算。
+  const factor = model === undefined ? 1 : (await loadEffectiveScale(ctx.storage, model)).factor
   const messages = activeWindowMessages(rawMessages, options?.summaryOverride)
   const estimated = estimateCategories({ system: [], tools: {}, messages })
+  const scaledMessages = scaleTokenCategories(
+    estimated,
+    applyScaleTokens(totalCategories(estimated), factor),
+    { force: true },
+  )
   const stats = createStats(
     {
-      ...estimated,
+      ...scaledMessages,
       system: previous?.system ?? 0,
       tools: previous?.tools ?? 0,
     },

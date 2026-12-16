@@ -8,7 +8,9 @@ import { flushCacheHistorySamples, recordCacheHistory } from "../src/compression
 import { stateStore } from "../src/compression/state-store.ts"
 import { loadState, saveState, stateKey, type StorageLike } from "../src/compression/state.ts"
 import { ownedSession, peekSessionSnapshot } from "../src/compression/session-ownership.ts"
+import { modelScaleKey } from "../src/compression/estimate-scale.ts"
 import { cacheHistoryKey } from "../src/shared/cache.ts"
+import { estimateCategories } from "../src/shared/tokens.ts"
 
 /** 测试里的会话 location：只写目录时等价于无 workspaceID。 */
 type SessionLocation = string | { readonly directory: string; readonly workspaceID?: string | undefined }
@@ -674,6 +676,75 @@ describe("压缩与回退后的统计刷新", () => {
     expect(stats.tools).toBe(200)
     expect(stats.summaries).toBe(0)
     expect(stats.text).toBeGreaterThan(0)
+  })
+
+  it("压缩结束重算统计时乘当前模型自适应倍率，且不重复缩放 system/tools", async () => {
+    const summary = "dense summary ".repeat(400)
+    const previous = {
+      system: 500,
+      tools: 200,
+      tool: 0,
+      text: 0,
+      recent: 0,
+      summaries: 0,
+      media: 0,
+      estimatedTotal: 700,
+      at: 1,
+    }
+    let metadata: Record<string, unknown> = { "compressed-context": previous }
+    let updatedCount = 0
+    const storage = memoryStorage({
+      [modelScaleKey({ providerID: "provider", id: "model" })]: {
+        version: 1,
+        factor: 2.5,
+        samples: 1,
+        updatedAt: 1,
+      },
+    })
+    const cancel = startSessionEvents({
+      location: { directory: "/work" },
+      storage,
+      event: {
+        subscribe: async function* () {
+          await Promise.resolve()
+          yield { type: "session.compaction.ended", data: { sessionID: "ses_scaled", reason: "manual" } }
+        },
+      },
+      session: {
+        get: () =>
+          Promise.resolve({
+            sessionID: "ses_scaled",
+            location: { directory: "/work" },
+            metadata,
+            model: { providerID: "provider", id: "model" },
+          }),
+        update: ({ metadata: next }: { metadata: Record<string, unknown> }) => {
+          metadata = next
+          updatedCount += 1
+          return Promise.resolve()
+        },
+        context: () => Promise.resolve([{ type: "compaction", status: "completed", summary }]),
+      },
+    } as unknown as Plugin.Context)
+
+    await waitFor(() => updatedCount >= 1)
+    cancel()
+    const stats = metadata["compressed-context"] as {
+      readonly system: number
+      readonly tools: number
+      readonly summaries: number
+      readonly estimatedTotal: number
+    }
+    const raw = estimateCategories({
+      system: [],
+      tools: {},
+      messages: [{ role: "user", content: [{ type: "compaction", text: summary }] }],
+    })
+    const expectedSummaries = Math.ceil(raw.summaries * 2.5)
+    expect(stats.system).toBe(500)
+    expect(stats.tools).toBe(200)
+    expect(stats.summaries).toBe(expectedSummaries)
+    expect(stats.estimatedTotal).toBe(700 + expectedSummaries)
   })
 })
 describe("会话快照失效", () => {

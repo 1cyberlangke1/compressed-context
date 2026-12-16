@@ -211,10 +211,11 @@ export interface ScaledCategory {
 /**
  * 输入：估算统计 + 真实总量（0 表示上游没给）。
  * 输出：按真实总量缩放后的各类数值与百分比。
- * 预期：真实总量缺失或倍率超出 0.5x~2x 时按原值展示；百分比分母是缩放后的合计。
+ * 预期：真实总量为正时总是按它缩放（不受 0.5x~2x 护栏限制），保证各行合计与真实占用同口径；
+ *       百分比分母是缩放后的合计。真实总量缺失时保持原值。
  */
 export function scaleCategories(stats: ContextStats, realTotal: number): readonly ScaledCategory[] {
-  const scaled = scaleTokenCategories(stats, realTotal)
+  const scaled = scaleTokenCategories(stats, realTotal, { force: true })
   const total = totalCategories(scaled)
   return CATEGORY_KEYS.map((key) => {
     const value = scaled[key]

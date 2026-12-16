@@ -127,6 +127,7 @@ export async function registerSettingsRpc(
       const stats = await recomputeSessionStats(ctx, sessionID, {
         previous,
         ...(ownership.session.metadata === undefined ? {} : { metadata: ownership.session.metadata }),
+        model: ownership.session.model,
       })
       const resolved = stats ?? previous
       return resolved === undefined ? {} : { stats: resolved }

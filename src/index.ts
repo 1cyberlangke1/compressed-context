@@ -222,32 +222,33 @@ export default Plugin.define({
     const stopEvents = startSessionEvents(ctx, {
       onSessionIdle: clearSessionMemory,
       onSessionDeleted: forgetMemory,
-      onStepEnded: ({ sessionID, messageID, tokens }) =>
-        void (async () => {
+      onStepEnded: ({ sessionID, messageID, tokens }) => {
+        // 输入：本 step 的 usage 事件；输出：异步落账 Promise。
+        // 预期：首个 await 前同步取走并删除本请求的 pending 快照，避免下一请求 context 覆盖槽位后错配。
+        const pending = pendingSamples.get(sessionID)
+        if (pending !== undefined) pendingSamples.delete(sessionID)
+        return (async () => {
           await recordCacheHistoryStep(ctx, sessionID, { messageID, tokens })
-          const pending = pendingSamples.get(sessionID)
-          if (pending !== undefined) {
-            pendingSamples.delete(sessionID)
-            if (Date.now() - pending.at <= SAMPLE_MAX_AGE_MS) {
-              const realTotal = tokens.input + tokens.cache.read + tokens.cache.write
-              if (realTotal > 0) {
-                // 最近一条真实请求的估算/真实对比：写入 metadata 供模型面板显示。
-                await updateSessionMetadata(ctx, sessionID, (metadata) => {
-                  const current = parseStats(metadata?.[STATS_KEY])
-                  return mergeMetadata(
-                    metadata,
-                    withLastRequest(current, pending.estimatedTotal, realTotal, Date.now()),
-                  )
-                })
-                await recordScaleFeedback(ctx.storage, pending.model, {
-                  baseTokens: pending.baseTokens,
-                  realTokens: realTotal,
-                })
-              }
+          if (pending !== undefined && Date.now() - pending.at <= SAMPLE_MAX_AGE_MS) {
+            const realTotal = tokens.input + tokens.cache.read + tokens.cache.write
+            if (realTotal > 0) {
+              // 最近一条真实请求的估算/真实对比：写入 metadata 供模型面板显示。
+              await updateSessionMetadata(ctx, sessionID, (metadata) => {
+                const current = parseStats(metadata?.[STATS_KEY])
+                return mergeMetadata(
+                  metadata,
+                  withLastRequest(current, pending.estimatedTotal, realTotal, Date.now()),
+                )
+              })
+              await recordScaleFeedback(ctx.storage, pending.model, {
+                baseTokens: pending.baseTokens,
+                realTokens: realTotal,
+              })
             }
           }
           await maybeAutoCompressStep({ ctx, sessionID, tokens })
-        })(),
+        })()
+      },
     })
     // 工具注册后刷新一次工具表，让已存在的会话在下一次请求也能看到 compress。
     await ctx.tool.reload()
