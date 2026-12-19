@@ -42,9 +42,8 @@ jobs:
       - run: pnpm test:tui
       - run: pnpm build:tui
 
-  # 用真的 opencode 按 npm 安装形态加载插件：插件加载失败就让 CI 红，发布也被 needs 挡住。
+  # 与 check 并行起跑：公开仓库并发免费，不再干等三平台 check 结束才验插件加载。
   plugin-load:
-    needs: check
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -79,11 +78,33 @@ jobs:
       # prepack 会跑 build:tui，产物口径与发布一致。
       - run: bun scripts/ci-plugin-load.mjs
 
-  # 真实 opencode + 假 provider 的端到端压缩链路：单测不覆盖的触发/对账/多轮行为全在这里。
+  # 真实 opencode + 假 provider 的端到端压缩链路：拆成 4 路并行分片并与 check 同时起跑。
   e2e:
-    needs: check
+    name: e2e (${{ matrix.shard }})
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: compress
+            run: bun scripts/e2e-compress.mjs
+          - shard: core
+            run: |
+              bun scripts/e2e-tool-loop.mjs
+              bun scripts/e2e-nudge.mjs
+              bun scripts/e2e-settings-sync.mjs
+              bun scripts/e2e-repro-interrupt.mjs
+          - shard: tui
+            run: |
+              bun scripts/build-tui.mjs
+              bun scripts/e2e-native-compaction.mjs
+              bun scripts/e2e-block-edit.mjs
+              bun scripts/e2e-drops-click.mjs
+          - shard: update
+            run: |
+              bun scripts/build-tui.mjs
+              bun scripts/e2e-update.mjs
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -114,21 +135,5 @@ jobs:
       - run: opencode --version
 
       - run: pnpm install --frozen-lockfile
-      # prepack 产物与发布一致；e2e 的 plugins 指向仓库根目录，宿主直接吃源码。
-      - run: bun scripts/e2e-tool-loop.mjs
-      - run: bun scripts/e2e-compress.mjs
-      - run: bun scripts/e2e-nudge.mjs
-      # 外部文件变更与多层配置实时自动同步。
-      - run: bun scripts/e2e-settings-sync.mjs
-      # 打断压缩后的恢复链路：假 provider 挂住摘要请求，验证 interrupted 不会留死锁。
-      - run: bun scripts/e2e-repro-interrupt.mjs
-      # 真实 TUI（PTY）需要发布口径的 dist/tui.js。
-      - run: bun scripts/build-tui.mjs
-      # 真实 TUI（PTY）里的插件弹窗：验证 TUI 入口在 Linux 上也能加载并交互。
-      - run: bun scripts/e2e-native-compaction.mjs
-      # 真实 TUI 里完整走一遍「触发压缩 → 点开块 → 编辑 → ctrl+s 保存」。
-      - run: bun scripts/e2e-block-edit.mjs
-      # 缓存突变结构树：悬浮变色、父节点展开、叶子点开完整内容。
-      - run: bun scripts/e2e-drops-click.mjs
-      # 更新菜单：本地假 registry + 假 opencode，验证确认/进度/失败三条界面路径。
-      - run: bun scripts/build-tui.mjs && bun scripts/e2e-update.mjs
+      - name: Run ${{ matrix.shard }} e2e
+        run: ${{ matrix.run }}
