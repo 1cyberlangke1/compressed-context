@@ -24,6 +24,7 @@ export interface UnifiedSelectOptions<V extends string = string> {
   readonly title: string
   readonly options: readonly UnifiedSelectOption<V>[]
   readonly current?: V
+  readonly description?: string
   readonly hint?: string
   readonly placeholder?: string
 }
@@ -247,6 +248,13 @@ export function showUnifiedSelect<V extends string>(
               finish(undefined)
             }}
           />
+          <Show when={options.description !== undefined && options.description.length > 0}>
+            <box paddingLeft={1} paddingRight={1}>
+              <text fg={theme().text.muted} wrapMode="word" selectable={false}>
+                {options.description}
+              </text>
+            </box>
+          </Show>
           <Show when={searchable}>
             <box
               flexDirection="row"

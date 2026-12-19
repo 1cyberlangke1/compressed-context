@@ -85,7 +85,8 @@ export async function maybePromptNativeCompaction(
 
   const copy = resolveMessages(localeArgument(settings.locale)).nativeCompaction
   const picked = await showUnifiedSelect<"disable" | "keep" | "dismiss">(context, {
-    title: `${copy.title} · ${displayPath(state.path)}`,
+    title: copy.title,
+    description: displayPath(state.path),
     options: [
       {
         title: copy.disable,

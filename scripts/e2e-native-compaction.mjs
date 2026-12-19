@@ -152,8 +152,9 @@ try {
 
   const prompted = await waitFor(
     (text) =>
-      shows(text, (copy) => copy.nativeCompaction.title) ||
-      shows(text, (copy) => copy.nativeCompaction.disable),
+      (shows(text, (copy) => copy.nativeCompaction.title) ||
+        shows(text, (copy) => copy.nativeCompaction.disable)) &&
+      text.includes("~/.config/opencode/opencode.json"),
     15_000,
   )
   if (!prompted) {
