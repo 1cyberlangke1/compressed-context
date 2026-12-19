@@ -12,6 +12,7 @@ import {
 import { editBlock } from "./block-edit.ts"
 import { isSessionDeleted } from "./deleted-sessions.ts"
 import { isCompactionInFlight } from "./inflight.ts"
+import { getCompactionProgress, getMigrationProgress, onCompactionProgress, onMigrationProgress } from "./progress.ts"
 import { disableNativeCompaction } from "./native-compaction.ts"
 import { activeBlocks, renderAll, renderSummary } from "./render.ts"
 import { isBabelSummary, isMarkdownSummary } from "./schema.ts"
@@ -233,6 +234,15 @@ export async function registerSettingsRpc(
       const bodies = await loadCacheDropBodies(ctx.storage, request.sessionID, request.messageID)
       return bodies ?? {}
     },
+    compactionProgressGet: (input) => {
+      const sessionID = (input as { readonly sessionID: string }).sessionID
+      const progress = getCompactionProgress(sessionID)
+      return Promise.resolve(progress === undefined ? {} : { progress })
+    },
+    migrationProgressGet: () => {
+      const progress = getMigrationProgress()
+      return Promise.resolve(progress === undefined ? {} : { progress })
+    },
     nativeCompactionDisable: async (input) => {
       const path = (input as { readonly path: string }).path
       return disableNativeCompaction(path)
@@ -265,8 +275,18 @@ export async function registerSettingsRpc(
     watcher.markSelfSaved(filePath)
   }
 
+  const rpcEvents = (rpc as { events: { emit(name: string, data: unknown): Promise<void> } }).events
+  const offCompactionProgress = onCompactionProgress((progress) => {
+    void rpcEvents.emit("compactionProgress", progress).catch(() => undefined)
+  })
+  const offMigrationProgress = onMigrationProgress((progress) => {
+    void rpcEvents.emit("migrationProgress", progress).catch(() => undefined)
+  })
+
   return {
     dispose: async () => {
+      offCompactionProgress()
+      offMigrationProgress()
       watcher.dispose()
       await rpc.dispose()
     },

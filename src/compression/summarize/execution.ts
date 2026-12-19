@@ -10,15 +10,86 @@ import type { GenerateLike, ModelRefLike, SessionGenerateLike, SummaryChoiceCand
 /** 摘要/合并调用遇到坏格式时的尝试次数；真实模型偶尔会漏 candidate 或 goal。 */
 const SUMMARY_ATTEMPTS = 3
 
-/** 输入：session 生成入口 + sessionID；输出：只追加指令、复用会话前缀的 GenerateLike。 */
-export function sessionGenerator(session: SessionGenerateLike, sessionID: string): GenerateLike {
+/** 单次摘要生成默认超时（3 分钟）：防止底层模型流式卡死把会话锁住 30 分钟。 */
+export const DEFAULT_GENERATE_TIMEOUT_MS = 180_000
+
+/** 输入：Promise + 超时毫秒数 + 可选 AbortSignal；输出：带超时与取消保护的 Promise。 */
+async function withTimeoutAndAbort<T>(
+  work: () => Promise<T>,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (signal?.aborted) {
+    throw new Error("compaction aborted")
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false
+    const finish = (fn: () => void): void => {
+      if (settled) return
+      settled = true
+      if (timer !== undefined) clearTimeout(timer)
+      signal?.removeEventListener("abort", onAbort)
+      fn()
+    }
+    const onAbort = (): void => {
+      finish(() => {
+        reject(new Error("compaction aborted"))
+      })
+    }
+    const timer =
+      Number.isFinite(timeoutMs) && timeoutMs > 0
+        ? setTimeout(() => {
+            finish(() => {
+              reject(new Error(`session.generate timed out after ${timeoutMs.toString()}ms`))
+            })
+          }, timeoutMs)
+        : undefined
+    if (timer !== undefined && typeof timer.unref === "function") {
+      timer.unref()
+    }
+    signal?.addEventListener("abort", onAbort, { once: true })
+    Promise.resolve()
+      .then(work)
+      .then(
+        (value) => {
+          finish(() => {
+            resolve(value)
+          })
+        },
+        (error: unknown) => {
+          finish(() => {
+            reject(error instanceof Error ? error : new Error(String(error)))
+          })
+        },
+      )
+  })
+}
+
+/** 输入：session 生成入口 + sessionID + 可选超时/取消信号；输出：只追加指令、复用会话前缀的 GenerateLike。 */
+export function sessionGenerator(
+  session: SessionGenerateLike,
+  sessionID: string,
+  options?: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
+): GenerateLike {
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_GENERATE_TIMEOUT_MS
+  const signal = options?.signal
   return {
     text: async ({ prompt }) => {
-      const response = await session.generate({ sessionID, prompt })
-      if (typeof response.text !== "string") {
+      const response: unknown = await withTimeoutAndAbort(
+        () => session.generate({ sessionID, prompt }),
+        timeoutMs,
+        signal,
+      )
+      if (
+        response === null ||
+        response === undefined ||
+        typeof response !== "object" ||
+        !("text" in response) ||
+        typeof (response as { text?: unknown }).text !== "string"
+      ) {
         throw new Error("session.generate returned no text")
       }
-      return { text: response.text }
+      return { text: (response as { text: string }).text }
     },
   }
 }
@@ -35,8 +106,17 @@ async function generateText(
   onFailure: ((reason: string) => void) | undefined,
 ): Promise<string> {
   try {
-    const response = await generate.text(model ? { prompt, model } : { prompt })
-    return response.text
+    const response: unknown = await generate.text(model ? { prompt, model } : { prompt })
+    if (
+      response === null ||
+      response === undefined ||
+      typeof response !== "object" ||
+      !("text" in response) ||
+      typeof (response as { text?: unknown }).text !== "string"
+    ) {
+      throw new Error("generate.text returned no text")
+    }
+    return (response as { text: string }).text
   } catch (error) {
     onFailure?.(`generate failed: ${error instanceof Error ? error.message : String(error)}`)
     throw error

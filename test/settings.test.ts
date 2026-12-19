@@ -40,8 +40,7 @@ describe("initialSettings / normalizeSettings", () => {
       summaryFormat: "markdown",
       autoCompress: true,
       enableCompressTool: true,
-      enableDecompressTool: true,
-      enableCheckpointTreeTool: true,
+      enableSearchContextTool: true,
       showTimeline: false,
       showBlockTokens: false,
       cacheExpanded: true,
@@ -49,6 +48,7 @@ describe("initialSettings / normalizeSettings", () => {
       cacheChartExpanded: true,
       showCacheLog: false,
       cacheLogExpanded: false,
+      showCompactionProgress: true,
       showSummaries: true,
       summariesExpanded: true,
       nativeCompactionPromptDismissed: false,
@@ -147,7 +147,7 @@ describe("initialSettings / normalizeSettings", () => {
     const settings = initialSettings({
       autoCompress: false,
       enableCompressTool: false,
-      enableDecompressTool: false,
+      enableSearchContextTool: false,
       showTimeline: true,
       showBlockTokens: true,
       decompressInlineMax: 5_000,
@@ -157,7 +157,7 @@ describe("initialSettings / normalizeSettings", () => {
     })
     expect(settings.autoCompress).toBe(false)
     expect(settings.enableCompressTool).toBe(false)
-    expect(settings.enableDecompressTool).toBe(false)
+    expect(settings.enableSearchContextTool).toBe(false)
     expect(settings.showTimeline).toBe(true)
     expect(settings.showBlockTokens).toBe(true)
     expect(settings.decompressInlineMax).toBe(5_000)
@@ -167,7 +167,7 @@ describe("initialSettings / normalizeSettings", () => {
 
     expect(initialSettings({ autoCompress: "no" }).autoCompress).toBe(true)
     expect(initialSettings({ enableCompressTool: "no" }).enableCompressTool).toBe(true)
-    expect(initialSettings({ enableDecompressTool: "no" }).enableDecompressTool).toBe(true)
+    expect(initialSettings({ enableSearchContextTool: "no" }).enableSearchContextTool).toBe(true)
     expect(initialSettings({ decompressInlineMax: 999 }).decompressInlineMax).toBe(10_000)
     expect(initialSettings({ decompressInlineMax: 2_000_000 }).decompressInlineMax).toBe(10_000)
     expect(initialSettings({ decompressTempCap: 0 }).decompressTempCap).toBe(50)

@@ -6,6 +6,7 @@ import { renderActiveSummary } from "../active-summary-cache.ts"
 import { pickMergeGroup } from "../distill.ts"
 import { activeBlocks } from "../render.ts"
 import { clearPhase, PENDING_TIMEOUT_MS, type State } from "../state.ts"
+import { MAX_RETRY_ATTEMPTS } from "../state/transitions.ts"
 import { stateStore } from "../state-store.ts"
 
 /** 窗口小于这个值时不判摘要预算：`physical = window - reserve` 会退化成 0/1，压不进去也判不准。 */
@@ -17,10 +18,28 @@ const MIN_SUMMARY_WINDOW_TOKENS = 10_000
  * 预期：只有「已经有一刀在路上」才跳过。失败次数不关闭自动压缩——和 OpenCode 自身一致，
  *       下一次请求用量仍在阈值上就自然再触发一次。
  */
-export function blockedByState(state: State): boolean {
+/** 连续失败达到 MAX_RETRY_ATTEMPTS 后的基础冷却时间（30 秒），按 2^k 指数退避，封顶 5 分钟。 */
+export const FAILURE_BASE_COOLDOWN_MS = 30_000
+export const FAILURE_MAX_COOLDOWN_MS = 5 * 60_000
+
+/** 输入：连续失败次数；输出：熔断冷却毫秒数（未达上限返回 0）。 */
+export function failureCooldownMs(attempts: number): number {
+  if (attempts < MAX_RETRY_ATTEMPTS) return 0
+  const exponent = Math.min(8, attempts - MAX_RETRY_ATTEMPTS)
+  return Math.min(FAILURE_MAX_COOLDOWN_MS, FAILURE_BASE_COOLDOWN_MS * 2 ** exponent)
+}
+
+export function blockedByState(state: State, now = Date.now()): boolean {
   if (state.pending !== undefined) {
     const marked = state.pendingAt
-    return marked === undefined || Date.now() - marked < PENDING_TIMEOUT_MS
+    if (marked === undefined) return true
+    const pendingElapsed = now - marked
+    if (pendingElapsed >= 0 && pendingElapsed < PENDING_TIMEOUT_MS) return true
+  }
+  const cooldown = failureCooldownMs(state.attempts)
+  if (cooldown > 0 && state.lastErrorAt !== undefined) {
+    const errorElapsed = now - state.lastErrorAt
+    if (errorElapsed >= 0 && errorElapsed < cooldown) return true
   }
   return false
 }

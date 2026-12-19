@@ -133,7 +133,7 @@ describe("state transitions", () => {
     expect(second.phase).toBe(2)
     expect(second.attempts).toBe(2)
     const third = retryPending({ ...second, phase: 2 }, "bad")
-    expect(third.phase).toBe(2)
+    expect(third.phase).toBeUndefined()
     expect(third.attempts).toBe(3)
   })
 

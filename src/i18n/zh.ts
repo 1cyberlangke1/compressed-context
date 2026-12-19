@@ -99,6 +99,15 @@ export const zh: Messages = {
     succeeded: "更新完成，请重启 OpenCode",
     runFailed: "更新失败，请手动运行：",
   },
+  progress: {
+    compacting: "压缩",
+    rawSource: "原文",
+    migrating: "迁移历史索引",
+    migrationDialogTitle: "正在后台迁移历史搜索索引",
+    migrationDialogBody: (total: number) =>
+      `检测到 ${total.toString()} 条旧版历史对话记录，正在后台迁入独立轻量搜索库并释放 opencode.db 空间。右侧边栏会实时显示迁移进度，你可以直接关闭此窗口继续对话。`,
+    migrationDialogOk: "知道了，后台继续",
+  },
   nativeCompaction: {
     title: "OpenCode 原生自动压缩仍开启",
     disable: "关闭原生自动压缩",
@@ -164,12 +173,12 @@ export const zh: Messages = {
     summaryFormatBabel: "Babel",
     autoCompress: "自动压缩",
     enableCompressTool: "compress 工具",
-    enableDecompressTool: "decompress 工具",
-    enableCheckpointTreeTool: "checkpoint_tree 工具",
+    enableSearchContextTool: "search_context 检索工具",
     showTimeline: "块头时间线",
     showBlockTokens: "块头 token 估算",
     showCacheChart: "显示缓存折线图",
     showCacheLog: "显示缓存日志",
+    showCompactionProgress: "显示压缩炫彩进度条",
     showSummaries: "显示摘要块",
     categories: {
       compression: "压缩",

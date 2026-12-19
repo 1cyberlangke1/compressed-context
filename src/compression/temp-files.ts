@@ -128,7 +128,7 @@ export function createTempFileStore(options: TempFileStoreOptions = {}): TempFil
     body: string,
     cap = defaultCap,
   ): Promise<string> => {
-    const name = `${prefix}${sessionToken(sessionID)}-${safePart(blockID)}-${randomUUID()}.txt`
+    const name = `${prefix}${sessionToken(sessionID)}-${safePart(blockID).slice(0, 64)}-${randomUUID()}.txt`
     const path = join(directory, name)
     await writeFile(path, body, { encoding: "utf8", mode: 0o600 })
     await enforceCap(sessionID, cap)
@@ -143,10 +143,10 @@ export function createTempFileStore(options: TempFileStoreOptions = {}): TempFil
     filename: string | undefined,
     cap = defaultCap,
   ): Promise<string> => {
-    const safeName = (filename ?? "").replace(/[^a-zA-Z0-9._-]/g, "-")
+    const safeName = (filename ?? "").replace(/[^a-zA-Z0-9._-]/g, "-").slice(0, 80)
     const suffix = safeName.length > 0 ? `-${safeName}` : ""
     const name =
-      `${prefix}${sessionToken(sessionID)}-${safePart(blockID)}-media-${index.toString()}` +
+      `${prefix}${sessionToken(sessionID)}-${safePart(blockID).slice(0, 64)}-media-${index.toString()}` +
       `${suffix}-${randomUUID()}.bin`
     const path = join(directory, name)
     await writeFile(path, Buffer.from(data, "base64"), { mode: 0o600 })

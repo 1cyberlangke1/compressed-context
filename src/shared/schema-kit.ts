@@ -613,16 +613,10 @@ export const SETTINGS_SPEC = {
     action: "enableCompressTool",
     group: "compression",
   }),
-  enableDecompressTool: defineBooleanSetting("enableDecompressTool", {
+  enableSearchContextTool: defineBooleanSetting("enableSearchContextTool", {
     defaultValue: true,
     server: true,
-    action: "enableDecompressTool",
-    group: "compression",
-  }),
-  enableCheckpointTreeTool: defineBooleanSetting("enableCheckpointTreeTool", {
-    defaultValue: true,
-    server: true,
-    action: "enableCheckpointTreeTool",
+    action: "enableSearchContextTool",
     group: "compression",
   }),
   showTimeline: defineBooleanSetting("showTimeline", {
@@ -716,6 +710,11 @@ export const SETTINGS_SPEC = {
   cacheLogExpanded: defineBooleanSetting("cacheLogExpanded", {
     defaultValue: false,
     uiStateReason: "缓存日志折叠态，仅控制侧栏该区展开/收起，不进设置菜单",
+  }),
+  showCompactionProgress: defineBooleanSetting("showCompactionProgress", {
+    defaultValue: true,
+    action: "showCompactionProgress",
+    group: "panel",
   }),
   showSummaries: defineBooleanSetting("showSummaries", {
     defaultValue: true,

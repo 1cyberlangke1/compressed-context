@@ -241,7 +241,7 @@ try {
     summaryFormat: process.env.SUMMARY_FORMAT ?? "markdown",
     autoCompress: true,
     enableCompressTool: true,
-    enableDecompressTool: true,
+    enableSearchContextTool: true,
   }
 
   /** 输入：要覆盖的设置；输出：无；预期：只改临时 DB 的插件 settings。 */

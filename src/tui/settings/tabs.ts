@@ -291,24 +291,14 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
           draft.enableCompressTool = !draft.enableCompressTool
         }),
     },
-    enableCheckpointTreeTool: {
+    enableSearchContextTool: {
       kind: "toggle",
-      id: "enableCheckpointTreeTool",
-      label: copy.settings.enableCheckpointTreeTool,
-      value: settings.enableCheckpointTreeTool,
+      id: "enableSearchContextTool",
+      label: copy.settings.enableSearchContextTool,
+      value: settings.enableSearchContextTool,
       onToggle: () =>
         updateSettings((draft) => {
-          draft.enableCheckpointTreeTool = !draft.enableCheckpointTreeTool
-        }),
-    },
-    enableDecompressTool: {
-      kind: "toggle",
-      id: "enableDecompressTool",
-      label: copy.settings.enableDecompressTool,
-      value: settings.enableDecompressTool,
-      onToggle: () =>
-        updateSettings((draft) => {
-          draft.enableDecompressTool = !draft.enableDecompressTool
+          draft.enableSearchContextTool = !draft.enableSearchContextTool
         }),
     },
     decompressInlineMax: {
@@ -316,7 +306,7 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
       id: "decompressInlineMax",
       label: copy.settings.decompressInlineMax,
       indent: 1,
-      dimmed: !settings.enableDecompressTool,
+      dimmed: !settings.enableSearchContextTool,
       display: formatTokens(inlineMax),
       initialEdit: formatTokens(inlineMax),
       placeholder: "10k",
@@ -337,7 +327,7 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
       id: "decompressTempCap",
       label: copy.settings.decompressTempCap,
       indent: 1,
-      dimmed: !settings.enableDecompressTool,
+      dimmed: !settings.enableSearchContextTool,
       display: tempCap.toString(),
       initialEdit: tempCap.toString(),
       placeholder: "50",
@@ -358,7 +348,7 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
       id: "decompressTempMaxAgeHours",
       label: copy.settings.decompressTempMaxAgeHours,
       indent: 1,
-      dimmed: !settings.enableDecompressTool,
+      dimmed: !settings.enableSearchContextTool,
       display: `${tempAge.toString()}h`,
       initialEdit: tempAge.toString(),
       placeholder: "24",
@@ -387,7 +377,7 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
       label: copy.settings.decompressShowTokens,
       indent: 1,
       isLastChild: true,
-      dimmed: !settings.enableDecompressTool,
+      dimmed: !settings.enableSearchContextTool,
       value: settings.decompressShowTokens,
       onToggle: () =>
         updateSettings((draft) => {
@@ -511,6 +501,18 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
       onToggle: () =>
         updateSettings((draft) => {
           draft.enabled = !draft.enabled
+        }),
+    },
+    showCompactionProgress: {
+      kind: "toggle",
+      id: "showCompactionProgress",
+      label: copy.settings.showCompactionProgress,
+      indent: 1,
+      dimmed: !settings.enabled,
+      value: settings.showCompactionProgress,
+      onToggle: () =>
+        updateSettings((draft) => {
+          draft.showCompactionProgress = !draft.showCompactionProgress
         }),
     },
     showSummaries: {
@@ -709,8 +711,7 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
         rowByAction.recentT1Blocks,
         { kind: "header", id: "header-tools", label: copy.settings.toolsHeader },
         rowByAction.enableCompressTool,
-        rowByAction.enableCheckpointTreeTool,
-        rowByAction.enableDecompressTool,
+        rowByAction.enableSearchContextTool,
         rowByAction.decompressInlineMax,
         rowByAction.decompressTempCap,
         rowByAction.decompressTempMaxAgeHours,
@@ -734,6 +735,7 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
       label: copy.settings.categories.panel,
       rows: [
         rowByAction.show,
+        rowByAction.showCompactionProgress,
         rowByAction.showSummaries,
         rowByAction.showCacheChart,
         rowByAction.showCacheLog,

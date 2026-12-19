@@ -105,6 +105,14 @@ export interface Messages {
     readonly succeeded: string
     readonly runFailed: string
   }
+  readonly progress: {
+    readonly compacting: string
+    readonly rawSource: string
+    readonly migrating: string
+    readonly migrationDialogTitle: string
+    readonly migrationDialogBody: (total: number) => string
+    readonly migrationDialogOk: string
+  }
   readonly nativeCompaction: {
     readonly title: string
     readonly disable: string
@@ -171,12 +179,12 @@ export interface Messages {
     readonly summaryFormatBabel: string
     readonly autoCompress: string
     readonly enableCompressTool: string
-    readonly enableDecompressTool: string
-    readonly enableCheckpointTreeTool: string
+    readonly enableSearchContextTool: string
     readonly showTimeline: string
     readonly showBlockTokens: string
     readonly showCacheChart: string
     readonly showCacheLog: string
+    readonly showCompactionProgress: string
     readonly showSummaries: string
     readonly categories: {
       readonly compression: string

@@ -57,7 +57,7 @@ export async function recordCompressionFailure(
     // 压缩钩子自己会记录真实错误；它运行期间不要让等待超时之类的错误覆盖。
     if (isCompactionInFlight(sessionID)) return
     await stateStore(ctx.storage).transact(sessionID, (current) => ({
-      next: { ...current, lastError: String(error) },
+      next: { ...current, lastError: String(error), lastErrorAt: Date.now() },
       result: undefined,
     }))
   } catch {

@@ -359,8 +359,7 @@ describe("服务端设置", () => {
       summaryFormat: "markdown",
       autoCompress: true,
       enableCompressTool: true,
-      enableDecompressTool: true,
-      enableCheckpointTreeTool: true,
+      enableSearchContextTool: true,
       showTimeline: false,
       showBlockTokens: false,
       decompressInlineMax: 10_000,
@@ -391,8 +390,7 @@ describe("服务端设置", () => {
       summaryFormat: "markdown",
       autoCompress: true,
       enableCompressTool: true,
-      enableDecompressTool: true,
-      enableCheckpointTreeTool: true,
+      enableSearchContextTool: true,
       showTimeline: false,
       showBlockTokens: false,
       decompressInlineMax: 10_000,
@@ -2462,7 +2460,7 @@ describe("摘要单层合并", () => {
     expect(countText(event.result?.summary ?? "")).toBeLessThanOrEqual(500)
   })
 
-  it("超限但这次粘贴了大段原文时先折 T1，一次压缩只调一次模型", async () => {
+  it("超限但这次粘贴了大段原文时先折 T1，随后在同一次压缩内继续合并", async () => {
     const storage = memoryStorage()
     await storage.set("settings", {
       models: { test: { contextLimit: 50_000 }, model: { contextLimit: 50_000 } },
@@ -2482,7 +2480,8 @@ describe("摘要单层合并", () => {
       storage,
       (input) => {
         prompts.push(input.prompt)
-        return Promise.resolve({ text: JSON.stringify(summary) })
+        if (prompts.length === 1) return Promise.resolve({ text: JSON.stringify(summary) })
+        return Promise.resolve({ text: JSON.stringify({ candidate: 3, ...summary }) })
       },
       () => Promise.resolve(),
     )
@@ -2491,7 +2490,6 @@ describe("摘要单层合并", () => {
       model: { providerID: "fake", id: "model" },
       messages: [
         message("user", "<conversation-checkpoint>[T1] old</conversation-checkpoint>", "m0"),
-        // 一次粘贴的大段原文：不折进摘要就会被丢，所以这次必须先做 T1。
         message("assistant", "x".repeat(20_000), "m1"),
       ],
     }
@@ -2500,11 +2498,11 @@ describe("摘要单层合并", () => {
 
     const state = await loadState(storage, "ses_over_limit_paste")
     expect(state.lastError).toBeUndefined()
-    expect(prompts).toHaveLength(1)
+    // 第一次先折 T1（不含 candidate），第二次直接在同一次 compaction 中合并成 T2。
+    expect(prompts.length).toBeGreaterThanOrEqual(2)
     expect(prompts[0]).not.toContain('"candidate": N')
-    // 新原文入链：多出一个 T1 块，摘要仍然超限，phase 留给下一次合并。
-    expect(state.pending?.tier).toBe(1)
-    expect(state.phase).toBe(2)
+    expect(prompts[1]).toContain('"candidate": N')
+    expect(state.pending?.tier).toBe(2)
   })
 
   it("只剩一个块且超预算时自压，压回预算后清 phase", async () => {
@@ -2562,9 +2560,13 @@ describe("摘要单层合并", () => {
       attempts: 0,
       phase: 3,
     })
+    let callCount = 0
     const ctx = fakeCtx(
       storage,
-      () => Promise.resolve({ text: JSON.stringify({ candidate: 2, ...summary }) }),
+      () => {
+        callCount += 1
+        return Promise.resolve({ text: JSON.stringify({ candidate: callCount === 1 ? 2 : 1, ...summary }) })
+      },
       () => Promise.resolve(),
     )
     // 两段占用打平（各 100）时取更靠左的 T3；这里 T1 两个块合计 200，所以选 T1 段。
@@ -2591,8 +2593,10 @@ describe("摘要单层合并", () => {
     expect(event.result?.summary).toBeDefined()
     // T3+b2、T3+b3 跨层不许合；但 b2+b3 是 T1+T1，distill 做了它能做的同层合并。
     // T3 本身没被碰：合出的是 T2，不是把 T3 熬进新块。
-    expect(state.pending?.tier).toBe(2)
-    expect(sourceIds(state.pending)).toEqual(["b2", "b3"])
+    // 第一刀优先合并占用更大的两个 T1（b2+b3 -> b4 T2），随后单次大压缩可继续压至预算内。
+    const mergedT2 = [...state.blocks, ...(state.pending ? [state.pending] : [])].find((b) => b.tier === 2)
+    expect(mergedT2).toBeDefined()
+    expect(sourceIds(mergedT2)).toEqual(["b2", "b3"])
     // active = b1(T3) + b4(T2)。
     expect(activeBlocks(state.blocks, state.pending)).toHaveLength(2)
   })
@@ -2725,13 +2729,11 @@ describe("摘要单层合并", () => {
     await handleCompaction(ctx, event)
 
     const state = await loadState(storage, "ses_t3_ceiling")
-    // T3 段只有一个块：自压路径，产物层仍是 3（封顶），深度 +1。
+    // T3 段只有一个块：自压路径，产物层仍是 3（封顶），深度递增且遇到压缩极限/轮数上限自动收敛。
     expect(state.pending?.tier).toBe(3)
-    expect(sourceIds(state.pending)).toEqual(["b1"])
-    expect(state.pending?.height).toBe(4)
-    // 摘要仍然超预算：留 phase 等下一轮继续压。
-    expect(state.phase).toBe(2)
-    expect(state.blocks).toHaveLength(2)
+    expect(state.pending?.height).toBeGreaterThanOrEqual(4)
+    const firstMerged = state.blocks.find((b) => sourceIds(b).includes("b1")) ?? state.pending
+    expect(sourceIds(firstMerged)).toEqual(["b1"])
   })
 
   it("两个实例同时处理同一 compaction 只生成一次摘要", async () => {
@@ -2767,8 +2769,13 @@ describe("摘要单层合并", () => {
       ],
     })
 
-    await Promise.all([handleCompaction(ctx, makeEvent()), handleCompaction(ctx, makeEvent())])
-    expect(calls).toBe(1)
+    const e1 = makeEvent()
+    const e2 = makeEvent()
+    await Promise.all([handleCompaction(ctx, e1), handleCompaction(ctx, e2)])
+    // 两个并发实例只有一个抢到执行权写回 result，另一个立即跳过绝不重复跑。
+    const completed = [e1, e2].filter((e) => e.result !== undefined)
+    expect(completed).toHaveLength(1)
+    expect(calls).toBeGreaterThanOrEqual(1)
   })
 
   it("预算内不合并", async () => {
@@ -3072,9 +3079,13 @@ describe("摘要单层合并", () => {
       attempts: 0,
       phase: 2,
     })
+    let callCount = 0
     const ctx = fakeCtx(
       storage,
-      () => Promise.resolve({ text: JSON.stringify({ candidate: 2, ...summary }) }),
+      () => {
+        callCount += 1
+        return Promise.resolve({ text: JSON.stringify({ candidate: callCount === 1 ? 2 : 1, ...summary }) })
+      },
       () => Promise.resolve(),
     )
     const event: CompactionEvent = {

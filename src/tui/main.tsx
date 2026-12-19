@@ -3,6 +3,7 @@ import { Plugin } from "@opencode/plugin/tui"
 import { contextRpc, rpcLocation } from "../shared/rpc.ts"
 import { configFileLayers } from "./config-layers.ts"
 import { maybePromptNativeCompaction } from "./native-compaction-dialog.ts"
+import { showMigrationNoticeDialog } from "./migration-notice-dialog.ts"
 import { DropsDialog } from "./panel/drops-dialog.tsx"
 import { createSettingsController } from "./settings-controller.ts"
 import { registerTuiSlots } from "./slots.tsx"
@@ -41,14 +42,39 @@ export default Plugin.define({
     // 宿主 sidebar.content 的 gap 负责分区之间的空行；新增槽位只改注册表一处。
     const disposeSlots = registerTuiSlots(context, { settings, updateSettings, openDrops })
 
-    // 等 UI 挂载后再弹；读取未就绪时不拿默认值触发原生压缩询问，检测或弹窗失败也不阻塞插件启动。
+    // 监听历史索引后台迁移：首次收到活跃迁移时弹一次非阻塞通知窗，侧边栏同步展示实时进度条。
+    let disposed = false
+    let migrationNotified = false
+    let activeDialogChain: Promise<void> = Promise.resolve()
+    const notifyMigrationOnce = (total: number): void => {
+      if (disposed || migrationNotified || total <= 0) return
+      migrationNotified = true
+      activeDialogChain = activeDialogChain
+        .then(() => showMigrationNoticeDialog(context, settings, total, () => disposed))
+        .catch(() => undefined)
+    }
+    const offMigration = rpc.events.on("migrationProgress", (event) => {
+      if (event.data.active) notifyMigrationOnce(event.data.total)
+    })
+    void rpc
+      .migrationProgressGet({}, callOptions())
+      .then((res) => {
+        if (res.progress?.active) notifyMigrationOnce(res.progress.total)
+      })
+      .catch(() => undefined)
+
+    // 等 UI 挂载后再弹；排队在迁移提示窗之后避免互相顶掉，读取未就绪时不拿默认值触发原生压缩询问。
     const promptTimer = setTimeout(() => {
-      if (!controller.ready()) return
-      void maybePromptNativeCompaction(context, settings, updateSettings).catch(() => undefined)
+      if (disposed || !controller.ready()) return
+      activeDialogChain = activeDialogChain
+        .then(() => (disposed ? undefined : maybePromptNativeCompaction(context, settings, updateSettings)))
+        .catch(() => undefined)
     }, 0)
 
     return () => {
+      disposed = true
       clearTimeout(promptTimer)
+      offMigration()
       controller.dispose()
       for (const dispose of disposeSlots) dispose()
     }

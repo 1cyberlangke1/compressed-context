@@ -9,7 +9,7 @@ import type { SummaryFields, SummaryInput } from "../src/compression/schema.ts"
 import { DEFAULT_SERVER_SETTINGS } from "../src/compression/settings.ts"
 import { saveState, type StorageLike } from "../src/compression/state.ts"
 import { registerCompressTool, type CompressToolHandle } from "../src/compression/tool.ts"
-import { registerDecompressTool } from "../src/compression/decompress-tool.ts"
+import { registerSearchContextTool } from "../src/compression/search-context-tool.ts"
 import type { MessageLike } from "../src/compression/select.ts"
 import type { SummaryFormat } from "../src/shared/settings.ts"
 import { CONFIG_FILE } from "../src/shared/config-paths.ts"
@@ -172,7 +172,7 @@ async function setupDecompress(storage: StorageLike): Promise<DecompressExecute>
       },
     },
   } as unknown as Plugin.Context
-  await registerDecompressTool(ctx)
+  await registerSearchContextTool(ctx)
   if (execute === undefined) throw new Error("decompress tool was not registered")
   return execute
 }
@@ -212,15 +212,15 @@ describe("decompress tool", () => {
   it("失败时 output 带 error，不返回空壳", async () => {
     const storage = createStorage()
     const execute = await setupDecompress(storage)
-    const result = await execute({ block: "", full: false }, { sessionID: "ses_a" })
-    expect(result.output.error).toContain("block is required")
+    const result = await execute({ block: "b999", full: false }, { sessionID: "ses_a" })
+    expect(result.output.error).toContain("b999")
     expect(result.output.inline).toBeUndefined()
     expect(result.content).toContain("ERROR:")
   })
 
   it("工具关闭时 output 也带 error", async () => {
     const storage = createStorage()
-    await storage.set("settings", { ...DEFAULT_SERVER_SETTINGS, enableDecompressTool: false })
+    await storage.set("settings", { ...DEFAULT_SERVER_SETTINGS, enableSearchContextTool: false })
     const execute = await setupDecompress(storage)
     const result = await execute({ block: "b1", full: false }, { sessionID: "ses_a" })
     expect(result.output.error).toContain("disabled")

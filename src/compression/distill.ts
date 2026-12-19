@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
 
 import type { SummaryFormat, SummaryLanguage } from "../shared/settings.ts"
-import { priceText } from "../shared/tokens.ts"
+import { countText, priceText } from "../shared/tokens.ts"
 import { activeBlocks, renderAll, renderBlock } from "./render.ts"
 import {
   MAX_DISTILL_ROUNDS,
@@ -13,7 +13,7 @@ import {
   type State,
   type Tier,
 } from "./state.ts"
-import { summaryChars, summaryGoal, summaryTitle } from "./summary.ts"
+import { summaryBody, summaryGoal, summaryTitle } from "./summary.ts"
 import {
   buildMergeInstruction,
   sessionGenerator,
@@ -64,6 +64,8 @@ export interface DistillOnceInput {
   readonly summaryFormat?: SummaryFormat
   readonly showTimeline?: boolean
   readonly showBlockTokens?: boolean
+  readonly signal?: AbortSignal
+  readonly generateTimeoutMs?: number
 }
 
 export interface DistillOnceResult {
@@ -219,7 +221,10 @@ export async function distillOnce(input: DistillOnceInput): Promise<DistillOnceR
     tier: candidate.tier,
   }))
 
-  const generator = sessionGenerator(input.ctx.session, input.sessionID)
+  const generator = sessionGenerator(input.ctx.session, input.sessionID, {
+    ...(input.signal === undefined ? {} : { signal: input.signal }),
+    ...(input.generateTimeoutMs === undefined ? {} : { timeoutMs: input.generateTimeoutMs }),
+  })
   let failure = "distill summary failed"
   const promptOptions = {
     ...(input.summaryBlockChars === undefined ? {} : { maxChars: input.summaryBlockChars }),
@@ -278,7 +283,7 @@ export async function distillOnce(input: DistillOnceInput): Promise<DistillOnceR
     toId: last.toId,
     // 合并块代表的是子块覆盖的原始内容，不是子摘要的 token 量。
     sourceTokens: chosen.blocks.reduce((sum, block) => sum + block.sourceTokens, 0),
-    summaryTokens: Math.ceil(summaryChars(picked.summary) / 4),
+    summaryTokens: Math.max(1, countText(summaryBody(picked.summary))),
     at: Math.max(...chosen.blocks.map((block) => block.at)),
     order: first.order,
     // 子块编号连续时只存两个端点，带空洞（b3,b6）时退回完整列表。

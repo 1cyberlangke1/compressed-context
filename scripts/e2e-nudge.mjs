@@ -184,7 +184,7 @@ async function writeSettings(overrides) {
     summaryFormat: "markdown",
     autoCompress: true,
     enableCompressTool: true,
-    enableDecompressTool: true,
+    enableSearchContextTool: true,
     nudgeGrowthTokens: 1_000,
     ...overrides,
   }

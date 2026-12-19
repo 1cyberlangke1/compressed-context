@@ -191,7 +191,7 @@ function fakeToolCall(body) {
     decompressTriggered = true
     console.log("fakeToolCall returning decompress")
     return {
-      name: "decompress",
+      name: "search_context",
       arguments: JSON.stringify({ block: "b1", full: true }),
     }
   }
@@ -1074,16 +1074,16 @@ const stateFor = (sessionID) => {
       })),
   )
   console.log("decompress parts:", JSON.stringify(decompressParts))
-  const decompressCall = decompressParts.find((part) => part.name === "decompress")
-  assert.ok(decompressCall, "model should call decompress tool")
-  assert.equal(decompressCall.status, "completed", "decompress tool should complete")
+  const decompressCall = decompressParts.find((part) => part.name === "search_context")
+  assert.ok(decompressCall, "model should call search_context tool")
+  assert.equal(decompressCall.status, "completed", "search_context tool should complete")
   assert.ok(
     !(decompressCall.content ?? "").includes("unavailable"),
-    "decompress should restore original transcript from the DB",
+    "search_context should restore original transcript from the SQLite index",
   )
-  assert.ok((decompressCall.content ?? "").includes("≈"), "decompress result must show token estimate")
-  assert.ok((decompressCall.content ?? "").includes("tok"), "decompress result must show tok unit")
-  console.log("case passed: decompress tool restores content")
+  assert.ok((decompressCall.content ?? "").includes("≈"), "search_context result must show token estimate")
+  assert.ok((decompressCall.content ?? "").includes("tok"), "search_context result must show tok unit")
+  console.log("case passed: search_context tool restores content")
 
   // case: 超大摘要上限被运行时钳制，压缩仍成功
   mode = "normal"
@@ -1281,14 +1281,13 @@ const stateFor = (sessionID) => {
   assert.equal(sourceIdsOf(stateChild.blocks[0]).length, 0)
   usagePromptTokens = undefined
 
-  // 子代理上下文里不出现 compress / decompress / checkpoint_tree：
+  // 子代理上下文里不出现 compress / search_context：
   // 子代理 prompt 带唯一标记，假 provider 记录每次请求的工具名，按标记查询。
   const childToolNames = capturedToolNames("iso-child-marker")
   assert.ok(childToolNames.length > 0, "subagent request must have been captured")
   if (
     childToolNames.includes("compress") ||
-    childToolNames.includes("decompress") ||
-    childToolNames.includes("checkpoint_tree")
+    childToolNames.includes("search_context")
   ) {
     const allChild = capturedRequests.filter((request) => request.text.includes("iso-child-marker"))
     console.error(
@@ -1300,16 +1299,14 @@ const stateFor = (sessionID) => {
   }
   assert.equal(
     childToolNames.includes("compress") ||
-      childToolNames.includes("decompress") ||
-      childToolNames.includes("checkpoint_tree"),
+      childToolNames.includes("search_context"),
     false,
     "subagent requests must not carry compression tools",
   )
-  // 父会话请求仍然带全三个工具。
+  // 父会话请求仍然带全两个压缩检索工具。
   const parentToolNames = capturedToolNames("parent-tools-marker")
   assert.ok(parentToolNames.includes("compress"), "parent requests must carry compress")
-  assert.ok(parentToolNames.includes("decompress"), "parent requests must carry decompress")
-  assert.ok(parentToolNames.includes("checkpoint_tree"), "parent requests must carry checkpoint_tree")
+  assert.ok(parentToolNames.includes("search_context"), "parent requests must carry search_context")
   console.log("case passed: parent/child compression history isolated")
 
   // case: T2→T3 链（预算驱动的多轮蒸馏）

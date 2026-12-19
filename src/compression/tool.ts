@@ -13,11 +13,11 @@ import { eligibleMessages, eligibilityReport, messageRange, type MessageLike } f
 import { sessionMessagesToMessageLikes } from "./session-message.ts"
 import { isSubagentSession } from "./session-role.ts"
 import { summaryShape } from "./shape.ts"
-import { loadState, withPending, type Block } from "./state.ts"
+import { dropPending, loadState, withPending, type Block } from "./state.ts"
 import { stateStore } from "./state-store.ts"
 import type { Disposable } from "./settings-rpc.ts"
 import { buildTranscript } from "./transcript.ts"
-import { saveTranscript } from "./transcript-store.ts"
+import { saveTranscriptToIndex } from "./transcript-store.ts"
 import { MIN_SOURCE_CHARS, validateSummary } from "./validate.ts"
 
 const COMMON =
@@ -306,7 +306,7 @@ export async function registerCompressTool(
               toId: range.toId,
               sourceChars,
             })
-            return { next: withPending(fresh, block), result: { block } }
+            return { next: { ...withPending(fresh, block), pendingAt: Date.now() }, result: { block } }
           })
           if ("error" in saved) {
             return failure("ALREADY_IN_PROGRESS", saved.error, {
@@ -320,7 +320,7 @@ export async function registerCompressTool(
           // transcript 落盘失败不应阻断摘要；解压时会降级为占位符。
           // 先落 pending 再写 transcript：summary 生成前 transcript 一定已经写完。
           try {
-            await saveTranscript(ctx.storage, sessionID, block, eligible)
+            await saveTranscriptToIndex(ctx.storage, sessionID, block, eligible)
           } catch {
             // best effort
           }
@@ -329,7 +329,7 @@ export async function registerCompressTool(
             await ctx.session.compact({ sessionID }, requestOptions)
           } catch (error) {
             await stateStore(ctx.storage).transact(sessionID, (fresh) => ({
-              next: { ...fresh, lastError: String(error) },
+              next: dropPending(fresh, String(error)),
               result: undefined,
             }))
             return failure("COMPACT_START_FAILED", `failed to start compaction: ${String(error)}`, {

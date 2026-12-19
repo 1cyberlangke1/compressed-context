@@ -23,6 +23,7 @@ import {
   type TempFileStore,
   type TempFileStoreOptions,
 } from "./temp-files.ts"
+import { getSharedTranscriptDb } from "./transcript-db.ts"
 import {
   loadTranscriptManifest,
   loadTranscriptMessage,
@@ -156,6 +157,21 @@ async function appendStoredTranscript(
   cap: number,
   append: (text: string) => Promise<void>,
 ): Promise<void> {
+  try {
+    const db = await getSharedTranscriptDb()
+    if (db.hasBlock(sessionID, block.id)) {
+      const messages = db.loadBlockMessages(sessionID, block.id)
+      for (let index = 0; index < messages.length; index += 1) {
+        const message = messages[index]
+        if (message === undefined) continue
+        const text = await renderStoredMessage(message, sessionID, block.id, index, tempFiles, cap)
+        if (text.length > 0) await append(text)
+      }
+      return
+    }
+  } catch {
+    // SQLite 不可用时无缝回退旧 KV
+  }
   const manifest = await loadTranscriptManifest(storage, sessionID, block.id)
   if (manifest === undefined) {
     await append(`[original transcript for ${block.id} is unavailable]`)

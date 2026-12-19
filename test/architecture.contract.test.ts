@@ -379,11 +379,13 @@ describe("注册表穷举对账", () => {
     const names = [...source.matchAll(/defineTuiSlot\(\{\s*\n\s*name:\s*"([^"]+)"/g)].map((m) => m[1])
     expect(new Set(names).size).toBe(names.length)
     expect(names).toEqual([
-      "model-panel",
       "context-panel",
+      "compaction-progress-panel",
+      "migration-progress-panel",
+      "model-panel",
       "cache-panel",
-      "summary-panel",
       "cache-drops-panel",
+      "summary-panel",
       "settings-command",
       "cache-drops-command",
     ])
@@ -413,8 +415,7 @@ describe("内核派生一致性", () => {
   it("工具可见性由特征派生：设置关停与子代理都隐藏受控工具", () => {
     const features: readonly Feature<typeof DEFAULT_SETTINGS>[] = [
       defineFeature({ name: "compress", tool: "compress", settingKey: "enableCompressTool" }),
-      defineFeature({ name: "decompress", tool: "decompress", settingKey: "enableDecompressTool" }),
-      defineFeature({ name: "checkpoint-tree", tool: "checkpoint_tree", settingKey: "enableCheckpointTreeTool" }),
+      defineFeature({ name: "search-context", tool: "search_context", settingKey: "enableSearchContextTool" }),
       defineFeature({ name: "plain", tool: "plain-tool" }),
     ]
     // 每个受控工具的 settingKey 都必须是声明表里的布尔服务端字段。
@@ -431,8 +432,7 @@ describe("内核派生一致性", () => {
     ).toEqual(["compress"])
     expect(kernel.hiddenTools(DEFAULT_SETTINGS, true)).toEqual([
       "compress",
-      "decompress",
-      "checkpoint_tree",
+      "search_context",
       "plain-tool",
     ])
   })

@@ -5,7 +5,7 @@ import type { Plugin } from "@opencode/plugin"
 import { Schema } from "effect"
 import { describe, expect, it } from "vitest"
 
-import { registerCheckpointTreeTool, renderCheckpointTree } from "../src/compression/checkpoint-tree-tool.ts"
+import { registerSearchContextTool, renderContextTree } from "../src/compression/search-context-tool.ts"
 import { saveState, type Block, type State, type StorageLike } from "../src/compression/state.ts"
 import { CONFIG_FILE } from "../src/shared/config-paths.ts"
 
@@ -41,15 +41,15 @@ const block = (
   ...(sourceIds === undefined ? {} : { sourceBlockIds: sourceIds }),
 })
 
-describe("renderCheckpointTree", () => {
+describe("renderContextTree", () => {
   it("无块时返回 undefined", () => {
     const state: State = { blocks: [], attempts: 0 }
-    expect(renderCheckpointTree(state, true)).toBeUndefined()
+    expect(renderContextTree(state, true)).toBeUndefined()
   })
 
   it("单块树：顶层编号 1，带 id、tier、token、标题", () => {
     const state: State = { blocks: [block("b1", 1, 1, undefined, "会话目标确立")], attempts: 0 }
-    const tree = renderCheckpointTree(state, true)
+    const tree = renderContextTree(state, true)
     expect(tree).toBeDefined()
     expect(tree).toContain("1 blocks")
     expect(tree).toContain("1 b1:T1 {h1} ")
@@ -65,7 +65,7 @@ describe("renderCheckpointTree", () => {
       ],
       attempts: 0,
     }
-    const tree = renderCheckpointTree(state, true)
+    const tree = renderContextTree(state, true)
     expect(tree).toBeDefined()
     const lines = (tree ?? "").split("\n")
     expect(lines[0]).toContain("3 blocks")
@@ -87,7 +87,7 @@ describe("renderCheckpointTree", () => {
       ],
       attempts: 0,
     }
-    const tree = renderCheckpointTree(state, true)
+    const tree = renderContextTree(state, true)
     expect(tree).toBeDefined()
     const dataLines = (tree ?? "").split("\n").slice(1)
     // 4 个块折叠成 1 行（+合计行）：路径 1-4，块 id 是链尾 b1。
@@ -107,7 +107,7 @@ describe("renderCheckpointTree", () => {
       ],
       attempts: 0,
     }
-    const tree = renderCheckpointTree(state, true)
+    const tree = renderContextTree(state, true)
     expect(tree).toBeDefined()
     const lines = (tree ?? "").split("\n")
     // b5→b4→b3 是 3 节点直链，折叠成 1-3；b3 分叉出 b1、b2，编号接 1-3.1 / 1-3.2。
@@ -121,7 +121,7 @@ describe("renderCheckpointTree", () => {
 
   it("showTokens=false 时省略 token 列", () => {
     const state: State = { blocks: [block("b1", 1, 1)], attempts: 0 }
-    const tree = renderCheckpointTree(state, false)
+    const tree = renderContextTree(state, false)
     expect(tree).toBeDefined()
     expect(tree).not.toMatch(/b1:T1\/d1 \d/)
   })
@@ -131,7 +131,7 @@ describe("renderCheckpointTree", () => {
       blocks: [block("b2", 1, 2), block("b1", 1, 1)],
       attempts: 0,
     }
-    const tree = renderCheckpointTree(state, false)
+    const tree = renderContextTree(state, false)
     expect(tree).toBeDefined()
     expect(tree).toContain("2 blocks")
     expect(tree).toContain("1 b1:T1")
@@ -166,7 +166,7 @@ function createStorage(): StorageLike {
  * 预期：配置写进独立临时项目目录，state 里放一个块，调用返回结构化树。
  */
 async function setupTree(settings: {
-  readonly enableCheckpointTreeTool: boolean
+  readonly enableSearchContextTool: boolean
   readonly enableDecompressTool: boolean
 }): Promise<TreeExecute> {
   const directory = mkdtempSync(join(tmpdir(), "cc-checkpoint-tree-"))
@@ -194,25 +194,25 @@ async function setupTree(settings: {
     },
   } as unknown as Plugin.Context
 
-  await registerCheckpointTreeTool(ctx)
+  await registerSearchContextTool(ctx)
   if (execute === undefined) throw new Error("checkpoint_tree tool was not registered")
   return execute
 }
 
 describe("checkpoint_tree 独立开关", () => {
   it("开启 checkpoint_tree、关闭 decompress 时仍然返回树", async () => {
-    const execute = await setupTree({ enableCheckpointTreeTool: true, enableDecompressTool: false })
+    const execute = await setupTree({ enableSearchContextTool: true, enableDecompressTool: false })
     const result = await execute({}, { sessionID: "ses_a" })
     expect(result.content).toContain("1 blocks")
     expect(result.content).not.toContain("disabled")
   })
 
   it("关闭 checkpoint_tree、开启 decompress 时返回禁用诊断而非正常 inline", async () => {
-    const execute = await setupTree({ enableCheckpointTreeTool: false, enableDecompressTool: true })
+    const execute = await setupTree({ enableSearchContextTool: false, enableDecompressTool: true })
     const result = await execute({}, { sessionID: "ses_a" })
     expect(result.content).toContain("disabled")
-    expect(result.content).toContain("ERROR: checkpoint_tree:")
+    expect(result.content).toContain("ERROR: search_context:")
     expect(result.content).toContain("(TOOL_DISABLED)")
-    expect(result.content).toContain("got: enableCheckpointTreeTool=false")
+    expect(result.content).toContain("got: enableSearchContextTool=false")
   })
 })

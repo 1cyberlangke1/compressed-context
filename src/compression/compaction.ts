@@ -5,26 +5,36 @@ import { priceText } from "../shared/tokens.ts"
 import { renderActiveSummary } from "./active-summary-cache.ts"
 import { resolveLimit } from "./auto.ts"
 import { createT1Block } from "./block.ts"
-import { distillOnce, planT1Phase } from "./distill.ts"
-import { endCompaction, tryBeginCompaction } from "./inflight.ts"
+import { distillOnce, pickMergeGroup, planT1Phase } from "./distill.ts"
+import { acquireCompactionLock, endCompaction, isCompactionLockOwner } from "./inflight.ts"
+import { publishCompactionProgress } from "./progress.ts"
 import { activeBlocks } from "./render.ts"
 import { messageRange, olderMessages, type MessageLike } from "./select.ts"
-import { MIN_SOURCE_CHARS } from "./validate.ts"
 import { loadServerSettings } from "./settings.ts"
-import { loadState, type Block, type CompactionPhase, type State } from "./state.ts"
+import {
+  loadState,
+  MAX_DISTILL_ROUNDS,
+  MAX_TIER,
+  type Block,
+  type CompactionPhase,
+  type State,
+} from "./state.ts"
+import { MAX_RETRY_ATTEMPTS } from "./state/transitions.ts"
 import { stateStore } from "./state-store.ts"
 import { buildT1Instruction, sessionGenerator, summarizeInstruction } from "./summarize.ts"
 import type { ModelRefLike } from "./summarize.ts"
 import { buildTranscript } from "./transcript.ts"
-import { saveTranscript } from "./transcript-store.ts"
-import { validateSummary } from "./validate.ts"
+import { saveTranscriptToIndex } from "./transcript-store.ts"
+import { MIN_SOURCE_CHARS, MIN_SUMMARY_CHARS, validateSummary } from "./validate.ts"
 
 /** compaction 钩子需要的最小事件形状。 */
 export interface CompactionEvent {
   readonly sessionID: string
   readonly messages: readonly MessageLike[]
   readonly model: ModelRefLike
-  result?: { summary: string }
+  readonly signal?: AbortSignal
+  readonly generateTimeoutMs?: number
+  result?: { summary: string; metadata?: Record<string, unknown> }
 }
 
 /** 摘要链的一次推进：已落盘块、未提交块、已合并轮数。 */
@@ -34,30 +44,48 @@ interface Chain {
   readonly rounds: number
 }
 
-/** 一个压缩阶段的结果：推进后的链，或本阶段产生的错误。 */
-interface StageOutcome {
-  readonly chain: Chain
-  readonly error?: string
+/**
+ * 输入：当前摘要估算 token + 预算 token + 是否需要折 T1。
+ * 输出：预估总阶段数（至少 1，上限 MAX_DISTILL_ROUNDS + 1）。
+ * 预期：用于安慰进度条的分段锚点；实际阶段数动态修正，不会卡死。
+ */
+function estimateTotalStages(
+  currentSummaryTokens: number,
+  budgetTokens: number,
+  willFold: boolean,
+): number {
+  const base = willFold ? 1 : 0
+  if (budgetTokens <= 0 || currentSummaryTokens <= budgetTokens) return Math.max(1, base)
+  const ratio = currentSummaryTokens / budgetTokens
+  const extraMerges = Math.min(MAX_DISTILL_ROUNDS, Math.max(1, Math.ceil(Math.log2(ratio) + 0.5)))
+  return Math.max(1, base + extraMerges)
 }
 
 /**
  * 输入：插件上下文 + compaction 事件。
  * 输出：无。
- * 预期：按「折入新原文 → 超预算合并」两阶段推进摘要链，把结果写回 event.result；
- *       阶段内失败写入 lastError 后重新抛出，交给失败事件。
+ * 预期：
+ *   1. 单次大压缩：在同一次 compaction 钩子里顺序执行「折入新原文(T1) → 循环多级合并(T1→T2→T3...)」，
+ *      直到摘要回到预算内、达到 MAX_DISTILL_ROUNDS、或检测到无进展（压不下去）为止；
+ *   2. 阶段断点回收：每成功完成一个子阶段立刻落盘；若第 3/4 级失败，绝不丢弃前两级已成功结果，
+ *      直接以已缩小的有效摘要完成本次宿主压缩并记录 lastError，后续无需重复请求前两级；
+ *   3. 绝不无限重试：连续失败达到 MAX_RETRY_ATTEMPTS 自动清掉 phase 刹车；
+ *   4. 严格会话隔离：每会话独立锁、独立进度表，并发压缩互不干扰。
  */
 export async function handleCompaction(ctx: Plugin.Context, event: CompactionEvent): Promise<void> {
   // 另一个实例已经给出摘要时不要覆盖；同一事件在多个 hook 间共享 result。
   if (event.result !== undefined) return
   // 同一会话同一时间只允许一个实例生成摘要，避免重复模型调用。
-  if (!tryBeginCompaction(event.sessionID)) return
+  const lockToken = acquireCompactionLock(event.sessionID)
+  if (lockToken === undefined) return
+
+  const startedAt = Date.now()
+  const stateFlags = { publishedActive: false, failureRecorded: false }
+
   try {
     const state = await loadState(ctx.storage, event.sessionID)
     const settings = resolveForModel(await loadServerSettings(ctx), event.model)
-    // 摘要预算与触发端、面板共用同一套默认估算。
-    /** 输入：摘要文本；输出：估算 token。 */
     const summaryTokens = (text: string): number => priceText(text)
-    // auto 窗口在运行时解析后钳制摘要上限；数字窗口已在保存时校验，这里统一再钳一次。
     const windowTokens = await resolveLimit(ctx, event.model, settings.contextLimit, event.sessionID)
     const limits = resolveSummaryLimits(settings, windowTokens)
     const renderOptions = {
@@ -65,36 +93,38 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
       showBlockTokens: settings.showBlockTokens,
     }
 
-    /** 输入：链；输出：渲染用的块视图。预期：pending 缺省时省略该键（显式 undefined 不符合精确可选属性）。 */
     const renderInput = (chain: Chain): Pick<State, "blocks" | "pending"> =>
       chain.pending === undefined
         ? { blocks: chain.blocks }
         : { blocks: chain.blocks, pending: chain.pending }
 
-    /** 输入：链；输出：渲染后的完整摘要文本。 */
     const renderChain = (chain: Chain): string =>
       renderActiveSummary(event.sessionID, renderInput(chain), renderOptions)
 
-    /** 保存一次推进后的链；phase 为空表示不再排下一层。 */
+    /** 持久化当前链（支持阶段中途断点落盘，也可在收尾写入最终 phase / error / attempts）。 */
     const save = async (
       chain: Chain,
       phase: CompactionPhase | undefined,
       error: string | undefined,
-    ): Promise<void> => {
-      await stateStore(ctx.storage).transact(event.sessionID, (current) => {
-        // 以锁内的最新状态为基准。钩子开头拿到的快照可能已经过时：
-        // 期间别的分支会改写 nudgeCount / lastError，用旧快照整体覆盖会丢更新。
-        // 成功必须清掉旧错误：残留的 lastError 会让后续事件对账把「钩子没跑过」误判成真实失败。
+      attemptsMode?: number | "increment",
+    ): Promise<number> => {
+      if (!isCompactionLockOwner(event.sessionID, lockToken)) {
+        throw new Error("compaction lock lost")
+      }
+      return stateStore(ctx.storage).transact(event.sessionID, (current) => {
         const pending = chain.pending
+        const attempts =
+          attemptsMode === "increment"
+            ? current.attempts + 1
+            : (attemptsMode ?? (error === undefined ? 0 : current.attempts))
+        const resolvedPhase = attempts >= MAX_RETRY_ATTEMPTS && error !== undefined ? undefined : phase
         const next: State = {
           blocks: chain.blocks,
-          attempts: current.attempts,
+          attempts,
           ...(pending === undefined ? {} : { pending, pendingAt: Date.now() }),
-          ...(phase === undefined ? {} : { phase }),
+          ...(resolvedPhase === undefined ? {} : { phase: resolvedPhase }),
           distillRounds: chain.rounds,
-          ...(error === undefined ? {} : { lastError: error }),
-          // 成功即重置提醒基线：旧口径按整段 prompt 记账，留着会把新口径的内容量当成「负增长」。
-          // 清空后由下一次 maybeNudge 用压缩后的内容量重新建立基线。
+          ...(error === undefined ? {} : { lastError: error, lastErrorAt: Date.now() }),
           ...(error === undefined
             ? { nudgeCount: 0 }
             : {
@@ -105,139 +135,331 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
                 ...(current.nudgeCount === undefined ? {} : { nudgeCount: current.nudgeCount }),
               }),
         }
-        return { next, result: undefined }
+        return { next, result: attempts }
       })
     }
 
-    // 先按 T1 的真实口径算一次：`buildTranscript` 会把单条工具输出截到 2000 字符，
-    // 而 `textChars` 统计的是全文，两者不能混用，否则会出现「以为有内容、实际不够」。
     const older = olderMessages(event.messages)
-    const sourceChars = buildTranscript(older).length
-
-    /**
-     * 阶段一：把新原文折成 T1。
-     * 预期：没有新原文时原样通过；有 pending（compress 工具）时直接沿用。
-     *       只在摘要还在预算内时执行——超预算时折 T1 只会让摘要更大。
-     */
-    const foldNewSource = async (chain: Chain): Promise<StageOutcome> => {
-      const fold = older.length > 0 && sourceChars > 0
-      if (!fold) return { chain }
-      // 已有 pending（compress 工具）直接沿用，只把连环合并计数归零。
-      if (chain.pending !== undefined) return { chain: { ...chain, rounds: 0 } }
-
-      let failure = "unknown"
-      const summary = await summarizeInstruction({
-        prompt: buildT1Instruction({
-          maxChars: limits.blockChars,
-          totalChars: limits.totalChars,
-          language: settings.summaryLanguage,
-          format: settings.summaryFormat,
-        }),
-        sourceChars,
-        maxChars: limits.blockChars,
-        generate: sessionGenerator(ctx.session, event.sessionID),
-        format: settings.summaryFormat,
-        onFailure: (reason) => {
-          failure = reason
-        },
-      })
-      if (summary === undefined) throw new Error(`compression failed: ${failure}`)
-      const validation = validateSummary(summary, sourceChars, undefined, limits.blockChars)
-      if (!validation.ok) throw new Error(validation.message)
-
-      const range = messageRange(older)
-      if (range === undefined) throw new Error("messages are missing ids")
-
-      const pending = createT1Block({
-        blocks: chain.blocks,
-        summary,
-        fromId: range.fromId,
-        toId: range.toId,
-        sourceChars,
-      })
-
-      // 原文与摘要同生命周期；写盘失败时摘要仍然可用，解压降级为占位符。
-      try {
-        await saveTranscript(ctx.storage, event.sessionID, pending, older)
-      } catch {
-        // best effort
-      }
-      return { chain: { ...chain, pending, rounds: 0 } }
-    }
-
-    /**
-     * 阶段二：摘要仍超预算时立刻合并一刀。
-     * 预期：只留 phase 等下一次请求是不够的——每个回合都有长原文时会一直重做 T1，
-     *       合并永远排不上，摘要只增不减（「压完仍超限却不会二次摘要」）。
-     *       失败时把已生成的块留在链里并带上错误，由外层统一落盘后抛出。
-     */
-    const mergeOverBudget = async (chain: Chain): Promise<StageOutcome> => {
-      if (summaryTokens(renderChain(chain)) <= limits.budgetTokens) return { chain }
-      const result = await distillOnce({
-        ctx,
-        sessionID: event.sessionID,
-        state: { ...state, blocks: chain.blocks },
-        pending: chain.pending,
-        budgetTokens: limits.budgetTokens,
-        recentT1Blocks: settings.recentT1Blocks,
-        distillRounds: chain.rounds,
-        summaryBlockChars: limits.blockChars,
-        summaryTotalChars: limits.totalChars,
-        summaryLanguage: settings.summaryLanguage,
-        summaryFormat: settings.summaryFormat,
-        showTimeline: settings.showTimeline,
-        showBlockTokens: settings.showBlockTokens,
-      })
-      const next: Chain = {
-        blocks: result.blocks,
-        pending: result.pending,
-        rounds: result.distillRounds ?? chain.rounds,
-      }
-      return result.error === undefined ? { chain: next } : { chain: next, error: result.error }
-    }
+    const transcript = buildTranscript(older)
+    // 剔除角色标签行与空工具外壳（{} / []）后若全是空白，说明没有实质内容可压，避免白调模型再报 summary > source。
+    const strippedBody = transcript
+      .replace(/^\[[^\]]+\]\s*/gm, "")
+      .replace(/^(?:USER|ASSISTANT|SYSTEM|TOOL):/gim, "")
+      .replace(/^\s*(?:\{\}|\[\])\s*$/gm, "")
+      .trim()
+    const hasSubstantiveBody = strippedBody.length > 0
+    const sourceChars = hasSubstantiveBody ? transcript.length : 0
 
     let chain: Chain = {
       blocks: state.blocks,
       pending: state.pending,
       rounds: state.distillRounds ?? 0,
     }
-    // 一次压缩只发一次摘要请求，两个动作互斥：
-    // - 摘要没超限 → 折 T1，把新原文收进摘要；
-    // - 摘要超限 → 合并，除非这次新原文已经够长（例如一次粘贴了大段文本）：
-    //   那种原文必须先折进摘要，否则超出保留窗口的部分会丢。
-    // 触发层在超限后一有新内容就入队，正常情况新原文不会累积到这个长度。
-    const mergeOnly =
-      state.phase !== undefined && (older.length === 0 || sourceChars < MIN_SOURCE_CHARS)
-    const stage = mergeOnly ? mergeOverBudget : foldNewSource
-    const outcome = await stage(chain)
-    chain = outcome.chain
-    const failure = outcome.error
+
+    const mergeOnly = state.phase !== undefined && (older.length === 0 || sourceChars < MIN_SOURCE_CHARS)
+    const canFoldSource = !mergeOnly && older.length > 0 && sourceChars > MIN_SUMMARY_CHARS
+    const needFold = canFoldSource && chain.pending === undefined
+    let estimatedStages = estimateTotalStages(
+      summaryTokens(renderChain(chain)),
+      limits.budgetTokens,
+      needFold,
+    )
+    let completedStages = 0
+    let madeProgress = false
+    let partialError: string | undefined
+    let uncompressible = false
+    const stageLog: string[] = []
+
+    const emitProgress = (info: {
+      readonly kind: "fold" | "merge"
+      readonly fromTier: number
+      readonly toTier: number
+      readonly sourceCount: number
+      readonly stageIndex: number
+      readonly note?: string
+    }): void => {
+      stateFlags.publishedActive = true
+      const now = Date.now()
+      estimatedStages = Math.max(estimatedStages, info.stageIndex)
+      publishCompactionProgress({
+        sessionID: event.sessionID,
+        active: true,
+        kind: info.kind,
+        fromTier: info.fromTier,
+        toTier: info.toTier,
+        sourceCount: info.sourceCount,
+        stageIndex: info.stageIndex,
+        estimatedStages,
+        completedStages,
+        stageStartedAt: now,
+        startedAt,
+        updatedAt: now,
+        ...(info.note === undefined ? {} : { note: info.note }),
+      })
+    }
+
+    // 阶段一：非纯合并续跑且存在足够新原文时，先折入新原文为 T1 并立即断点落盘。
+    if (canFoldSource) {
+      if (chain.pending !== undefined) {
+        // 已有 pending（compress 工具或上次断点留下的未转正块）直接沿用，重置合并轮数。
+        chain = { ...chain, rounds: 0 }
+      } else {
+        emitProgress({
+          kind: "fold",
+          fromTier: 0,
+          toTier: 1,
+          sourceCount: older.length,
+          stageIndex: completedStages + 1,
+        })
+
+        let failure = "unknown"
+        const summary = await summarizeInstruction({
+          prompt: buildT1Instruction({
+            maxChars: limits.blockChars,
+            totalChars: limits.totalChars,
+            language: settings.summaryLanguage,
+            format: settings.summaryFormat,
+          }),
+          sourceChars,
+          maxChars: limits.blockChars,
+          generate: sessionGenerator(ctx.session, event.sessionID, {
+            ...(event.signal === undefined ? {} : { signal: event.signal }),
+            ...(event.generateTimeoutMs === undefined ? {} : { timeoutMs: event.generateTimeoutMs }),
+          }),
+          format: settings.summaryFormat,
+          onFailure: (reason) => {
+            failure = reason
+          },
+        })
+        if (summary === undefined) throw new Error(`compression failed: ${failure}`)
+        const validation = validateSummary(summary, sourceChars, undefined, limits.blockChars)
+        if (!validation.ok) throw new Error(validation.message)
+
+        const range = messageRange(older)
+        if (range === undefined) throw new Error("messages are missing ids")
+
+        const pending = createT1Block({
+          blocks: chain.blocks,
+          summary,
+          fromId: range.fromId,
+          toId: range.toId,
+          sourceChars,
+        })
+
+        try {
+          await saveTranscriptToIndex(ctx.storage, event.sessionID, pending, older)
+        } catch {
+          // best effort
+        }
+
+        const nextChain: Chain = { ...chain, pending, rounds: 0 }
+        // 阶段一成功立刻落盘 checkpoint：先落盘再更新内存进度，哪怕后面多级合并失败，T1 成果也不会丢！
+        const intermediatePhase = planT1Phase(
+          renderChain(nextChain),
+          activeBlocks(nextChain.blocks, nextChain.pending),
+          limits.budgetTokens,
+        )
+        await save(nextChain, intermediatePhase, undefined, 0)
+        chain = nextChain
+        completedStages += 1
+        madeProgress = true
+        stageLog.push(`source->${pending.id}(T1)`)
+      }
+    }
+
+    // 阶段二：只要摘要仍超预算，就在本次 compaction 内连续多级合并（T1→T2→T3...），
+    // 每成功一刀立刻断点落盘；遇到失败回收前序成果，遇到无进展立即刹车。
+    while (chain.rounds < MAX_DISTILL_ROUNDS) {
+      const currentSummary = renderChain(chain)
+      const beforeTokens = summaryTokens(currentSummary)
+      if (beforeTokens <= limits.budgetTokens) break
+
+      const active = activeBlocks(chain.blocks, chain.pending)
+      const group = pickMergeGroup(active, settings.recentT1Blocks)
+      if (group === undefined) {
+        uncompressible = true
+        break
+      }
+
+      const targetTier = Math.min(MAX_TIER, group.tier + 1)
+      // 动态修正预估阶段数：当前还超预算，至少还需要本阶段（若超预算 > 2 倍则预估再多一段）。
+      const remainingEstimate = beforeTokens > limits.budgetTokens * 2 ? 2 : 1
+      estimatedStages = Math.max(estimatedStages, completedStages + remainingEstimate)
+
+      emitProgress({
+        kind: "merge",
+        fromTier: group.tier,
+        toTier: targetTier,
+        sourceCount: group.blocks.length,
+        stageIndex: completedStages + 1,
+      })
+
+      let result: Awaited<ReturnType<typeof distillOnce>>
+      try {
+        result = await distillOnce({
+          ctx,
+          sessionID: event.sessionID,
+          state: { ...state, blocks: chain.blocks },
+          pending: chain.pending,
+          budgetTokens: limits.budgetTokens,
+          recentT1Blocks: settings.recentT1Blocks,
+          distillRounds: chain.rounds,
+          summaryBlockChars: limits.blockChars,
+          summaryTotalChars: limits.totalChars,
+          summaryLanguage: settings.summaryLanguage,
+          summaryFormat: settings.summaryFormat,
+          showTimeline: settings.showTimeline,
+          showBlockTokens: settings.showBlockTokens,
+          ...(event.signal === undefined ? {} : { signal: event.signal }),
+          ...(event.generateTimeoutMs === undefined ? {} : { generateTimeoutMs: event.generateTimeoutMs }),
+        })
+      } catch (err) {
+        partialError = err instanceof Error ? err.message : String(err)
+        break
+      }
+
+      if (result.error !== undefined) {
+        partialError = result.error
+        break
+      }
+
+      if (!result.merged) {
+        // distillOnce 认为没有可合并内容（预算内或无可合并组），正常收敛。
+        break
+      }
+
+      const nextChain: Chain = {
+        blocks: result.blocks,
+        pending: result.pending,
+        rounds: result.distillRounds ?? chain.rounds + 1,
+      }
+      const afterTokens = summaryTokens(renderChain(nextChain))
+      const afterCount = activeBlocks(nextChain.blocks, nextChain.pending).length
+      const beforeCount = active.length
+
+      // 合并后既没减少 token 也没减少块数：说明已触达物理压缩极限（压不下去），采纳本刀后立即刹车。
+      const noShrink =
+        afterCount >= beforeCount &&
+        (afterTokens >= beforeTokens || (beforeTokens > 0 && afterTokens >= Math.floor(beforeTokens * 0.95)))
+      if (noShrink) {
+        uncompressible = true
+      }
+
+      // 若已触达物理压缩极限，把 distillRounds 顶到 MAX_DISTILL_ROUNDS，防止下轮 auto/trigger 立即重新入队死循环。
+      const persistedChain: Chain = uncompressible ? { ...nextChain, rounds: MAX_DISTILL_ROUNDS } : nextChain
+      const nextPhase = uncompressible
+        ? undefined
+        : planT1Phase(
+            renderChain(persistedChain),
+            activeBlocks(persistedChain.blocks, persistedChain.pending),
+            limits.budgetTokens,
+          )
+      // 每完成一刀先落盘 checkpoint 再推进内存状态，防止下一刀失败时白白丢弃本刀成果。
+      await save(persistedChain, nextPhase, undefined, 0)
+      chain = persistedChain
+      completedStages += 1
+      madeProgress = true
+      if (chain.pending !== undefined) {
+        stageLog.push(`T${group.tier.toString()}x${group.blocks.length.toString()}->${chain.pending.id}(T${chain.pending.tier.toString()})`)
+      }
+
+      if (uncompressible || afterTokens <= limits.budgetTokens) break
+    }
 
     // 没有块也没有新原文：留给宿主自己判定「没有可压缩内容」。
-    if (chain.blocks.length === 0 && chain.pending === undefined && failure === undefined) return
+    if (chain.blocks.length === 0 && chain.pending === undefined && partialError === undefined) return
 
     const summary = renderChain(chain)
-    // 失败时保留 phase 让下一次请求重试同一层；成功则由预算决定是否继续排下一层。
-    const phase =
-      failure === undefined
-        ? planT1Phase(summary, activeBlocks(chain.blocks, chain.pending), limits.budgetTokens)
-        : 2
-    await save(chain, phase, failure)
-    event.result = { summary }
-    // 校验或模型失败时必须走失败路径：否则宿主以为压缩成功、pending 被转正。
-    if (failure !== undefined) throw new Error(failure)
-  } catch (error) {
-    // 把钩子里的真实异常留给失败事件和 TUI；不要只留下“compaction failed”。
-    await stateStore(ctx.storage).transact(event.sessionID, (current) => ({
-      next: {
-        ...current,
-        lastError: error instanceof Error ? (error.stack ?? error.message) : String(error),
+    const activeAfter = activeBlocks(chain.blocks, chain.pending)
+
+    if (partialError !== undefined) {
+      if (madeProgress) {
+        // 关键：前序阶段（如阶段 1、2）已经成功并缩小了摘要，但第 3/4 级失败了！
+        // 绝不丢弃前序成果：把已缩小的有效摘要正常返回给宿主落成 checkpoint，
+        // 同时记录部分失败原因；若仍超预算且未达重试上限才留 phase，否则清掉 phase 刹车。
+        const wantRetryPhase =
+          chain.rounds < MAX_DISTILL_ROUNDS &&
+          planT1Phase(summary, activeAfter, limits.budgetTokens) !== undefined
+            ? (2 as const)
+            : undefined
+        await save(chain, wantRetryPhase, partialError, "increment")
+        event.result = {
+          summary,
+          metadata: {
+            stagesCompleted: completedStages,
+            stages: stageLog,
+            partialError,
+          },
+        }
+        return
+      }
+
+      // 第 1 阶段就失败且没有任何新进展：走失败路径，原子递增 attempts 并受 MAX_RETRY_ATTEMPTS 约束，
+      // 绝不在抛错前写入 event.result，避免宿主误把旧摘要当成新 checkpoint 落盘。
+      await save(chain, 2, partialError, "increment")
+      stateFlags.failureRecorded = true
+      throw new Error(partialError)
+    }
+
+    // 全部阶段正常收敛（预算内 / 达到 MAX_DISTILL_ROUNDS / 已达压缩极限 uncompressible）：
+    // 若已达轮数上限或压不下去，清掉 phase 绝不无限重试。
+    const finalChain: Chain = uncompressible ? { ...chain, rounds: MAX_DISTILL_ROUNDS } : chain
+    const finalPhase =
+      uncompressible || finalChain.rounds >= MAX_DISTILL_ROUNDS
+        ? undefined
+        : planT1Phase(summary, activeAfter, limits.budgetTokens)
+    await save(finalChain, finalPhase, undefined, 0)
+    event.result = {
+      summary,
+      metadata: {
+        stagesCompleted: completedStages,
+        stages: stageLog,
+        ...(uncompressible ? { uncompressible: true } : {}),
       },
-      result: undefined,
-    }))
+    }
+  } catch (error) {
+    if (!stateFlags.failureRecorded && isCompactionLockOwner(event.sessionID, lockToken)) {
+      try {
+        await stateStore(ctx.storage).transact(event.sessionID, (current) => {
+          const nextAttempts = current.attempts + 1
+          const nextPhase = nextAttempts >= MAX_RETRY_ATTEMPTS ? undefined : current.phase
+          const next: State = {
+            blocks: current.blocks,
+            attempts: nextAttempts,
+            ...(current.pending === undefined ? {} : { pending: current.pending }),
+            ...(current.pendingAt === undefined ? {} : { pendingAt: current.pendingAt }),
+            ...(nextPhase === undefined ? {} : { phase: nextPhase }),
+            ...(current.distillRounds === undefined ? {} : { distillRounds: current.distillRounds }),
+            ...(current.nudgeBaselineTokens === undefined ? {} : { nudgeBaselineTokens: current.nudgeBaselineTokens }),
+            ...(current.nudgeAnchorTokens === undefined ? {} : { nudgeAnchorTokens: current.nudgeAnchorTokens }),
+            ...(current.nudgeCount === undefined ? {} : { nudgeCount: current.nudgeCount }),
+            lastError: error instanceof Error ? (error.stack ?? error.message) : String(error),
+            lastErrorAt: Date.now(),
+          }
+          return { next, result: undefined }
+        })
+      } catch {
+        // 存储写入失败不得掩盖原始压缩错误
+      }
+    }
     throw error
   } finally {
-    endCompaction(event.sessionID)
+    if (stateFlags.publishedActive && isCompactionLockOwner(event.sessionID, lockToken)) {
+      publishCompactionProgress({
+        sessionID: event.sessionID,
+        active: false,
+        kind: "fold",
+        fromTier: 0,
+        toTier: 1,
+        sourceCount: 0,
+        stageIndex: 0,
+        estimatedStages: 1,
+        completedStages: 0,
+        stageStartedAt: Date.now(),
+        startedAt,
+        updatedAt: Date.now(),
+      })
+    }
+    endCompaction(event.sessionID, lockToken)
   }
 }
-

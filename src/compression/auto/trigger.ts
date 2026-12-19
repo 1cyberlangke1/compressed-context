@@ -13,6 +13,7 @@ import { eligibleMessages, type MessageLike } from "../select.ts"
 import { readSessionSnapshot } from "../session-ownership.ts"
 import { loadServerSettings, type ServerSettings } from "../settings.ts"
 import { MAX_DISTILL_ROUNDS, type State } from "../state.ts"
+import { MAX_RETRY_ATTEMPTS } from "../state/transitions.ts"
 import type { ModelRefLike } from "../summarize.ts"
 import { buildTranscript } from "../transcript.ts"
 import { MIN_SOURCE_CHARS } from "../validate.ts"
@@ -78,6 +79,7 @@ async function handleMergeOrDisabled(input: {
   if (!input.settings.autoCompress) return true
   if (
     overBudget &&
+    input.state.attempts < MAX_RETRY_ATTEMPTS &&
     mergePossible(input.state, input.settings.recentT1Blocks) &&
     (input.state.distillRounds ?? 0) < MAX_DISTILL_ROUNDS &&
     (await hasSinceCompaction(input.ctx, input.sessionID, "content"))

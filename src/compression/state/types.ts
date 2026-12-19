@@ -76,6 +76,8 @@ export interface State {
   readonly phase?: CompactionPhase
   readonly attempts: number
   readonly lastError?: string
+  /** 最近一次压缩失败的时间戳（ms）；用于持续断网时的指数退避熔断。 */
+  readonly lastErrorAt?: number
   /** 上一次主动压缩提醒时的上下文 token 数（步进游标）；缺省表示还没建立基线。 */
   readonly nudgeBaselineTokens?: number
   /** 自上次压缩（或会话起始）以来的绝对原点 token 数；不随单次提醒覆盖，用于计算累计增长（50k -> 100k -> 150k）。 */

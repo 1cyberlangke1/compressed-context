@@ -184,6 +184,10 @@ export function parseState(value: unknown): State {
   const pending = normalized.pending
   const attempts = typeof record["attempts"] === "number" ? record["attempts"] : 0
   const lastError = typeof record["lastError"] === "string" ? record["lastError"] : undefined
+  const lastErrorAt =
+    typeof record["lastErrorAt"] === "number" && Number.isFinite(record["lastErrorAt"])
+      ? record["lastErrorAt"]
+      : undefined
   const nudgeBaselineTokens =
     typeof record["nudgeBaselineTokens"] === "number" ? record["nudgeBaselineTokens"] : undefined
   const nudgeAnchorTokens =
@@ -212,6 +216,7 @@ export function parseState(value: unknown): State {
     ...(pending === undefined ? {} : { pending }),
     ...(pendingAt === undefined || pending === undefined ? {} : { pendingAt }),
     ...(lastError === undefined ? {} : { lastError }),
+    ...(lastErrorAt === undefined ? {} : { lastErrorAt }),
     ...(nudgeBaselineTokens === undefined ? {} : { nudgeBaselineTokens }),
     ...(nudgeAnchorTokens === undefined ? {} : { nudgeAnchorTokens }),
     ...(nudgeCount === undefined ? {} : { nudgeCount }),

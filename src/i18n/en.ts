@@ -99,6 +99,15 @@ export const en: Messages = {
     succeeded: "Update complete. Restart OpenCode.",
     runFailed: "Update failed. Run manually:",
   },
+  progress: {
+    compacting: "Compact",
+    rawSource: "Raw",
+    migrating: "Migrating index",
+    migrationDialogTitle: "Migrating History Search Index",
+    migrationDialogBody: (total: number) =>
+      `Found ${total.toString()} legacy transcript block(s). Migrating in the background to the standalone search index and freeing opencode.db space. Live progress is shown in the sidebar.`,
+    migrationDialogOk: "Got it, continue in background",
+  },
   nativeCompaction: {
     title: "OpenCode native auto-compaction is still on",
     disable: "Turn off native auto-compaction",
@@ -165,12 +174,12 @@ export const en: Messages = {
     summaryFormatBabel: "Babel",
     autoCompress: "Auto compression",
     enableCompressTool: "compress tool",
-    enableDecompressTool: "decompress tool",
-    enableCheckpointTreeTool: "checkpoint_tree tool",
+    enableSearchContextTool: "search_context tool",
     showTimeline: "Block timeline",
     showBlockTokens: "Block token estimate",
     showCacheChart: "Show cache chart",
     showCacheLog: "Show cache log",
+    showCompactionProgress: "Show compaction progress bar",
     showSummaries: "Show summary blocks",
     categories: {
       compression: "Compression",

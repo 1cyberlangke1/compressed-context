@@ -53,10 +53,8 @@ export const DEFAULT_AUTO_COMPRESS = SETTINGS_SPEC.autoCompress.defaultValue
 
 /** 工具开关：关掉后工具仍注册，但调用会返回明确错误。 */
 export const DEFAULT_ENABLE_COMPRESS_TOOL = SETTINGS_SPEC.enableCompressTool.defaultValue
-export const DEFAULT_ENABLE_DECOMPRESS_TOOL = SETTINGS_SPEC.enableDecompressTool.defaultValue
-
-/** checkpoint_tree（对话树）工具开关。 */
-export const DEFAULT_ENABLE_CHECKPOINT_TREE_TOOL = SETTINGS_SPEC.enableCheckpointTreeTool.defaultValue
+/** search_context（上下文检索与展开）工具开关。 */
+export const DEFAULT_ENABLE_SEARCH_CONTEXT_TOOL = SETTINGS_SPEC.enableSearchContextTool.defaultValue
 
 /** 块头是否显示时间线 / 估算 token；默认关闭，避免多占 token。 */
 export const DEFAULT_SHOW_TIMELINE = SETTINGS_SPEC.showTimeline.defaultValue
@@ -68,6 +66,7 @@ export const DEFAULT_SHOW_CACHE_CHART = SETTINGS_SPEC.showCacheChart.defaultValu
 export const DEFAULT_CACHE_CHART_EXPANDED = SETTINGS_SPEC.cacheChartExpanded.defaultValue
 export const DEFAULT_SHOW_CACHE_LOG = SETTINGS_SPEC.showCacheLog.defaultValue
 export const DEFAULT_CACHE_LOG_EXPANDED = SETTINGS_SPEC.cacheLogExpanded.defaultValue
+export const DEFAULT_SHOW_COMPACTION_PROGRESS = SETTINGS_SPEC.showCompactionProgress.defaultValue
 export const DEFAULT_SHOW_SUMMARIES = SETTINGS_SPEC.showSummaries.defaultValue
 export const DEFAULT_SUMMARIES_EXPANDED = SETTINGS_SPEC.summariesExpanded.defaultValue
 export const DEFAULT_NATIVE_COMPACTION_PROMPT_DISMISSED = SETTINGS_SPEC.nativeCompactionPromptDismissed.defaultValue

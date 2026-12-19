@@ -153,7 +153,7 @@ describe("服务端插件入口", () => {
 
     // http 钩子按 cacheDropsEnabled 懒注册：默认关闭时不应给每次模型请求增加克隆开销。
     expect(hooks.map((hook) => hook.name)).toEqual(["context", "compaction", "generate"])
-    expect(tools).toEqual(["compress", "decompress", "checkpoint_tree"])
+    expect(tools).toEqual(["compress", "search_context"])
   })
 
   it("context 钩子按有界自适应倍率缩放本地分类估算", async () => {
@@ -276,7 +276,7 @@ describe("服务端插件入口", () => {
     const { ctx, hooks } = createFakeContext({ parentID: "ses_parent" })
     await plugin.setup(ctx)
 
-    const tools: Record<string, unknown> = { compress: {}, decompress: {}, read: {} }
+    const tools: Record<string, unknown> = { compress: {}, search_context: {}, read: {} }
     await hooks[0]?.callback({ ...emptyContext, tools })
 
     expect(Object.keys(tools)).toEqual(["read"])
@@ -286,7 +286,7 @@ describe("服务端插件入口", () => {
     const { ctx, hooks } = createFakeContext({ parentID: "ses_parent" })
     await plugin.setup(ctx)
 
-    const tools: Record<string, unknown> = { compress: {}, decompress: {}, checkpoint_tree: {}, read: {} }
+    const tools: Record<string, unknown> = { compress: {}, search_context: {}, read: {} }
     await hooks[2]?.callback({ ...emptyContext, tools })
 
     expect(Object.keys(tools)).toEqual(["read"])

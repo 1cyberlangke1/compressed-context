@@ -142,12 +142,14 @@ export function usePanelData(input: {
   const statsKey = input.sessionID
   const cacheKey = input.sessionID
   const blocksKey = input.sessionID
+  const lifecycle = { disposed: false }
+  const isDisposed = (): boolean => lifecycle.disposed
   let cacheRetryTimer: ReturnType<typeof setTimeout> | undefined
   let cacheRetryCount = 0
 
   /** 输入：无；输出：无；预期：从服务端拉取该会话持久化的缓存历史与突变记录。 */
   const refreshCache = async (): Promise<void> => {
-    if (!needCache) return
+    if (isDisposed() || !needCache) return
     const got = await cachedRequest(historyCache, cacheKey, async () => {
       try {
         return await rpc().cacheHistoryGet({ sessionID: input.sessionID }, rpcLocation(input.context))
@@ -155,6 +157,7 @@ export function usePanelData(input: {
         return undefined
       }
     })
+    if (isDisposed()) return
     if (got !== undefined) {
       setCache(got.samples)
       setDrops(got.drops)
@@ -279,6 +282,7 @@ export function usePanelData(input: {
     }),
   )
   onCleanup(() => {
+    lifecycle.disposed = true
     if (cacheRetryTimer !== undefined) clearTimeout(cacheRetryTimer)
   })
 

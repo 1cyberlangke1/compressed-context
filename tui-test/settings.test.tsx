@@ -372,4 +372,40 @@ describe("SettingsCommand 单窗设置面板", () => {
       app.renderer.destroy()
     }
   })
+  test("新老设置项视觉检查：压缩分页替换为 search_context，面板分页新增压缩炫彩进度条（宽屏+Termux窄屏）", async () => {
+    const copy = resolveMessages("zh")
+    for (const [label, width, height] of [
+      ["WIDE 96x30", 96, 30],
+      ["TERMUX 44x28", 44, 28],
+    ] as const) {
+      const { app, captured } = await mountPanel({}, { width, height })
+      try {
+        const compFrame = await app.waitForFrame((v) => v.includes(copy.settings.enableSearchContextTool))
+        expect(compFrame).toContain(copy.settings.enableSearchContextTool)
+        expect(compFrame).not.toContain("decompress")
+        expect(compFrame).not.toContain("checkpoint_tree")
+        console.log(`\n=== SETTINGS COMPRESSION (${label}) ===\n${compFrame}\n`)
+
+        // 切两次 Tab：压缩 -> 摘要 -> 面板
+        const runTab = () => {
+          for (let i = captured.layers.length - 1; i >= 0; i -= 1) {
+            const cmd = captured.layers[i]?.()?.commands?.find((c) => c.bind === "tab")
+            if (cmd !== undefined) {
+              cmd.run()
+              return
+            }
+          }
+        }
+        runTab()
+        await app.waitForFrame((v) => v.includes(copy.settings.summaryFormat))
+        runTab()
+        const panelFrame = await app.waitForFrame((v) => v.includes(copy.settings.showCompactionProgress))
+        expect(panelFrame).toContain(copy.settings.showCompactionProgress)
+        console.log(`\n=== SETTINGS PANEL (${label}) ===\n${panelFrame}\n`)
+      } finally {
+        app.renderer.destroy()
+      }
+    }
+  })
+
 })

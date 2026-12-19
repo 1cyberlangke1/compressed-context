@@ -18,8 +18,9 @@ import { forgetSessionRole, hideTools, isSubagentSession } from "./compression/s
 import { updateSessionMetadata } from "./compression/session-metadata.ts"
 import { registerSettingsRpc, type Disposable } from "./compression/settings-rpc.ts"
 import { registerCompressTool } from "./compression/tool.ts"
-import { registerDecompressTool } from "./compression/decompress-tool.ts"
-import { registerCheckpointTreeTool } from "./compression/checkpoint-tree-tool.ts"
+import { registerSearchContextTool } from "./compression/search-context-tool.ts"
+import { closeSharedTranscriptDb, defaultSearchDbPath, getSharedTranscriptDb } from "./compression/transcript-db.ts"
+import { scheduleLegacyTranscriptMigration } from "./compression/transcript-migration.ts"
 import { createKernel, defineFeature, type Feature } from "./core/kernel.ts"
 import { setBounded } from "./shared/bounded.ts"
 import { effectiveDecompressTempMaxAgeHours } from "./shared/settings.ts"
@@ -181,8 +182,12 @@ export default Plugin.define({
 
     const compressTool = await registerCompressTool(ctx)
     disposables.push(compressTool)
-    disposables.push(await registerDecompressTool(ctx))
-    disposables.push(await registerCheckpointTreeTool(ctx))
+    disposables.push(await registerSearchContextTool(ctx))
+    const migrationAbort = new AbortController()
+    const migrationPromise = scheduleLegacyTranscriptMigration(ctx.storage, () => getSharedTranscriptDb(), {
+      signal: migrationAbort.signal,
+      lockPath: `${defaultSearchDbPath()}.migrate.lock`,
+    })
     // 功能特征只声明一次：工具可见性与设置变化响应都从内核派生，不再手写同步列表。
     const features: readonly Feature<ServerSettings>[] = [
       defineFeature<ServerSettings>({
@@ -194,14 +199,9 @@ export default Plugin.define({
         },
       }),
       defineFeature<ServerSettings>({
-        name: "decompress",
-        tool: "decompress",
-        settingKey: "enableDecompressTool",
-      }),
-      defineFeature<ServerSettings>({
-        name: "checkpoint-tree",
-        tool: "checkpoint_tree",
-        settingKey: "enableCheckpointTreeTool",
+        name: "search-context",
+        tool: "search_context",
+        settingKey: "enableSearchContextTool",
       }),
       defineFeature<ServerSettings>({
         name: "cache-drops-capture",
@@ -377,6 +377,9 @@ export default Plugin.define({
       const all = [...httpHooks, ...disposables]
       httpHooks = []
       httpHooksEnabled = false
+      migrationAbort.abort()
+      await migrationPromise.catch(() => undefined)
+      await closeSharedTranscriptDb()
       await Promise.all(all.map((disposable) => disposable.dispose().catch(() => undefined)))
     }
   },

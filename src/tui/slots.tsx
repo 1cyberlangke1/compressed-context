@@ -1,11 +1,9 @@
 /**
- * TUI 槽位注册表：侧栏分区与命令入口的声明式注册。
+ * TUI 槽位注册表：侧栏分区（走跨插件优先级调度中心 `sidebar-hub`）与命令入口的声明式注册。
  *
- * 输入：各槽位的名称、挂载路径（`sidebar.content` / `app`）与渲染函数。
- * 输出：`TUI_SLOTS` 注册表与 `registerTuiSlots` 批量注册函数。
- * 预期：新增侧栏分区、页脚或弹窗命令槽时只在这里加一条声明，
- *       `main.tsx` 无需再改接线；每条声明的 props 由其渲染函数显式组装，
- *       注册顺序即挂载顺序（侧栏分区自上而下、命令在最后）。
+ * 预期：
+ *   - 侧栏分区按 `SIDEBAR_PRIORITY` 排序并可与 `my-opencode-toolkit` 自由交织；
+ *   - 上下文占用（10）排第一，压缩炫彩进度条（12）紧随其下，历史迁移进度条（15）次之。
  */
 
 import type { Context } from "@opencode/plugin/tui/context"
@@ -15,7 +13,9 @@ import type { Settings } from "../shared/settings.ts"
 import { DropsCommand } from "./drops-command.tsx"
 import { DropsSection } from "./panel/drops.tsx"
 import { CachePanel, ModelPanel, Panel, SummaryPanel } from "./panel/panels.tsx"
+import { CompactionProgressPanel, MigrationProgressPanel } from "./panel/progress-panels.tsx"
 import { SettingsCommand } from "./settings.tsx"
+import { registerSidebarItem, SIDEBAR_PRIORITY } from "./sidebar-hub.tsx"
 import type { UpdateSettings } from "./types.ts"
 
 /** 全部槽位共用的入参（插件上下文在注册时补齐）。 */
@@ -42,16 +42,18 @@ export interface FooterSlotInput extends TuiSlotShared {
   readonly sessionID: string | undefined
 }
 
-/** 一条槽位声明：名称 + 挂载路径（append/prepend）+ 渲染函数。 */
+/** 一条槽位声明：名称 + 挂载路径（sidebar.content 带 priority）+ 渲染函数。 */
 export type TuiSlotDefinition =
   | {
       readonly name: string
       readonly append: "sidebar.content"
+      readonly priority: number
       readonly render: (input: SidebarSlotInput) => JSX.Element
     }
   | {
       readonly name: string
       readonly prepend: "sidebar.content"
+      readonly priority: number
       readonly render: (input: SidebarSlotInput) => JSX.Element
     }
   | {
@@ -65,25 +67,42 @@ export type TuiSlotDefinition =
       readonly render: (input: AppSlotInput) => JSX.Element
     }
 
-/**
- * 输入：槽位声明。
- * 输出：冻结的声明（原样保留类型判别）。
- * 预期：声明处即被类型检查——挂载路径与入参形状必须匹配，漏字段编译期报错。
- */
 export function defineTuiSlot<D extends TuiSlotDefinition>(definition: D): D {
   return Object.freeze({ ...definition })
 }
 
 /**
- * 全部内置槽位（顺序即挂载顺序）。
- * 输入：无（模块常量）。
- * 输出：模型设置 / 上下文构成 / 缓存记录 / 摘要块 / 缓存突变侧栏分区 + 两个命令入口。
- * 预期：侧栏分区各注册成独立 slot，宿主 `sidebar.content` 的 gap 负责分区间的空行。
+ * 全部内置槽位（侧栏分区通过 `priority` 与其他插件交织排序）。
  */
 export const TUI_SLOTS: readonly TuiSlotDefinition[] = [
   defineTuiSlot({
+    name: "context-panel",
+    append: "sidebar.content",
+    priority: SIDEBAR_PRIORITY.CONTEXT,
+    render: ({ context, sessionID, settings, updateSettings }: SidebarSlotInput) => (
+      <Panel context={context} sessionID={sessionID} settings={settings} updateSettings={updateSettings} />
+    ),
+  }),
+  defineTuiSlot({
+    name: "compaction-progress-panel",
+    append: "sidebar.content",
+    priority: SIDEBAR_PRIORITY.COMPACTION_PROGRESS,
+    render: ({ context, sessionID, settings }: SidebarSlotInput) => (
+      <CompactionProgressPanel context={context} sessionID={sessionID} settings={settings} />
+    ),
+  }),
+  defineTuiSlot({
+    name: "migration-progress-panel",
+    append: "sidebar.content",
+    priority: SIDEBAR_PRIORITY.MIGRATION_PROGRESS,
+    render: ({ context, settings }: SidebarSlotInput) => (
+      <MigrationProgressPanel context={context} settings={settings} />
+    ),
+  }),
+  defineTuiSlot({
     name: "model-panel",
     append: "sidebar.content",
+    priority: SIDEBAR_PRIORITY.MODEL,
     render: ({ context, sessionID, settings, updateSettings }: SidebarSlotInput) => (
       <ModelPanel
         context={context}
@@ -94,15 +113,9 @@ export const TUI_SLOTS: readonly TuiSlotDefinition[] = [
     ),
   }),
   defineTuiSlot({
-    name: "context-panel",
-    append: "sidebar.content",
-    render: ({ context, sessionID, settings, updateSettings }: SidebarSlotInput) => (
-      <Panel context={context} sessionID={sessionID} settings={settings} updateSettings={updateSettings} />
-    ),
-  }),
-  defineTuiSlot({
     name: "cache-panel",
     append: "sidebar.content",
+    priority: SIDEBAR_PRIORITY.CACHE,
     render: ({ context, sessionID, settings, updateSettings }: SidebarSlotInput) => (
       <CachePanel
         context={context}
@@ -113,20 +126,9 @@ export const TUI_SLOTS: readonly TuiSlotDefinition[] = [
     ),
   }),
   defineTuiSlot({
-    name: "summary-panel",
-    append: "sidebar.content",
-    render: ({ context, sessionID, settings, updateSettings }: SidebarSlotInput) => (
-      <SummaryPanel
-        context={context}
-        sessionID={sessionID}
-        settings={settings}
-        updateSettings={updateSettings}
-      />
-    ),
-  }),
-  defineTuiSlot({
     name: "cache-drops-panel",
     append: "sidebar.content",
+    priority: SIDEBAR_PRIORITY.CACHE_DROPS,
     render: ({ context, sessionID, settings, updateSettings, openDrops }: SidebarSlotInput) => (
       <DropsSection
         context={context}
@@ -136,6 +138,19 @@ export const TUI_SLOTS: readonly TuiSlotDefinition[] = [
         onOpen={(messageID) => {
           openDrops(sessionID, messageID)
         }}
+      />
+    ),
+  }),
+  defineTuiSlot({
+    name: "summary-panel",
+    append: "sidebar.content",
+    priority: SIDEBAR_PRIORITY.SUMMARY,
+    render: ({ context, sessionID, settings, updateSettings }: SidebarSlotInput) => (
+      <SummaryPanel
+        context={context}
+        sessionID={sessionID}
+        settings={settings}
+        updateSettings={updateSettings}
       />
     ),
   }),
@@ -162,24 +177,19 @@ export const TUI_SLOTS: readonly TuiSlotDefinition[] = [
 ]
 
 /**
- * 输入：TUI 插件上下文 + 共用入参（设置、写回函数、打开缓存突变弹窗的回调）。
- * 输出：每个槽位的注销函数（顺序与注册表一致）。
- * 预期：单次遍历完成全部注册；侧栏槽位把宿主的 sessionID 透传给渲染函数。
+ * 输入：TUI 插件上下文 + 共用入参。
+ * 输出：每个槽位的注销函数。
+ * 预期：侧栏分区统一注册到跨插件优先级调度中心 `sidebar-hub`；应用与页脚槽位直连宿主。
  */
 export function registerTuiSlots(
   context: Context,
   shared: TuiSlotShared,
 ): readonly (() => void)[] {
   return TUI_SLOTS.map((definition) => {
-    if ("prepend" in definition) {
-      return context.ui.slot({
-        prepend: "sidebar.content",
-        render: (input) => definition.render({ context, sessionID: input.sessionID, ...shared }),
-      })
-    }
-    if (definition.append === "sidebar.content") {
-      return context.ui.slot({
-        append: "sidebar.content",
+    if ("prepend" in definition || definition.append === "sidebar.content") {
+      return registerSidebarItem(context, {
+        id: `compressed-context:${definition.name}`,
+        priority: definition.priority,
         render: (input) => definition.render({ context, sessionID: input.sessionID, ...shared }),
       })
     }

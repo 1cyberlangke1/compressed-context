@@ -13,6 +13,8 @@ interface RunningEntry {
   readonly depth: number
   /** 最近一次进入/刷新时间；用于 TTL 清理。 */
   readonly at: number
+  /** 锁所有权令牌：防止 TTL 过期后迟到的旧 run 误删新 run 的锁。 */
+  readonly token?: symbol
 }
 
 interface Registry {
@@ -52,7 +54,8 @@ function liveRunning(sessionID: string): RunningEntry | undefined {
   const running = registry().running
   const entry = running.get(sessionID)
   if (entry === undefined) return undefined
-  if (Date.now() - entry.at > RUNNING_TTL_MS) {
+  const elapsed = Date.now() - entry.at
+  if (elapsed < 0 || elapsed > RUNNING_TTL_MS) {
     running.delete(sessionID)
     return undefined
   }
@@ -64,7 +67,8 @@ function liveRequested(sessionID: string): boolean {
   const requested = registry().requested
   const at = requested.get(sessionID)
   if (at === undefined) return false
-  if (Date.now() - at > REQUESTED_TTL_MS) {
+  const elapsed = Date.now() - at
+  if (elapsed < 0 || elapsed > REQUESTED_TTL_MS) {
     requested.delete(sessionID)
     return false
   }
@@ -99,16 +103,31 @@ export function isCompactionInFlight(sessionID: string): boolean {
  * 预期：另一个实例已经在生成摘要时返回 false；抢到后必须调用 `endCompaction`。
  */
 export function tryBeginCompaction(sessionID: string): boolean {
-  if (liveRunning(sessionID) !== undefined) return false
-  const running = registry().running
-  running.set(sessionID, { depth: 1, at: Date.now() })
-  trimSize(running)
-  return true
+  return acquireCompactionLock(sessionID) !== undefined
 }
 
-/** 输入：sessionID；输出：无；预期：释放 `tryBeginCompaction` 抢到的执行权。 */
-export function endCompaction(sessionID: string): void {
-  registry().running.delete(sessionID)
+/** 输入：sessionID；输出：所有权令牌（抢锁失败返回 undefined）。 */
+export function acquireCompactionLock(sessionID: string): symbol | undefined {
+  if (liveRunning(sessionID) !== undefined) return undefined
+  const token = Symbol("compaction-lock")
+  const running = registry().running
+  running.set(sessionID, { depth: 1, at: Date.now(), token })
+  trimSize(running)
+  return token
+}
+
+/** 输入：sessionID + 令牌；输出：当前令牌是否仍持有有效锁。 */
+export function isCompactionLockOwner(sessionID: string, token: symbol): boolean {
+  return liveRunning(sessionID)?.token === token
+}
+
+/** 输入：sessionID + 可选令牌；输出：无；预期：传令牌时仅当仍持有该令牌才释放，防止旧 run 误删新锁。 */
+export function endCompaction(sessionID: string, token?: symbol): void {
+  const running = registry().running
+  if (token !== undefined && running.get(sessionID)?.token !== token) {
+    return
+  }
+  running.delete(sessionID)
 }
 
 /**

@@ -64,7 +64,8 @@ export async function handleCompactionEvent(
   await stateStore(ctx.storage).transact(sessionID, async (state) => {
     if (type === "ended") {
       if (!state.pending) {
-        return state.attempts === 0 ? { result: undefined } : { next: { ...state, attempts: 0 }, result: undefined }
+        if (state.phase !== undefined || state.attempts === 0) return { result: undefined }
+        return { next: { ...state, attempts: 0 }, result: undefined }
       }
       // 事件可能晚到：只有最新 checkpoint 确实包含这个 pending 才转正，
       // 否则它属于下一层 compaction，留给下一次 ended。

@@ -6,7 +6,7 @@ import type { CacheDrop, CacheDropBodies } from "./cache-drops.ts"
 import type { BlockUpdateResult, EditBlockErrorCode } from "./rpc-blocks.ts"
 import type { Settings } from "./settings.ts"
 import type { ContextStats } from "./stats.ts"
-import { OkJson } from "./rpc-common.ts"
+import { OkJson, SessionInputJson } from "./rpc-common.ts"
 import {
   BlockUpdateInputJson,
   BlockUpdateOutputJson,
@@ -17,11 +17,110 @@ import {
   CacheDropBodiesOutputJson,
   CacheHistoryOutputJson,
 } from "./rpc-cache.ts"
-import { SessionInputJson } from "./rpc-common.ts"
 import { SettingsGetInputJson, SettingsInputJson, SettingsOutputJson } from "./rpc-settings.ts"
 import { StatsOutputJson } from "./rpc-stats.ts"
 
 export type { BlockUpdateResult, EditBlockErrorCode }
+
+/** 压缩实时进度负载（服务端 → TUI）。 */
+export interface CompactionProgressPayload {
+  readonly sessionID: string
+  readonly active: boolean
+  readonly kind: "fold" | "merge"
+  readonly fromTier: number
+  readonly toTier: number
+  readonly sourceCount: number
+  readonly stageIndex: number
+  readonly estimatedStages: number
+  readonly completedStages: number
+  readonly stageStartedAt: number
+  readonly startedAt: number
+  readonly updatedAt: number
+  readonly note?: string
+}
+
+/** 历史索引迁移实时进度负载（服务端 → TUI）。 */
+export interface MigrationProgressPayload {
+  readonly active: boolean
+  readonly total: number
+  readonly migrated: number
+  readonly failed: number
+  readonly startedAt: number
+  readonly updatedAt: number
+  readonly done: boolean
+}
+
+const EmptyObjectJson = {
+  type: "object",
+  properties: {},
+  additionalProperties: false,
+} as const
+
+const CompactionProgressJson = {
+  type: "object",
+  properties: {
+    sessionID: { type: "string" },
+    active: { type: "boolean" },
+    kind: { type: "string", enum: ["fold", "merge"] },
+    fromTier: { type: "number" },
+    toTier: { type: "number" },
+    sourceCount: { type: "number" },
+    stageIndex: { type: "number" },
+    estimatedStages: { type: "number" },
+    completedStages: { type: "number" },
+    stageStartedAt: { type: "number" },
+    startedAt: { type: "number" },
+    updatedAt: { type: "number" },
+    note: { type: "string" },
+  },
+  required: [
+    "sessionID",
+    "active",
+    "kind",
+    "fromTier",
+    "toTier",
+    "sourceCount",
+    "stageIndex",
+    "estimatedStages",
+    "completedStages",
+    "stageStartedAt",
+    "startedAt",
+    "updatedAt",
+  ],
+  additionalProperties: false,
+} as const
+
+const CompactionProgressGetOutputJson = {
+  type: "object",
+  properties: {
+    progress: CompactionProgressJson,
+  },
+  additionalProperties: false,
+} as const
+
+const MigrationProgressJson = {
+  type: "object",
+  properties: {
+    active: { type: "boolean" },
+    total: { type: "number" },
+    migrated: { type: "number" },
+    failed: { type: "number" },
+    startedAt: { type: "number" },
+    updatedAt: { type: "number" },
+    done: { type: "boolean" },
+  },
+  required: ["active", "total", "migrated", "failed", "startedAt", "updatedAt", "done"],
+  additionalProperties: false,
+} as const
+
+const MigrationProgressGetOutputJson = {
+  type: "object",
+  properties: {
+    progress: MigrationProgressJson,
+  },
+  additionalProperties: false,
+} as const
+
 /** 原生压缩写配置：TUI 只传路径，jsonc-parser 留在服务端。 */
 const NativeCompactionDisableInputJson = {
   type: "object",
@@ -41,11 +140,7 @@ const NativeCompactionDisableOutputJson = {
 } as const
 
 /**
- * TUI 与服务端共用的设置 / 面板 RPC。
- *
- * 用字面量而不是 `Rpc.define(...)`：`define` 只做「错误名不能以 rpc. 开头」的运行时校验
- * 并把入参原样返回。改成纯字面量后 TUI 产物不再需要运行时导入 `@opencode/plugin/rpc`
- * （该模块不在宿主的运行时模块表里，npm 安装后无法解析）。
+ * TUI 与服务端共用的设置 / 面板 / 实时进度 RPC。
  */
 export const ContextRpc: Rpc.PortableDefinition = {
   id: "compressed-context",
@@ -57,6 +152,8 @@ export const ContextRpc: Rpc.PortableDefinition = {
     blockUpdate: { input: BlockUpdateInputJson, output: BlockUpdateOutputJson },
     cacheHistoryGet: { input: SessionInputJson, output: CacheHistoryOutputJson },
     cacheDropBodiesGet: { input: CacheDropBodiesInputJson, output: CacheDropBodiesOutputJson },
+    compactionProgressGet: { input: SessionInputJson, output: CompactionProgressGetOutputJson },
+    migrationProgressGet: { input: EmptyObjectJson, output: MigrationProgressGetOutputJson },
     nativeCompactionDisable: {
       input: NativeCompactionDisableInputJson,
       output: NativeCompactionDisableOutputJson,
@@ -64,6 +161,8 @@ export const ContextRpc: Rpc.PortableDefinition = {
   },
   events: {
     settingsUpdated: { schema: SettingsOutputJson },
+    compactionProgress: { schema: CompactionProgressJson },
+    migrationProgress: { schema: MigrationProgressJson },
   },
 }
 
@@ -111,6 +210,14 @@ export interface ContextRpcClient {
     input: { readonly sessionID: string; readonly messageID: string },
     options?: { readonly location?: { readonly directory: string } },
   ): Promise<CacheDropBodies>
+  compactionProgressGet(
+    input: { readonly sessionID: string },
+    options?: { readonly location?: { readonly directory: string } },
+  ): Promise<{ readonly progress?: CompactionProgressPayload }>
+  migrationProgressGet(
+    input: Record<string, never>,
+    options?: { readonly location?: { readonly directory: string } },
+  ): Promise<{ readonly progress?: MigrationProgressPayload }>
   nativeCompactionDisable(
     input: {
       readonly path: string
@@ -121,6 +228,14 @@ export interface ContextRpcClient {
     on(
       name: "settingsUpdated",
       handler: (event: { readonly data: ContextSettingsResult }) => void,
+    ): () => void
+    on(
+      name: "compactionProgress",
+      handler: (event: { readonly data: CompactionProgressPayload }) => void,
+    ): () => void
+    on(
+      name: "migrationProgress",
+      handler: (event: { readonly data: MigrationProgressPayload }) => void,
     ): () => void
   }
 }
