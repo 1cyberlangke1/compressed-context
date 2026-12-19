@@ -2,7 +2,10 @@
 
 [![ci](https://github.com/1cyberlangke1/compressed-context/actions/workflows/ci.yml/badge.svg)](https://github.com/1cyberlangke1/compressed-context/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/compressed-context)](https://www.npmjs.com/package/compressed-context)
+[![npm downloads](https://img.shields.io/npm/dm/compressed-context)](https://www.npmjs.com/package/compressed-context)
+[![last commit](https://img.shields.io/github/last-commit/1cyberlangke1/compressed-context)](https://github.com/1cyberlangke1/compressed-context/commits/main)
 [![license](https://img.shields.io/npm/l/compressed-context)](LICENSE)
+[![github stars](https://img.shields.io/github/stars/1cyberlangke1/compressed-context)](https://github.com/1cyberlangke1/compressed-context)
 
 OpenCode 的上下文压缩插件。它会将较早的对话历史折叠成独立的摘要块，让长会话在有限的上下文窗口里继续跑下去。
 
