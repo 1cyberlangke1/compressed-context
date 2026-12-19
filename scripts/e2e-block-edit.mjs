@@ -50,6 +50,9 @@ ${"- zeta fact ".repeat(30)}`
 /** 是否已经给过压缩工具调用。 */
 let toolCalled = false
 
+/** 假 provider 收到的各类请求计数，用于判断提问是否真正送达以及失败诊断。 */
+const fakeStats = { total: 0, toolUser1: 0, toolUser2: 0, summary: 0 }
+
 /** 输入：请求体；输出：是否是插件的摘要生成请求。 */
 function isSummaryRequest(body) {
   const messages = Array.isArray(body?.messages) ? body.messages : []
@@ -137,9 +140,11 @@ const fake = Bun.serve({
     const url = new URL(request.url)
     if (!url.pathname.endsWith("/chat/completions")) return new Response("not found", { status: 404 })
     const body = await request.json()
+    fakeStats.total += 1
     const headers = { "content-type": "text/event-stream" }
     const stream = body?.stream === true
     if (isSummaryRequest(body)) {
+      fakeStats.summary += 1
       return stream ? new Response(textStream(SUMMARY), { headers }) : Response.json(textResponse(SUMMARY))
     }
     // 只有真正带 compress 工具的那次 agent 请求才回工具调用；
@@ -147,6 +152,8 @@ const fake = Bun.serve({
     const messages = Array.isArray(body?.messages) ? body.messages : []
     const userCount = messages.filter((message) => message?.role === "user").length
     const hasCompressTool = JSON.stringify(body?.tools ?? []).includes('"compress"')
+    if (hasCompressTool && userCount >= 1) fakeStats.toolUser1 += 1
+    if (hasCompressTool && userCount >= 2) fakeStats.toolUser2 += 1
     // 第一条消息还没有可压缩的历史，等第二条提问时再调用 compress。
     if (hasCompressTool && !toolCalled && userCount >= 2) {
       toolCalled = true
@@ -242,7 +249,8 @@ async function readStateText() {
   if (!(await Bun.file(join(root, "opencode.db")).exists())) return ""
   const db = new Database(join(root, "opencode.db"), { readonly: true })
   try {
-    const rows = db.query("select value from kv where key like '%:compression:state:%' limit 1").all()
+    db.run("PRAGMA busy_timeout = 5000")
+    const rows = db.query("select value from kv where key like '%:compression:state:%'").all()
     return rows.map((row) => String(row.value)).join("\n")
   } catch {
     return ""
@@ -324,7 +332,30 @@ try {
   proc.terminal?.write(filler)
   await Bun.sleep(600)
   proc.terminal?.write("\r")
-  await waitFor((text) => text.includes("block is ready"), 60_000)
+  const firstTurnReady = await (async () => {
+    const start = Date.now()
+    let lastSubmit = start
+    let retries = 0
+    while (Date.now() - start < 60_000) {
+      if (plain().includes("block is ready")) return true
+      // 慢速 CI 上粘贴大段文本后首次回车可能被吞掉；未收到首个请求时补发回车。
+      if (fakeStats.toolUser1 === 0 && retries < 5 && Date.now() - lastSubmit >= 5_000) {
+        proc.terminal?.write("\r")
+        lastSubmit = Date.now()
+        retries += 1
+      }
+      await Bun.sleep(250)
+    }
+    return false
+  })()
+  if (!firstTurnReady) {
+    console.log("=== screen ===")
+    console.log(plain())
+    console.log("=== fake stats ===", JSON.stringify({ ...fakeStats, toolCalled }))
+    throw new Error("first turn did not complete")
+  }
+  // 等首轮收尾空闲（不再显示 interrupt 提示），避免第二轮回车落在首轮收尾窗口里。
+  await waitFor((text) => !/interrupt/i.test(text), 10_000)
   await Bun.sleep(500)
   proc.terminal?.write("now compress")
   await Bun.sleep(400)
@@ -332,8 +363,22 @@ try {
 
   const stored = await (async () => {
     const start = Date.now()
+    let lastSubmit = start
+    let retries = 0
     while (Date.now() - start < 90_000) {
       if ((await readStateText()).includes('"id":"b1"')) return true
+      // 若第二轮请求还没到达假 provider 且输入框里仍留着 "now compress"，补发回车重试提交。
+      if (
+        !toolCalled &&
+        fakeStats.toolUser2 === 0 &&
+        retries < 5 &&
+        Date.now() - lastSubmit >= 5_000 &&
+        plain().includes("now compress")
+      ) {
+        proc.terminal?.write("\r")
+        lastSubmit = Date.now()
+        retries += 1
+      }
       await Bun.sleep(500)
     }
     return false
@@ -341,6 +386,9 @@ try {
   if (!stored) {
     console.log("=== screen ===")
     console.log(plain())
+    console.log("=== fake stats ===", JSON.stringify({ ...fakeStats, toolCalled }))
+    console.log("=== state ===")
+    console.log((await readStateText()).slice(0, 800))
     throw new Error("compressed block was not stored")
   }
 
