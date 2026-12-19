@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
 
 import type { SummaryFormat, SummaryLanguage } from "../shared/settings.ts"
-import { countText, priceText } from "../shared/tokens.ts"
+import { priceText } from "../shared/tokens.ts"
 import { activeBlocks, renderAll, renderBlock } from "./render.ts"
 import {
   MAX_DISTILL_ROUNDS,
@@ -283,7 +283,7 @@ export async function distillOnce(input: DistillOnceInput): Promise<DistillOnceR
     toId: last.toId,
     // 合并块代表的是子块覆盖的原始内容，不是子摘要的 token 量。
     sourceTokens: chosen.blocks.reduce((sum, block) => sum + block.sourceTokens, 0),
-    summaryTokens: Math.max(1, countText(summaryBody(picked.summary))),
+    summaryTokens: Math.max(1, priceText(summaryBody(picked.summary))),
     at: Math.max(...chosen.blocks.map((block) => block.at)),
     order: first.order,
     // 子块编号连续时只存两个端点，带空洞（b3,b6）时退回完整列表。

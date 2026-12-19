@@ -19,7 +19,7 @@ import {
 } from "../src/compression/progress.ts"
 import type { MessageLike } from "../src/compression/select.ts"
 import { acquireCompactionLock, endCompaction, isCompactionInFlight } from "../src/compression/inflight.ts"
-import { loadState, MAX_DISTILL_ROUNDS, saveState, type Block, type StorageLike } from "../src/compression/state.ts"
+import { loadState, MAX_DISTILL_ROUNDS, saveState, sourceIdsOf, type Block, type StorageLike } from "../src/compression/state.ts"
 import { MAX_RETRY_ATTEMPTS } from "../src/compression/state/transitions.ts"
 
 const tempDirs: string[] = []
@@ -860,4 +860,47 @@ describe("单次大压缩、断点回收与随机鹦鹉韧性测试", () => {
     ).toBe(false)
   })
 
+
+  it("保留区保护：5 个 T1 且 recentT1Blocks=3 时，单次压缩只合并最老两块，最新 3 个 T1 保持不动", async () => {
+    const storage = createMemoryStorage()
+    await storage.set("settings", {
+      models: { model: { contextLimit: 50_000 } },
+      summaryBlockPercent: 20,
+      summaryTotalPercent: 1, // 2k 预算，5 个块总和超预算
+      recentT1Blocks: 3,
+      summaryFormat: "json",
+    })
+    await saveState(storage, "ses_retention_guard", {
+      blocks: [
+        longBlock("b1", 1, 1, 3000),
+        longBlock("b2", 1, 2, 3000),
+        longBlock("b3", 1, 3, 3000),
+        longBlock("b4", 1, 4, 3000),
+        longBlock("b5", 1, 5, 3000),
+      ],
+      attempts: 0,
+    })
+
+    let calls = 0
+    const ctx = makeFakeCtx(storage, () => {
+      calls += 1
+      // 返回合并后的 T2 块（仍然较大，使总摘要仍略超预算，验证不会继续吞掉 b3/b4/b5）
+      return Promise.resolve({ text: JSON.stringify({ candidate: 2, ...makeSummary("t2-ret", 2400) }) })
+    })
+
+    const event: CompactionEvent = {
+      sessionID: "ses_retention_guard",
+      model: { providerID: "fake", id: "model" },
+      messages: [],
+    }
+    await handleCompaction(ctx, event)
+
+    const st = await loadState(storage, "ses_retention_guard")
+    expect(calls).toBe(1)
+    expect(st.pending?.tier).toBe(2)
+    // b1/b2 被合并进 pending T2，最新 3 个 T1 (b3, b4, b5) 完好无损！
+    const consumed = new Set(st.pending === undefined ? [] : sourceIdsOf(st.pending))
+    const activeT1 = st.blocks.filter((b) => b.tier === 1 && !consumed.has(b.id))
+    expect(activeT1.map((b) => b.id)).toEqual(["b3", "b4", "b5"])
+  })
 })

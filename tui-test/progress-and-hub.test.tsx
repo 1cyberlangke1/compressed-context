@@ -105,8 +105,8 @@ describe("炫彩渐近安慰进度条、迁移弹窗与跨插件侧栏交织渲�
     }
     const rStage2 = comfortProgressRatio(stage2, 10_500)
     expect(rStage2).toBeGreaterThan(0.5)
-    expect(formatCompactionTransition(base, "原文")).toBe("原文→T1")
-    expect(formatCompactionTransition(stage2, "原文")).toBe("T1×3→T2")
+    expect(formatCompactionTransition(base, "原文")).toBe("原文→[T1]")
+    expect(formatCompactionTransition(stage2, "原文")).toBe("[T1]×3→[T2]")
     expect(rainbowColorAt(0)).toMatch(/^#[0-9a-f]{6}$/i)
     expect(rainbowColorAt(0.5)).toMatch(/^#[0-9a-f]{6}$/i)
     expect(rainbowColorAt(1)).toMatch(/^#[0-9a-f]{6}$/i)
@@ -188,7 +188,7 @@ describe("炫彩渐近安慰进度条、迁移弹窗与跨插件侧栏交织渲�
       console.log(`\n=== VISUAL FRAME (${width} cols) ===\n${frame}\n==============================`)
 
       const iCtx = frame.indexOf("上下文占用")
-      const iComp = frame.indexOf("压缩 T1×3→T2")
+      const iComp = frame.indexOf("压缩 [T1]×3→[T2]")
       const iMig = frame.indexOf("迁移历史索引")
       const iGoal = frame.indexOf("目标: 完成侧栏重构")
       const iSum = frame.indexOf("摘要块")
@@ -306,11 +306,11 @@ describe("炫彩渐近安慰进度条、迁移弹窗与跨插件侧栏交织渲�
     expect(() => offA()).not.toThrow()
     expect(mountedOnC).toBe(true)
 
-    expect(truncateVisual("正在压缩 原文→T1", 10)).toContain("…")
+    expect(truncateVisual("正在压缩 原文→[T1]", 10)).toContain("…")
     const narrow = await testRender(
       () => (
         <RainbowBarView
-          title="正在压缩 原文→T1"
+          title="正在压缩 原文→[T1]"
           badge="1/3"
           ratio={0.65}
           cells={6}

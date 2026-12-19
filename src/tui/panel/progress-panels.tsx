@@ -67,10 +67,10 @@ export function formatCompactionTransition(
   rawLabel: string,
 ): string {
   if (progress.kind === "fold" || progress.fromTier <= 0) {
-    return `${rawLabel}→T${Math.max(1, progress.toTier).toString()}`
+    return `${rawLabel}→[T${Math.max(1, progress.toTier).toString()}]`
   }
   const count = progress.sourceCount > 1 ? `×${progress.sourceCount.toString()}` : ""
-  return `T${progress.fromTier.toString()}${count}→T${Math.max(progress.fromTier, progress.toTier).toString()}`
+  return `[T${progress.fromTier.toString()}]${count}→[T${Math.max(progress.fromTier, progress.toTier).toString()}]`
 }
 
 /** 客户端进度条过期兜底时长：若后端崩溃/断连未发 active=false，自动隐藏并停止定时器。 */
@@ -135,14 +135,28 @@ export function RainbowBarView(props: {
     const available = Math.max(4, props.maxHeaderWidth - badgeWidth - 1)
     return truncateVisual(props.title, available)
   })
+  const titleChars = createMemo(() => Array.from(displayTitle()))
 
   return (
     <box width="100%" flexDirection="column">
       <box width="100%" flexDirection="row" justifyContent="space-between" height={1}>
         <text fg={props.titleColor}>
-          <b>{displayTitle()}</b>
+          <For each={titleChars()}>
+            {(ch, idx) => {
+              const pos = () => {
+                const denom = Math.max(1, titleChars().length - 1)
+                const shift = props.phaseOffset ?? 0
+                return (idx() / denom + shift) % 1
+              }
+              return (
+                <span style={{ fg: rainbowColorAt(pos()) }}>
+                  <b>{ch}</b>
+                </span>
+              )
+            }}
+          </For>
         </text>
-        <text fg={props.mutedColor}>{props.badge}</text>
+        <text fg={rainbowColorAt(((props.phaseOffset ?? 0) + 0.85) % 1)}>{props.badge}</text>
       </box>
       <box width="100%" flexDirection="row" gap={1} height={1}>
         <text>

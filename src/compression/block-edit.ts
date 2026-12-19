@@ -1,4 +1,4 @@
-import { countText } from "../shared/tokens.ts"
+import { countText, priceText } from "../shared/tokens.ts"
 import type { EditBlockErrorCode } from "../shared/rpc.ts"
 import { toBabelSummary } from "./babel.ts"
 import { toMarkdownSummary } from "./markdown.ts"
@@ -70,7 +70,7 @@ export function editBlock(request: EditBlockRequest): EditBlockOutcome {
     }
   }
 
-  const summaryTokens = Math.max(1, countText(summaryBody(summary)))
+  const summaryTokens = Math.max(1, priceText(summaryBody(summary)))
   if (summaryTokens >= block.sourceTokens) {
     return {
       ok: false,

@@ -281,6 +281,20 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
         break
       }
 
+      // 已经完成过至少一刀压缩/合并后，若下一刀不得不侵入 recentT1Blocks 保留区，则在本次停止，
+      // 保留用户设置的最新 N 个 T1 块不被单次循环顺手吞掉。
+      if (madeProgress && settings.recentT1Blocks > 0) {
+        const protectedT1Ids = new Set(
+          active
+            .filter((block) => block.tier === 1)
+            .slice(-settings.recentT1Blocks)
+            .map((block) => block.id),
+        )
+        if (group.blocks.some((block) => protectedT1Ids.has(block.id))) {
+          break
+        }
+      }
+
       const targetTier = Math.min(MAX_TIER, group.tier + 1)
       // 动态修正预估阶段数：当前还超预算，至少还需要本阶段（若超预算 > 2 倍则预估再多一段）。
       const remainingEstimate = beforeTokens > limits.budgetTokens * 2 ? 2 : 1
