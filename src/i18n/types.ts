@@ -179,12 +179,15 @@ export interface Messages {
     readonly showCacheLog: string
     readonly showSummaries: string
     readonly categories: {
-      readonly defaults: string
+      readonly compression: string
       readonly summary: string
-      readonly switches: string
-      readonly decompress: string
-      readonly interface: string
+      readonly panel: string
     }
+    readonly scopeGlobal: string
+    readonly toolsHeader: string
+    /** 侧栏与缓存突变图标图例（自解释 emoji 含义）。 */
+    readonly sidebarLegend: string
+    readonly dropsLegend: string
     readonly sectionModel: string
     readonly modelCurrent: string
     readonly modelOverrides: string

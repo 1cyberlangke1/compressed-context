@@ -39,7 +39,8 @@ import { ModelOverrideJson, SettingsProperties } from "../src/shared/rpc-setting
 import { DEFAULT_SETTINGS, normalizeSettings } from "../src/shared/settings.ts"
 import { SETTING_UI_BINDINGS } from "../src/tui/settings/bindings.ts"
 import { ACTION_GROUPS, SETTINGS_ACTIONS } from "../src/tui/settings/actions.ts"
-import { buildSettingsOptions } from "../src/tui/settings/options.ts"
+import { auditSettingsTabs, isFocusableRow } from "../src/tui/settings/kit-types.ts"
+import { GLOBAL_SCOPE, buildSettingsTabs } from "../src/tui/settings/tabs.ts"
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..")
 const srcRoot = join(repoRoot, "src")
@@ -348,20 +349,28 @@ describe("注册表穷举对账", () => {
     expect(declaredActions).toHaveLength(SETTINGS_ACTIONS.length)
   })
 
-  it("菜单选项与动作表完全一致且分组标签非空", () => {
-    const copy = resolveMessages("zh")
-    const options = buildSettingsOptions({ settings: DEFAULT_SETTINGS, copy, window: undefined })
-    expect(new Set(options.map((option) => option.value))).toEqual(new Set(SETTINGS_ACTIONS))
-    expect(options).toHaveLength(SETTINGS_ACTIONS.length)
-    for (const option of options) {
-      expect(option.title.trim().length).toBeGreaterThan(0)
-      expect(option.category?.trim().length ?? 0).toBeGreaterThan(0)
+  it("菜单分页与动作表完全一致且通过防呆静态审计", () => {
+    for (const locale of ["zh", "en"] as const) {
+      const copy = resolveMessages(locale)
+      const tabs = buildSettingsTabs({
+        settings: DEFAULT_SETTINGS,
+        copy,
+        scope: GLOBAL_SCOPE,
+        windowTokens: undefined,
+        updateSettings: () => Promise.resolve(),
+      })
+      const interactiveIds = tabs.flatMap((tab) =>
+        tab.rows.filter(isFocusableRow).map((row) => row.id),
+      )
+      expect(new Set(interactiveIds)).toEqual(new Set(SETTINGS_ACTIONS))
+      expect(interactiveIds).toHaveLength(SETTINGS_ACTIONS.length)
+      expect(auditSettingsTabs(tabs), locale).toEqual([])
     }
   })
 
-  it("设置处理表是穷举 Record 而非 Partial（漏处理器编译期拦截）", () => {
-    const source = readFileSync(join(srcRoot, "tui/settings.tsx"), "utf8")
-    expect(source).toContain("Record<SettingsAction, () => boolean | Promise<boolean>>")
+  it("设置行映射表是穷举 Record 而非 Partial（漏项编译期拦截）", () => {
+    const source = readFileSync(join(srcRoot, "tui/settings/tabs.ts"), "utf8")
+    expect(source).toContain("Record<SettingsAction, SettingsRow>")
     expect(source).not.toContain("Partial<Record<SettingsAction")
   })
 

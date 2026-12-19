@@ -3,29 +3,39 @@ import { createMemo, createSignal, onMount } from "solid-js"
 
 import { resolveMessages } from "../i18n/index.ts"
 import { contextRpc, rpcLocation } from "../shared/rpc.ts"
-import { localeArgument, type Settings } from "../shared/settings.ts"
+import { localeArgument, type ModelIdentity, type Settings } from "../shared/settings.ts"
 import type { UpdateCheckResult } from "../shared/update.ts"
-import { currentKeyOf } from "./settings/models.ts"
+import { PLUGIN_VERSION } from "../shared/version.ts"
 import {
-  buildModelSectionOptions,
-  buildSectionOptions,
-  buildSettingsOptions,
-  itemsOfGroup,
-  type SettingsAction,
-  type SettingsGroup,
-  type SettingsSection,
-} from "./settings/options.ts"
-import { createGlobalFields } from "./settings/fields.tsx"
-import { createModelEditor, type Flow } from "./settings/model-editor.tsx"
+  buildPickerOptions,
+  currentKeyOf,
+  filterPicker,
+  isExactKey,
+  modelKey,
+  providerCount,
+  toEntries,
+  windowOf,
+  type ModelEntry,
+  type PickerValue,
+} from "./settings/models.ts"
+import { buildSettingsTabs, GLOBAL_SCOPE } from "./settings/tabs.ts"
+import type { HeaderUpdateBadge, ScopeChip } from "./settings/kit-types.ts"
+import { SettingsPanel } from "./settings/ui-kit.tsx"
 import { createUpdateMenu, DEFAULT_UPDATE_DEPS, type UpdateDeps } from "./update-menu.tsx"
-import { updateEntryState } from "./update-entry.ts"
 import type { UpdateSettings } from "./types.ts"
+
+/** 输入：配置键；输出：展示名。预期：精确键显示成 [提供商]模型。 */
+function formatScopeLabel(key: string): string {
+  if (!isExactKey(key)) return key
+  const slash = key.indexOf("/")
+  return `[${key.slice(0, slash)}]${key.slice(slash + 1)}`
+}
 
 /**
  * 输入：TUI 插件上下文 + 设置；`updateDeps` 仅供测试注入。
- * 输出：注册 /compressed-context 命令（斜杠 + 命令面板）。
- * 预期：打开设置菜单；所有文案来自语言文件，切换语言后命令会重新注册。
- *       字段开窗、按模型编辑分别委托同目录子模块的工厂，入口只组装导航。
+ * 输出：注册 `/compressed-context` 命令（斜杠 + 命令面板）。
+ * 预期：打开单窗双栏设置中心（含顶部作用域栏、三大功能域分页与内联编辑/选择），
+ *       不套娃、不闪屏、光标不跳回首行；切换语言后命令自动刷新。
  */
 export function SettingsCommand(props: {
   readonly context: Context
@@ -36,235 +46,198 @@ export function SettingsCommand(props: {
   const copy = createMemo(() => resolveMessages(localeArgument(props.settings.locale)))
   const [resolvedWindow, setResolvedWindow] = createSignal<number | undefined>(undefined)
   const [updateResult, setUpdateResult] = createSignal<UpdateCheckResult | undefined>(undefined)
-  /** 输入：无；输出：打开更新菜单的函数。预期：测试可注入假 registry 与假 spawn。 */
+  const [activeScope, setActiveScope] = createSignal<string>(GLOBAL_SCOPE)
+
   const openUpdate = createUpdateMenu(props.context, copy, {
     deps: props.updateDeps ?? DEFAULT_UPDATE_DEPS,
     onResult: setUpdateResult,
   })
 
-  /** 输入：无；输出：当前生效的窗口；预期：只剩模型原生窗口——全局不再有上限设置。 */
-  const currentWindow = (): number | undefined => resolvedWindow()
+  const routeSessionID = (): string | undefined => {
+    const route = props.context.ui.router.current()
+    return route.type === "session" ? route.sessionID : undefined
+  }
 
-  /** 输入：sessionID；输出：无；预期：按会话模型拉取原生窗口，失败保留旧值。 */
   const fetchWindow = async (sessionID: string | undefined): Promise<void> => {
     try {
       const got = await contextRpc(props.context.client).settingsGet(
         sessionID === undefined ? {} : { sessionID },
         rpcLocation(props.context),
       )
-      if (typeof got.resolvedWindow === "number" && got.resolvedWindow > 0) setResolvedWindow(got.resolvedWindow)
+      if (typeof got.resolvedWindow === "number" && got.resolvedWindow > 0) {
+        setResolvedWindow(got.resolvedWindow)
+      }
     } catch {
       // server plugin not loaded
     }
   }
 
-  /** 输入：无；输出：当前路由的 sessionID；预期：不在会话页时返回 undefined。 */
-  const routeSessionID = (): string | undefined => {
-    const route = props.context.ui.router.current()
-    return route.type === "session" ? route.sessionID : undefined
-  }
-
-  // 读取当前会话模型的原生窗口，auto 时也能把绝对值换算成百分比。
   onMount(() => {
     void fetchWindow(routeSessionID())
   })
 
-  const fields = createGlobalFields({
-    context: props.context,
-    settings: props.settings,
-    updateSettings: props.updateSettings,
-    copy,
-    currentWindow,
-  })
-  const modelEditor = createModelEditor({
-    context: props.context,
-    settings: props.settings,
-    updateSettings: props.updateSettings,
-    copy,
-  })
-  /**
-   * 每个菜单项自己的处理（穷举表：新增动作漏写处理器时编译期报错，不再静默无-op）。
-   * 返回 true 表示已经在屏幕上打开了弹窗：调用方不要再重开列表，否则会把弹窗顶掉。
-   */
-  const handlers: Record<SettingsAction, () => boolean | Promise<boolean>> = {
-    show: async () => {
-      await props.updateSettings((draft) => {
-        draft.enabled = !draft.enabled
-      })
-      return false
-    },
-    threshold: () => {
-      fields.openThreshold()
-      return true
-    },
-    nudge: () => {
-      fields.openNudge()
-      return true
-    },
-    blockPercent: () => {
-      fields.openSummaryBlock()
-      return true
-    },
-    totalPercent: () => {
-      fields.openSummaryTotal()
-      return true
-    },
-    summaryLanguage: async () => {
-      await fields.openSummaryLanguage()
-      return false
-    },
-    summaryFormat: async () => {
-      await fields.openSummaryFormat()
-      return false
-    },
-    autoCompress: async () => {
-      await fields.toggleSetting("autoCompress")
-      return false
-    },
-    enableCompressTool: async () => {
-      await fields.toggleSetting("enableCompressTool")
-      return false
-    },
-    enableDecompressTool: async () => {
-      await fields.toggleSetting("enableDecompressTool")
-      return false
-    },
-    enableCheckpointTreeTool: async () => {
-      await fields.toggleSetting("enableCheckpointTreeTool")
-      return false
-    },
-    cacheDropsEnabled: async () => {
-      await fields.toggleSetting("cacheDropsEnabled")
-      return false
-    },
-    cacheDropsIgnoreAppend: async () => {
-      await fields.toggleSetting("cacheDropsIgnoreAppend")
-      return false
-    },
-    showCacheDrops: async () => {
-      await fields.toggleSetting("showCacheDrops")
-      return false
-    },
-    cacheDropsThreshold: () => {
-      fields.openCacheDropsThreshold()
-      return true
-    },
-    cacheDropsMaxRecords: () => {
-      fields.openCacheDropsMaxRecords()
-      return true
-    },
-    recentT1Blocks: () => {
-      fields.openRecentT1()
-      return true
-    },
-    showTimeline: async () => {
-      await fields.toggleSetting("showTimeline")
-      return false
-    },
-    showBlockTokens: async () => {
-      await fields.toggleSetting("showBlockTokens")
-      return false
-    },
-    showCacheChart: async () => {
-      await fields.toggleSetting("showCacheChart")
-      return false
-    },
-    showCacheLog: async () => {
-      await fields.toggleSetting("showCacheLog")
-      return false
-    },
-    showSummaries: async () => {
-      await fields.toggleSetting("showSummaries")
-      return false
-    },
-    decompressShowTokens: async () => {
-      await fields.toggleSetting("decompressShowTokens")
-      return false
-    },
-    decompressInlineMax: () => {
-      fields.openDecompressInline()
-      return true
-    },
-    decompressTempCap: () => {
-      fields.openDecompressCap()
-      return true
-    },
-    decompressTempMaxAgeHours: () => {
-      fields.openDecompressMaxAge()
-      return true
-    },
-    language: async () => {
-      await fields.openLocale()
-      return false
-    },
-  }
-
-  /** 输入：分组；输出：back 回上一层，done 结束（弹窗已在上面）。预期：Esc 逐层返回，动作完留在本组。 */
-  async function openGroup(group: SettingsGroup): Promise<Flow> {
-    for (;;) {
-      const picked = await props.context.ui.dialog.select<SettingsAction>({
-        title: copy().settings.categories[group],
-        options: itemsOfGroup(
-          buildSettingsOptions({ settings: props.settings, copy: copy(), window: currentWindow() }),
-          group,
-        ),
-      })
-      if (picked === undefined) return "back"
-      if (await handlers[picked]()) return "done"
+  const modelEntries = (): readonly ModelEntry[] => {
+    try {
+      const list = props.context.data.location.model.list() ?? []
+      return toEntries(
+        list.map((model) => ({
+          providerID: model.providerID,
+          id: model.modelID,
+          name: model.name,
+          limit: model.limit.context,
+        })),
+      )
+    } catch {
+      return []
     }
   }
 
-  /** 输入：无；输出：back 回第一层，done 结束。预期：按模型的两项循环。 */
-  async function openModelSection(): Promise<Flow> {
-    for (;;) {
-      const model = modelEditor.currentModel()
-      const currentKey = currentKeyOf(modelEditor.modelEntries(), model)
-      const picked = await props.context.ui.dialog.select<"current" | "overrides">({
-        title: copy().settings.sectionModel,
-        options: buildModelSectionOptions({
-          settings: props.settings,
-          copy: copy(),
-          ...(currentKey === undefined ? {} : { currentModel: modelEditor.keyLabel(currentKey) }),
-        }),
-      })
-      if (picked === undefined) return "back"
-      const result = picked === "current" ? await modelEditor.openCurrentModel() : await modelEditor.openOverrides()
-      if (result === "done") return "done"
-    }
+  const currentModel = (): ModelIdentity | undefined => {
+    const picked = props.context.ui.model.current()
+    return picked === undefined ? undefined : { providerID: picked.providerID, id: picked.modelID }
   }
 
-  /**
-   * 输入：无。
-   * 输出：无。
-   * 预期：第一层是 默认设置 / 按模型 / 摘要 / 开关 / 解压 / 界面 / 检查更新；
-   *       esc 逐层返回，最外层才关闭；更新菜单关闭后回到第一层。
-   */
-  async function openSettings(): Promise<void> {
-    for (;;) {
-      // 每次打开菜单都按当前会话模型刷新窗口，避免显示成别的模型。
-      await fetchWindow(routeSessionID())
-      const currentKey = currentKeyOf(modelEditor.modelEntries(), modelEditor.currentModel())
-      const section = await props.context.ui.dialog.select<SettingsSection>({
-        title: copy().settings.title,
-        options: buildSectionOptions({
-          settings: props.settings,
-          copy: copy(),
-          updateEntry: updateEntryState(copy(), updateResult(), {
-            warning: props.context.theme.text.feedback.warning.base,
-            error: props.context.theme.text.feedback.error.base,
-          }),
-          ...(currentKey === undefined ? {} : { currentModel: modelEditor.keyLabel(currentKey) }),
-        }),
-      })
-      if (section === undefined) return
-      if (section === "update") {
-        // 更新结束后退出设置，让结果 toast 显示在正常会话上。
-        if (await openUpdate()) return
-        continue
+  /** 输入：无；输出：顶部作用域芯片列表（全局 + 当前模型 + 已配置模型）。 */
+  const scopes = createMemo<readonly ScopeChip[]>(() => {
+    const entries = modelEntries()
+    const currentKey = currentKeyOf(entries, currentModel())
+    const configuredKeys = Object.keys(props.settings.models)
+    const keys: string[] = [GLOBAL_SCOPE]
+    if (currentKey !== undefined && !keys.includes(currentKey)) keys.push(currentKey)
+    for (const key of configuredKeys) {
+      if (!keys.includes(key)) keys.push(key)
+    }
+    const currentScope = activeScope()
+    const effectiveScope = keys.includes(currentScope) ? currentScope : GLOBAL_SCOPE
+    return keys.map((key) => ({
+      id: key,
+      label:
+        key === GLOBAL_SCOPE
+          ? copy().settings.scopeGlobal
+          : key === currentKey
+            ? `${copy().settings.modelCurrent}: ${formatScopeLabel(key)}`
+            : formatScopeLabel(key),
+      active: key === effectiveScope,
+    }))
+  })
+
+  const cycleScope = (delta: -1 | 1): void => {
+    const list = scopes()
+    if (list.length <= 1) return
+    const idx = Math.max(
+      0,
+      list.findIndex((item) => item.active),
+    )
+    const next = list[(idx + delta + list.length) % list.length]
+    if (next !== undefined) setActiveScope(next.id)
+  }
+
+  const pickModelScope = async (): Promise<void> => {
+    const entries = modelEntries()
+    const currentKey = currentKeyOf(entries, currentModel())
+    const picked = await props.context.ui.dialog.select<PickerValue>({
+      title: copy().settings.modelPicker,
+      placeholder: copy().settings.modelPickerHint,
+      options: buildPickerOptions({
+        entries,
+        overrides: props.settings.models,
+        currentKey,
+        copy: copy(),
+      }),
+      search: (query, available) => filterPicker(query, available),
+    })
+    if (picked !== undefined) {
+      let chosenKey = picked.key
+      if (!isExactKey(chosenKey) && providerCount(entries, chosenKey) > 1) {
+        const scope = await props.context.ui.dialog.select<string>({
+          title: copy().settings.modelScopeTitle,
+          options: [
+            {
+              title: copy().settings.modelScopeAll(chosenKey, providerCount(entries, chosenKey)),
+              value: "name",
+            },
+            ...entries
+              .filter((entry) => entry.id === chosenKey)
+              .map((entry) => ({
+                title: copy().settings.modelScopeExact(`[${entry.providerID}]${entry.id}`),
+                value: modelKey(entry),
+              })),
+          ],
+        })
+        if (scope === undefined) {
+          openSettings()
+          return
+        }
+        chosenKey = scope === "name" ? chosenKey : scope
       }
-      const result = section === "models" ? await openModelSection() : await openGroup(section)
-      if (result === "done") return
+      setActiveScope(chosenKey)
     }
+    openSettings()
+  }
+
+  const updateBadge = createMemo<HeaderUpdateBadge>(() => {
+    const result = updateResult()
+    if (result?.kind === "update-available") {
+      return {
+        label: `↑ v${result.latestVersion}`,
+        tone: "warning",
+        onTrigger: async () => {
+          const updated = await openUpdate()
+          if (!updated) openSettings()
+        },
+      }
+    }
+    if (result?.kind === "failed") {
+      return {
+        label: `v${PLUGIN_VERSION} !`,
+        tone: "error",
+        onTrigger: async () => {
+          const updated = await openUpdate()
+          if (!updated) openSettings()
+        },
+      }
+    }
+    return {
+      label: `v${PLUGIN_VERSION}`,
+      tone: "muted",
+      onTrigger: async () => {
+        const updated = await openUpdate()
+        if (!updated) openSettings()
+      },
+    }
+  })
+
+  const tabs = createMemo(() => {
+    const scope = activeScope()
+    const windowTokens =
+      scope === GLOBAL_SCOPE ? resolvedWindow() : windowOf(modelEntries(), scope)
+    return buildSettingsTabs({
+      settings: props.settings,
+      copy: copy(),
+      scope,
+      windowTokens,
+      updateSettings: props.updateSettings,
+    })
+  })
+
+  /** 打开单窗双栏设置中心。 */
+  const openSettings = (): void => {
+    void fetchWindow(routeSessionID())
+    props.context.ui.dialog.show(() => (
+      <SettingsPanel
+        context={props.context}
+        title={copy().settings.title}
+        tabs={tabs}
+        scopes={scopes}
+        onSelectScope={(id) => {
+          setActiveScope(id)
+        }}
+        onCycleScope={cycleScope}
+        onAddScope={pickModelScope}
+        updateBadge={updateBadge}
+      />
+    ))
+    props.context.ui.dialog.set({ size: "large", centered: true })
   }
 
   props.context.keymap.layer(() => ({
@@ -278,7 +251,7 @@ export function SettingsCommand(props: {
         slash: { name: "compressed-context" },
         palette: true,
         run() {
-          void openSettings()
+          openSettings()
         },
       },
     ],

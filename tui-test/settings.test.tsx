@@ -1,28 +1,32 @@
 import { testRender } from "@opentui/solid"
 import { describe, expect, test } from "bun:test"
-import type { Context, DialogSelectOptions } from "@opencode/plugin/tui/context"
-import { createSignal } from "solid-js"
+import type { Context } from "@opencode/plugin/tui/context"
+import { createSignal, type JSX } from "solid-js"
 
 import { resolveMessages } from "../src/i18n/index.ts"
 import { DEFAULT_SETTINGS, type Settings } from "../src/shared/settings.ts"
+import { PLUGIN_VERSION } from "../src/shared/version.ts"
 import { SettingsCommand } from "../src/tui/settings.tsx"
-import { TokenDialog } from "../src/tui/settings/dialogs.tsx"
 
-interface Captured {
-  options?: DialogSelectOptions<string>
-  run?: () => void
-  readonly answers: (string | undefined)[]
-  /** 每次 select 的选项快照，按调用顺序；用于断言三层菜单的每一层。 */
-  readonly history: DialogSelectOptions<string>[]
-  /** select 调用次数（用于断言“弹窗型动作不重开菜单”）。 */
-  selects: number
-  /** dialog.show 调用次数。 */
-  shows: number
+interface LayerSpec {
+  readonly enabled?: boolean
+  readonly priority?: number
+  readonly commands?: readonly { readonly bind?: string; readonly run: () => void }[]
 }
 
-/** 输入：捕获对象；输出：SettingsCommand 需要的最小上下文。 */
+interface Captured {
+  run?: () => void
+  readonly layers: (() => LayerSpec)[]
+  dialogView?: () => JSX.Element
+  shows: number
+  sets: unknown[]
+  clears: number
+  selects: number
+}
+
 function fakeContext(captured: Captured): Context {
   return {
+    renderer: { width: 90, height: 32 },
     theme: {
       text: {
         base: "#ffffff",
@@ -31,32 +35,43 @@ function fakeContext(captured: Captured): Context {
         feedback: {
           warning: { base: "#ffcc00" },
           error: { base: "#ff0000" },
+          success: { base: "#00cc66" },
+          info: { base: "#3399ff" },
         },
+      },
+      background: {
+        base: "#111111",
+        raised: { high: "#222222" },
       },
     },
     keymap: {
-      layer: (factory: () => { commands: readonly { run: () => void }[] }) => {
-        captured.run = factory().commands[0]?.run
+      layer: (factory: () => LayerSpec) => {
+        captured.layers.push(factory)
+        const first = factory().commands?.[0]?.run
+        if (captured.run === undefined && first !== undefined) captured.run = first
         return () => {}
       },
     },
     ui: {
       dialog: {
-        select: (options: DialogSelectOptions<string>) => {
+        select: () => {
           captured.selects += 1
-          captured.options = options
-          captured.history.push(options)
-          return Promise.resolve(captured.answers.shift())
+          return Promise.resolve(undefined)
         },
-        show: () => {
+        show: (view: () => JSX.Element) => {
           captured.shows += 1
+          captured.dialogView = view
         },
-        clear: () => {},
+        set: (opts: unknown) => {
+          captured.sets.push(opts)
+        },
+        clear: () => {
+          captured.clears += 1
+        },
       },
       router: { current: () => ({ type: "session", sessionID: "ses_a" }) },
       model: { current: () => ({ providerID: "google", modelID: "gemini-3-pro" }) },
     },
-    // 模型列表在真实 TUI 里来自 location 数据；测试给一个空列表即可。
     data: {
       location: {
         model: { list: () => [] },
@@ -71,13 +86,26 @@ function fakeContext(captured: Captured): Context {
   } as unknown as Context
 }
 
-/** 输入：每次 select 的返回值队列；输出：渲染好的 app + 捕获对象 + 设置信号。 */
-async function mount(answers: (string | undefined)[]) {
-  const captured: Captured = { answers, history: [], selects: 0, shows: 0 }
+function press(captured: Captured, bind: string): boolean {
+  const active = captured.layers
+    .map((factory) => factory())
+    .filter((layer) => layer.enabled !== false)
+    .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0))
+  for (const layer of active) {
+    const cmd = layer.commands?.find((item) => item.bind === bind)
+    if (cmd !== undefined) {
+      cmd.run()
+      return true
+    }
+  }
+  return false
+}
+
+async function mountPanel() {
+  const captured: Captured = { layers: [], shows: 0, sets: [], clears: 0, selects: 0 }
   const context = fakeContext(captured)
   const [settings, setSettings] = createSignal<Settings>({
     ...DEFAULT_SETTINGS,
-    // 断言中文文案，不能依赖跑测试那台机器的系统语言。
     locale: "zh",
   })
   const updateSettings = async (mutation: (draft: Settings) => void): Promise<void> => {
@@ -87,218 +115,102 @@ async function mount(answers: (string | undefined)[]) {
       return draft
     })
   }
+  const [opened, setOpened] = createSignal<(() => JSX.Element) | undefined>(undefined)
+  const origShow = context.ui.dialog.show
+  context.ui.dialog.show = (view: () => JSX.Element) => {
+    origShow(view)
+    setOpened(() => view)
+  }
+
   const app = await testRender(
-    () => <SettingsCommand context={context} settings={settings()} updateSettings={updateSettings} />,
-    { width: 40, height: 20 },
+    () => (
+      <>
+        <SettingsCommand context={context} settings={settings()} updateSettings={updateSettings} />
+        {opened()?.()}
+      </>
+    ),
+    { width: 90, height: 32 },
   )
   app.renderer.start()
   await app.waitFor(() => captured.run !== undefined)
+  captured.run?.()
+  await app.waitFor(() => captured.shows >= 1)
   return { app, captured, settings }
 }
 
-describe("SettingsCommand", () => {
-  test("第一层是七项：默认设置 / 按模型 / 摘要 / 开关 / 解压 / 界面 / 检查更新", async () => {
-    const { app, captured } = await mount([])
-    try {
-      captured.run?.()
-      await app.waitFor(() => captured.history.length >= 1)
-      const options = captured.history[0]?.options ?? []
-      expect(options.map((option) => option.value)).toEqual([
-        "defaults",
-        "models",
-        "summary",
-        "switches",
-        "decompress",
-        "interface",
-        "update",
-      ])
-      expect(options[0]?.title).toBe("默认设置")
-      expect(options[1]?.title).toBe("按模型")
-    } finally {
-      app.renderer.destroy()
-    }
-  })
-
-  test("点进分区直接是该分组的项", async () => {
-    const { app, captured } = await mount(["defaults"])
-    try {
-      captured.run?.()
-      await app.waitFor(() => captured.history.length >= 2)
-      const options = captured.history[1]?.options ?? []
-      expect(options.map((option) => option.value)).toEqual([
-        "threshold",
-        "nudge",
-        "blockPercent",
-        "totalPercent",
-        "recentT1Blocks",
-        "cacheDropsThreshold",
-        "cacheDropsMaxRecords",
-      ])
-    } finally {
-      app.renderer.destroy()
-    }
-  })
-
-  test("在分组里按 esc 回到设置第一层", async () => {
-    const { app, captured } = await mount(["defaults", undefined, undefined])
-    try {
-      captured.run?.()
-      await app.waitFor(() => captured.history.length >= 3)
-      const back = captured.history[2]?.options ?? []
-      expect(back.map((option) => option.value)).toEqual([
-        "defaults",
-        "models",
-        "summary",
-        "switches",
-        "decompress",
-        "interface",
-        "update",
-      ])
-    } finally {
-      app.renderer.destroy()
-    }
-  })
-
-  test("在模型编辑屏按 esc 回到按模型", async () => {
-    const { app, captured } = await mount(["models", "current", undefined, undefined, undefined])
-    try {
-      captured.run?.()
-      await app.waitFor(() => captured.history.length >= 4)
-      const back = captured.history[3]?.options ?? []
-      expect(back.map((option) => option.value)).toEqual(["current", "overrides"])
-    } finally {
-      app.renderer.destroy()
-    }
-  })
-
-  test("在覆盖列表按 esc 回到按模型", async () => {
-    const { app, captured } = await mount(["models", "overrides", undefined, undefined, undefined])
-    try {
-      captured.run?.()
-      await app.waitFor(() => captured.history.length >= 4)
-      const back = captured.history[3]?.options ?? []
-      expect(back.map((option) => option.value)).toEqual(["current", "overrides"])
-    } finally {
-      app.renderer.destroy()
-    }
-  })
-
-  test("开关和界面各自独立，不在默认设置里", async () => {
-    const { app, captured } = await mount(["interface"])
-    try {
-      captured.run?.()
-      await app.waitFor(() => captured.history.length >= 2)
-      const options = captured.history[1]?.options ?? []
-      expect(options.map((option) => option.value)).toEqual([
-        "show",
-        "showCacheChart",
-        "showCacheLog",
-        "showSummaries",
-        "showCacheDrops",
-        "language",
-      ])
-    } finally {
-      app.renderer.destroy()
-    }
-  })
-
-  test("选择 showCacheChart 会翻转设置", async () => {
-    const { app, captured, settings } = await mount(["interface", "showCacheChart", undefined])
-    try {
-      captured.run?.()
-      await app.waitFor(() => settings().showCacheChart === false)
-      expect(settings().showCacheChart).toBe(false)
-    } finally {
-      app.renderer.destroy()
-    }
-  })
-
-  test("选择忽略仅追加突变会把 true 写进设置", async () => {
-    const { app, captured, settings } = await mount(["switches", "cacheDropsIgnoreAppend", undefined])
-    try {
-      captured.run?.()
-      await app.waitFor(() => settings().cacheDropsIgnoreAppend === true)
-      expect(settings().cacheDropsIgnoreAppend).toBe(true)
-    } finally {
-      app.renderer.destroy()
-    }
-  })
-
-  test("选择 summaryFormat 会切到 json", async () => {
-    const { app, captured, settings } = await mount(["summary", "summaryFormat", "json", undefined])
-    try {
-      captured.run?.()
-      await app.waitFor(() => settings().summaryFormat === "json")
-      expect(settings().summaryFormat).toBe("json")
-    } finally {
-      app.renderer.destroy()
-    }
-  })
-
-  test("取消第一层时不写设置也不重开", async () => {
-    const { app, captured, settings } = await mount([undefined])
-    try {
-      captured.run?.()
-      await app.waitFor(() => captured.selects === 1)
-      await new Promise((resolve) => setTimeout(resolve, 20))
-      expect(captured.selects).toBe(1)
-      expect(settings().enabled).toBe(true)
-    } finally {
-      app.renderer.destroy()
-    }
-  })
-
-  test("弹窗型动作只开弹窗，不重开菜单", async () => {
-    const { app, captured } = await mount(["defaults", "nudge"])
-    try {
-      captured.run?.()
-      await app.waitFor(() => captured.shows === 1)
-      await new Promise((resolve) => setTimeout(resolve, 20))
-      expect(captured.selects).toBe(2)
-    } finally {
-      app.renderer.destroy()
-    }
-  })
-
-  test("threshold 预设当场写回，不重开菜单", async () => {
-    const { app, captured } = await mount(["defaults", "threshold", 80])
-    try {
-      captured.run?.()
-      await app.waitFor(() => captured.shows === 1)
-      await new Promise((resolve) => setTimeout(resolve, 20))
-      // 第一层 + 分组 + threshold 选择；预设当场写回，不再弹任何菜单。
-      expect(captured.selects).toBe(2)
-    } finally {
-      app.renderer.destroy()
-    }
-  })
-
-  test("nudge 间隔 0 是合法值，不显示 invalid", async () => {
-    const captured: Captured = { answers: [], history: [], selects: 0, shows: 0 }
-    const context = fakeContext(captured)
+describe("SettingsCommand 单窗设置面板", () => {
+  test("打开单窗大弹窗并渲染三大功能域分页与版本徽章，不调用 dialog.select", async () => {
     const copy = resolveMessages("zh")
-    const app = await testRender(
-      () => (
-        <TokenDialog
-          context={context}
-          copy={copy}
-          title={copy.settings.nudgeGrowth}
-          hint={copy.settings.nudgeGrowthHint}
-          invalid={copy.settings.nudgeGrowthInvalid}
-          placeholder="50k"
-          initial="0"
-          min={0}
-          max={200_000}
-          allowZero
-          onConfirm={() => {}}
-        />
-      ),
-      { width: 60, height: 20 },
-    )
-    app.renderer.start()
+    const { app, captured } = await mountPanel()
     try {
-      const frame = await app.waitForFrame((value) => value.includes(copy.settings.nudgeGrowth))
-      expect(frame).not.toContain(copy.settings.nudgeGrowthInvalid)
+      expect(captured.selects).toBe(0)
+      expect(captured.shows).toBe(1)
+      expect(captured.sets[0]).toEqual({ size: "large", centered: true })
+      const frame = await app.waitForFrame(
+        (value) =>
+          value.includes(copy.settings.categories.compression) &&
+          value.includes(copy.settings.categories.summary) &&
+          value.includes(copy.settings.categories.panel) &&
+          value.includes(`v${PLUGIN_VERSION}`),
+      )
+      expect(frame).toContain(copy.settings.scopeGlobal)
+    } finally {
+      app.renderer.destroy()
+    }
+  })
+
+  test("Space 原地切换开关且不重开弹窗；→ 原地步进触发阈值", async () => {
+    const { app, captured, settings } = await mountPanel()
+    try {
+      expect(settings().autoCompress).toBe(true)
+      expect(press(captured, "space")).toBe(true)
+      await app.waitFor(() => settings().autoCompress === false)
+      expect(captured.shows).toBe(1)
+
+      // 下一行是触发阈值（默认 80），按 → 步进 +5 → 85
+      expect(press(captured, "down")).toBe(true)
+      expect(press(captured, "right")).toBe(true)
+      await app.waitFor(() => settings().triggerPercent === 85)
+      expect(captured.shows).toBe(1)
+    } finally {
+      app.renderer.destroy()
+    }
+  })
+
+  test("Tab 切到摘要分页与面板分页，面板分页展示侧栏与缓存突变 emoji 图例", async () => {
+    const copy = resolveMessages("zh")
+    const { app, captured, settings } = await mountPanel()
+    try {
+      // Tab 1 -> 摘要
+      expect(press(captured, "tab")).toBe(true)
+      await app.waitForFrame((value) => value.includes(copy.settings.summaryFormat))
+
+      // Tab 2 -> 面板与缓存
+      expect(press(captured, "tab")).toBe(true)
+      const panelFrame = await app.waitForFrame(
+        (value) =>
+          value.includes(copy.settings.show) &&
+          value.includes(copy.modelPanel.icons.window) &&
+          value.includes(copy.drops.causeIcon.system),
+      )
+      expect(panelFrame).toContain(copy.settings.language)
+
+      // 切回摘要把 summaryFormat 从 markdown 切到 babel
+      expect(press(captured, "shift+tab")).toBe(true)
+      expect(press(captured, "down")).toBe(true)
+      expect(press(captured, "down")).toBe(true)
+      expect(press(captured, "right")).toBe(true)
+      await app.waitFor(() => settings().summaryFormat === "babel")
+    } finally {
+      app.renderer.destroy()
+    }
+  })
+
+  test("按 Esc 关闭设置弹窗", async () => {
+    const { app, captured } = await mountPanel()
+    try {
+      expect(press(captured, "escape")).toBe(true)
+      expect(captured.clears).toBe(1)
     } finally {
       app.renderer.destroy()
     }

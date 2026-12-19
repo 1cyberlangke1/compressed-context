@@ -4,10 +4,9 @@ import type {
   Context,
   DialogAlertOptions,
   DialogConfirmOptions,
-  DialogSelectOptions,
 } from "@opencode/plugin/tui/context"
 import { RGBA } from "@opentui/core"
-import { createSignal } from "solid-js"
+import { createSignal, type JSX } from "solid-js"
 
 import { resolveMessages } from "../src/i18n/index.ts"
 import { DEFAULT_SETTINGS, type Settings } from "../src/shared/settings.ts"
@@ -21,6 +20,12 @@ import {
 import { SettingsCommand } from "../src/tui/settings.tsx"
 import type { UpdateDeps } from "../src/tui/update-menu.tsx"
 
+interface LayerSpec {
+  readonly enabled?: boolean
+  readonly priority?: number
+  readonly commands?: readonly { readonly bind?: string; readonly run: () => void }[]
+}
+
 type ToastCall = {
   readonly title?: string
   readonly message: string
@@ -30,10 +35,9 @@ type ToastCall = {
 
 type Captured = {
   run?: () => void
-  readonly answers: (string | undefined)[]
+  readonly layers: (() => LayerSpec)[]
   readonly confirmAnswers: (boolean | undefined)[]
   readonly confirms: DialogConfirmOptions[]
-  readonly history: DialogSelectOptions<string>[]
   readonly alerts: DialogAlertOptions[]
   readonly toasts: ToastCall[]
   shows: number
@@ -43,14 +47,21 @@ type Captured = {
 const COLORS = {
   warning: RGBA.fromInts(255, 193, 7, 255),
   error: RGBA.fromInts(255, 0, 0, 255),
+  success: RGBA.fromInts(0, 204, 102, 255),
+  info: RGBA.fromInts(51, 153, 255, 255),
 }
 
-/** 输入：捕获对象；输出：SettingsCommand 需要的最小真实形状上下文。 */
-function fakeContext(captured: Captured): Context {
+function fakeContext(
+  captured: Captured,
+  onShow: (view: () => JSX.Element) => void,
+): Context {
   return {
+    renderer: { width: 90, height: 30 },
     keymap: {
-      layer: (factory: () => { commands: readonly { run: () => void }[] }) => {
-        captured.run = factory().commands[0]?.run
+      layer: (factory: () => LayerSpec) => {
+        captured.layers.push(factory)
+        const first = factory().commands?.[0]?.run
+        if (captured.run === undefined && first !== undefined) captured.run = first
         return () => {}
       },
     },
@@ -58,12 +69,17 @@ function fakeContext(captured: Captured): Context {
       text: {
         base: COLORS.warning,
         muted: COLORS.error,
+        formfield: { base: COLORS.warning },
         feedback: {
           warning: { base: COLORS.warning },
           error: { base: COLORS.error },
-          success: { base: COLORS.warning },
-          info: { base: COLORS.error },
+          success: { base: COLORS.success },
+          info: { base: COLORS.info },
         },
+      },
+      background: {
+        base: RGBA.fromInts(17, 17, 17, 255),
+        raised: { high: RGBA.fromInts(34, 34, 34, 255) },
       },
     },
     ui: {
@@ -76,13 +92,12 @@ function fakeContext(captured: Captured): Context {
           captured.confirms.push(options)
           return Promise.resolve(captured.confirmAnswers.shift())
         },
-        select: (options: DialogSelectOptions<string>) => {
-          captured.history.push(options)
-          return Promise.resolve(captured.answers.shift())
-        },
-        show: () => {
+        select: () => Promise.resolve(undefined),
+        show: (view: () => JSX.Element) => {
           captured.shows += 1
+          onShow(view)
         },
+        set: () => {},
         clear: () => {
           captured.clears += 1
         },
@@ -109,24 +124,37 @@ function fakeContext(captured: Captured): Context {
   } as unknown as Context
 }
 
-/** 输入：菜单返回序列、确认序列、语言与更新依赖；输出：渲染结果与捕获对象。 */
+function press(captured: Captured, bind: string): boolean {
+  const active = captured.layers
+    .map((factory) => factory())
+    .filter((layer) => layer.enabled !== false)
+    .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0))
+  for (const layer of active) {
+    const cmd = layer.commands?.find((item) => item.bind === bind)
+    if (cmd !== undefined) {
+      cmd.run()
+      return true
+    }
+  }
+  return false
+}
+
 async function mount(options: {
-  readonly answers: (string | undefined)[]
   readonly confirmAnswers?: (boolean | undefined)[]
   readonly locale: "zh" | "en"
   readonly deps: UpdateDeps
 }) {
   const captured: Captured = {
-    answers: options.answers,
+    layers: [],
     confirmAnswers: [...(options.confirmAnswers ?? [])],
     confirms: [],
-    history: [],
     alerts: [],
     toasts: [],
     shows: 0,
     clears: 0,
   }
-  const context = fakeContext(captured)
+  const [opened, setOpened] = createSignal<(() => JSX.Element) | undefined>(undefined)
+  const context = fakeContext(captured, (view) => setOpened(() => view))
   const [settings, setSettings] = createSignal<Settings>({
     ...DEFAULT_SETTINGS,
     locale: options.locale,
@@ -140,21 +168,25 @@ async function mount(options: {
   }
   const app = await testRender(
     () => (
-      <SettingsCommand
-        context={context}
-        settings={settings()}
-        updateSettings={updateSettings}
-        updateDeps={options.deps}
-      />
+      <>
+        <SettingsCommand
+          context={context}
+          settings={settings()}
+          updateSettings={updateSettings}
+          updateDeps={options.deps}
+        />
+        {opened()?.()}
+      </>
     ),
-    { width: 80, height: 30 },
+    { width: 90, height: 30 },
   )
   app.renderer.start()
   await app.waitFor(() => captured.run !== undefined)
+  captured.run?.()
+  await app.waitFor(() => captured.shows >= 1)
   return { app, captured }
 }
 
-/** 输入：检查结果与运行函数；输出：更新依赖。 */
 function depsFor(
   check: UpdateCheckResult | (() => Promise<UpdateCheckResult>),
   run: UpdateDeps["run"] = () => Promise.resolve({ ok: true, command: updateCommandLine() }),
@@ -171,45 +203,24 @@ const NEW_VERSION: UpdateCheckResult = {
   latestVersion: "9.9.9",
 }
 
-const MAIN_MENU_VALUES = [
-  "defaults",
-  "models",
-  "summary",
-  "switches",
-  "decompress",
-  "interface",
-  "update",
-] as const
-
-describe("更新入口", () => {
-  test("主菜单标题直接显示当前版本", async () => {
-    const copy = resolveMessages("zh")
-    const { app, captured } = await mount({
-      answers: [undefined],
+describe("更新入口（顶栏版本徽章）", () => {
+  test("设置面板顶栏直接显示当前版本徽章", async () => {
+    const { app } = await mount({
       locale: "zh",
       deps: depsFor(NEW_VERSION),
     })
     try {
-      captured.run?.()
-      await app.waitFor(() => captured.history.length >= 1)
-
-      const options = captured.history[0]?.options ?? []
-      expect(options.map((option) => option.value)).toEqual([...MAIN_MENU_VALUES])
-      expect(options.at(-1)).toMatchObject({
-        title: `${copy.update.checkUpdates} v${PLUGIN_VERSION}`,
-        value: "update",
-      })
-      expect(options.at(-1)?.footer).toBeUndefined()
+      const frame = await app.waitForFrame((value) => value.includes(`v${PLUGIN_VERSION}`))
+      expect(frame).toContain(`v${PLUGIN_VERSION}`)
     } finally {
       app.renderer.destroy()
     }
   })
 
-  test("发现新版后确认框显示版本，取消后主菜单保留星标与 warning 色", async () => {
+  test("发现新版后确认框显示版本，取消后顶栏徽章更新为 ↑ v9.9.9", async () => {
     const copy = resolveMessages("en")
     let starts = 0
     const { app, captured } = await mount({
-      answers: ["update", undefined],
       confirmAnswers: [false],
       locale: "en",
       deps: depsFor(NEW_VERSION, () => {
@@ -218,8 +229,8 @@ describe("更新入口", () => {
       }),
     })
     try {
-      captured.run?.()
-      await app.waitFor(() => captured.history.length >= 2 && captured.confirms.length >= 1)
+      expect(press(captured, "u")).toBe(true)
+      await app.waitFor(() => captured.confirms.length >= 1)
 
       expect(captured.confirms[0]).toMatchObject({
         title: copy.update.title,
@@ -227,12 +238,8 @@ describe("更新入口", () => {
         label: { confirm: copy.update.updateNow, cancel: copy.update.cancel },
       })
       expect(starts).toBe(0)
-      expect(captured.history[1]?.options.at(-1)).toMatchObject({
-        title: `${copy.update.checkUpdates} v${PLUGIN_VERSION} *`,
-        value: "update",
-        footer: copy.update.latestFooter("9.9.9"),
-        footerColor: COLORS.warning,
-      })
+      const frame = await app.waitForFrame((value) => value.includes("↑ v9.9.9"))
+      expect(frame).toContain("↑ v9.9.9")
     } finally {
       app.renderer.destroy()
     }
@@ -247,7 +254,6 @@ describe("更新入口", () => {
       started = resolve
     })
     const { app, captured } = await mount({
-      answers: ["update", undefined],
       confirmAnswers: [true],
       locale: "zh",
       deps: depsFor(
@@ -261,10 +267,10 @@ describe("更新入口", () => {
       ),
     })
     try {
-      captured.run?.()
+      expect(press(captured, "u")).toBe(true)
       await runStarted
 
-      expect(captured.shows).toBe(1)
+      expect(captured.shows).toBeGreaterThanOrEqual(2)
       report?.("Downloading compressed-context")
       finish?.({ ok: true, command: updateCommandLine() })
       await app.waitFor(() => captured.toasts.length >= 1 && captured.clears >= 1)
@@ -284,7 +290,6 @@ describe("更新入口", () => {
   test("更新失败时关闭进度框并以 error toast 给出可执行命令", async () => {
     const copy = resolveMessages("en")
     const { app, captured } = await mount({
-      answers: ["update", undefined],
       confirmAnswers: [true],
       locale: "en",
       deps: depsFor(NEW_VERSION, async (onProgress) => {
@@ -293,7 +298,7 @@ describe("更新入口", () => {
       }),
     })
     try {
-      captured.run?.()
+      expect(press(captured, "u")).toBe(true)
       await app.waitFor(() => captured.toasts.length >= 1 && captured.clears >= 1)
 
       expect(captured.toasts[0]).toMatchObject({
@@ -311,7 +316,6 @@ describe("更新入口", () => {
     const copy = resolveMessages("en")
     let starts = 0
     const { app, captured } = await mount({
-      answers: ["update", undefined],
       locale: "en",
       deps: depsFor(
         {
@@ -326,8 +330,8 @@ describe("更新入口", () => {
       ),
     })
     try {
-      captured.run?.()
-      await app.waitFor(() => captured.history.length >= 2 && captured.alerts.length >= 1)
+      expect(press(captured, "u")).toBe(true)
+      await app.waitFor(() => captured.alerts.length >= 1)
 
       expect(captured.alerts[0]).toEqual({
         title: copy.update.title,
@@ -335,35 +339,27 @@ describe("更新入口", () => {
       })
       expect(captured.confirms).toHaveLength(0)
       expect(starts).toBe(0)
-      expect(captured.history[1]?.options.at(-1)).toMatchObject({
-        title: `${copy.update.checkUpdates} v${PLUGIN_VERSION}`,
-        footer: copy.update.upToDate,
-      })
     } finally {
       app.renderer.destroy()
     }
   })
 
-  test("检查失败时兜底为 alert 且不产生未处理拒绝", async () => {
+  test("检查失败时兜底为 alert 且顶栏显示失败标记", async () => {
     const copy = resolveMessages("zh")
     const { app, captured } = await mount({
-      answers: ["update", undefined],
       locale: "zh",
       deps: depsFor(() => Promise.reject(new Error("network down"))),
     })
     try {
-      captured.run?.()
-      await app.waitFor(() => captured.history.length >= 2 && captured.alerts.length >= 1)
+      expect(press(captured, "u")).toBe(true)
+      await app.waitFor(() => captured.alerts.length >= 1)
 
       expect(captured.alerts[0]).toEqual({
         title: copy.update.title,
         message: copy.update.failed,
       })
-      expect(captured.history[1]?.options.at(-1)).toMatchObject({
-        title: `${copy.update.checkUpdates} v${PLUGIN_VERSION}`,
-        footer: copy.update.failed,
-        footerColor: COLORS.error,
-      })
+      const frame = await app.waitForFrame((value) => value.includes(`v${PLUGIN_VERSION} !`))
+      expect(frame).toContain(`v${PLUGIN_VERSION} !`)
     } finally {
       app.renderer.destroy()
     }
