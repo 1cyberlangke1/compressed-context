@@ -126,7 +126,13 @@ function spanFg(
   app: Awaited<ReturnType<typeof testRender>>,
   needle: string,
 ): readonly number[] | undefined {
-  const captured = app.captureSpans()
+  let captured: ReturnType<typeof app.captureSpans>
+  try {
+    captured = app.captureSpans()
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("OutputBusy")) return undefined
+    throw error
+  }
   for (const line of captured.lines) {
     for (const span of line.spans) {
       if (span.text.includes(needle)) {
@@ -143,12 +149,16 @@ async function waitForFg(
   expected: readonly [number, number, number],
 ): Promise<readonly number[] | undefined> {
   const target = expected.join(",")
+  let last: readonly number[] | undefined
   for (let attempt = 0; attempt < 25; attempt += 1) {
     await Bun.sleep(15)
     const got = spanFg(app, needle)
-    if (got !== undefined && got.join(",") === target) return got
+    if (got !== undefined) {
+      last = got
+      if (got.join(",") === target) return got
+    }
   }
-  return spanFg(app, needle)
+  return last
 }
 
 async function mountPanel(options?: {
