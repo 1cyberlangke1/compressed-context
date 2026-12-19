@@ -126,6 +126,19 @@ export const TUI_SLOTS: readonly TuiSlotDefinition[] = [
     ),
   }),
   defineTuiSlot({
+    name: "summary-panel",
+    append: "sidebar.content",
+    priority: SIDEBAR_PRIORITY.SUMMARY,
+    render: ({ context, sessionID, settings, updateSettings }: SidebarSlotInput) => (
+      <SummaryPanel
+        context={context}
+        sessionID={sessionID}
+        settings={settings}
+        updateSettings={updateSettings}
+      />
+    ),
+  }),
+  defineTuiSlot({
     name: "cache-drops-panel",
     append: "sidebar.content",
     priority: SIDEBAR_PRIORITY.CACHE_DROPS,
@@ -138,19 +151,6 @@ export const TUI_SLOTS: readonly TuiSlotDefinition[] = [
         onOpen={(messageID) => {
           openDrops(sessionID, messageID)
         }}
-      />
-    ),
-  }),
-  defineTuiSlot({
-    name: "summary-panel",
-    append: "sidebar.content",
-    priority: SIDEBAR_PRIORITY.SUMMARY,
-    render: ({ context, sessionID, settings, updateSettings }: SidebarSlotInput) => (
-      <SummaryPanel
-        context={context}
-        sessionID={sessionID}
-        settings={settings}
-        updateSettings={updateSettings}
       />
     ),
   }),

@@ -384,8 +384,8 @@ describe("注册表穷举对账", () => {
       "migration-progress-panel",
       "model-panel",
       "cache-panel",
-      "cache-drops-panel",
       "summary-panel",
+      "cache-drops-panel",
       "settings-command",
       "cache-drops-command",
     ])

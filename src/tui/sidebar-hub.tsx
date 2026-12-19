@@ -30,12 +30,12 @@ export const SIDEBAR_PRIORITY = {
   MODEL: 25,
   /** 缓存记录面板（compressed-context）。 */
   CACHE: 30,
-  /** 缓存突变面板（compressed-context）。 */
-  CACHE_DROPS: 35,
+  /** 摘要块面板（compressed-context）。 */
+  SUMMARY: 35,
   /** 定时任务面板（toolkit）。 */
   SCHEDULING: 40,
-  /** 摘要块面板（compressed-context）。 */
-  SUMMARY: 50,
+  /** 缓存突变面板（compressed-context）。 */
+  CACHE_DROPS: 50,
   /** 工具统计面板（toolkit）。 */
   TOOLS: 60,
   /** 子代理面板（toolkit）。 */

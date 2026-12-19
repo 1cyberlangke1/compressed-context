@@ -198,6 +198,8 @@ describe("炫彩渐近安慰进度条、迁移弹窗与跨插件侧栏交织渲�
       expect(iMig).toBeGreaterThan(iComp)
       expect(iGoal).toBeGreaterThan(iMig)
       expect(iSum).toBeGreaterThan(iGoal)
+      expect(SIDEBAR_PRIORITY.CACHE).toBeLessThan(SIDEBAR_PRIORITY.SUMMARY)
+      expect(SIDEBAR_PRIORITY.SUMMARY).toBeLessThan(SIDEBAR_PRIORITY.CACHE_DROPS)
       expect(frame).toContain("█")
       expect(frame).toContain("18/40")
       renderer.destroy()
