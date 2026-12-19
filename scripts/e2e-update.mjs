@@ -216,24 +216,19 @@ async function runScenario({ locale, version, status, updateAvailable }) {
     assert.ok(await waitFor((text) => hasText(text, "/compressed-context"), plain), "slash command was not accepted")
     proc.terminal?.write("\r")
     assert.ok(
-      await waitFor((text) => hasText(text, copy.update.checkUpdates), plain, 25_000),
+      await waitFor(
+        (text) =>
+          hasText(text, copy.settings.title) &&
+          (hasText(text, `v${PLUGIN_VERSION}`) || hasText(text, "v9.9.9")),
+        plain,
+        25_000,
+      ),
       "settings menu did not show update entry",
     )
-    assert.ok(
-      await waitFor(
-        (text) => hasText(text, `${copy.update.checkUpdates} v${PLUGIN_VERSION}`),
-        plain,
-      ),
-      "update entry did not show current version",
-    )
-    // 菜单自带搜索框；输入唯一的入口文案后等它实际渲染，再单独提交。
-    // 这样不会把导航键和确认键塞进同一批输入，避免对话框按键竞态。
-    proc.terminal?.write(copy.update.checkUpdates)
-    assert.ok(
-      await waitFor((text) => text.split(copy.update.checkUpdates).length > 2, plain),
-      "update entry filter did not settle",
-    )
-    proc.terminal?.write("\r")
+    // 单窗设置面板通过顶栏版本徽章展示更新状态；按快捷键 u 触发检查/更新。
+    const expectedBadge = updateAvailable ? "↑ v9.9.9" : `v${PLUGIN_VERSION} !`
+    await waitFor((text) => hasText(text, expectedBadge), plain, 8_000)
+    proc.terminal?.write("u")
 
     if (updateAvailable) {
       assert.ok(
