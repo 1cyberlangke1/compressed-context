@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { resolveMessages } from "../i18n/index.ts"
 import { contextRpc, rpcLocation } from "../shared/rpc.ts"
 import { localeArgument, type Settings } from "../shared/settings.ts"
+import { showUnifiedSelect } from "./settings/sub-dialogs.tsx"
 import type { UpdateSettings } from "./types.ts"
 
 /** OpenCode 原生压缩的检测结果；enabled 时 path 是建议写入的配置文件。 */
@@ -83,8 +84,8 @@ export async function maybePromptNativeCompaction(
   if (state.status === "disabled") return
 
   const copy = resolveMessages(localeArgument(settings.locale)).nativeCompaction
-  const picked = await context.ui.dialog.select<"disable" | "keep" | "dismiss">({
-    title: `${copy.title}\n${displayPath(state.path)}`,
+  const picked = await showUnifiedSelect<"disable" | "keep" | "dismiss">(context, {
+    title: `${copy.title} · ${displayPath(state.path)}`,
     options: [
       {
         title: copy.disable,

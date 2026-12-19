@@ -221,7 +221,6 @@ describe("更新入口（顶栏版本徽章）", () => {
     const copy = resolveMessages("en")
     let starts = 0
     const { app, captured } = await mount({
-      confirmAnswers: [false],
       locale: "en",
       deps: depsFor(NEW_VERSION, () => {
         starts += 1
@@ -230,13 +229,12 @@ describe("更新入口（顶栏版本徽章）", () => {
     })
     try {
       expect(press(captured, "u")).toBe(true)
-      await app.waitFor(() => captured.confirms.length >= 1)
-
-      expect(captured.confirms[0]).toMatchObject({
-        title: copy.update.title,
-        message: copy.update.confirm(PLUGIN_VERSION, "9.9.9"),
-        label: { confirm: copy.update.updateNow, cancel: copy.update.cancel },
-      })
+      const confirmFrame = await app.waitForFrame((value) =>
+        value.includes(copy.update.confirm(PLUGIN_VERSION, "9.9.9")),
+      )
+      expect(confirmFrame).toContain(copy.update.updateNow)
+      expect(confirmFrame).toContain(copy.update.cancel)
+      expect(press(captured, "escape")).toBe(true)
       expect(starts).toBe(0)
       const frame = await app.waitForFrame((value) => value.includes("↑ v9.9.9"))
       expect(frame).toContain("↑ v9.9.9")
@@ -254,7 +252,6 @@ describe("更新入口（顶栏版本徽章）", () => {
       started = resolve
     })
     const { app, captured } = await mount({
-      confirmAnswers: [true],
       locale: "zh",
       deps: depsFor(
         NEW_VERSION,
@@ -268,9 +265,14 @@ describe("更新入口（顶栏版本徽章）", () => {
     })
     try {
       expect(press(captured, "u")).toBe(true)
+      await app.waitForFrame((value) =>
+        value.includes(copy.update.confirm(PLUGIN_VERSION, "9.9.9")),
+      )
+      expect(press(captured, "left")).toBe(true)
+      expect(press(captured, "enter")).toBe(true)
       await runStarted
 
-      expect(captured.shows).toBeGreaterThanOrEqual(2)
+      expect(captured.shows).toBeGreaterThanOrEqual(3)
       report?.("Downloading compressed-context")
       finish?.({ ok: true, command: updateCommandLine() })
       await app.waitFor(() => captured.toasts.length >= 1 && captured.clears >= 1)
@@ -290,7 +292,6 @@ describe("更新入口（顶栏版本徽章）", () => {
   test("更新失败时关闭进度框并以 error toast 给出可执行命令", async () => {
     const copy = resolveMessages("en")
     const { app, captured } = await mount({
-      confirmAnswers: [true],
       locale: "en",
       deps: depsFor(NEW_VERSION, async (onProgress) => {
         onProgress("npm exited with code 1")
@@ -299,6 +300,11 @@ describe("更新入口（顶栏版本徽章）", () => {
     })
     try {
       expect(press(captured, "u")).toBe(true)
+      await app.waitForFrame((value) =>
+        value.includes(copy.update.confirm(PLUGIN_VERSION, "9.9.9")),
+      )
+      expect(press(captured, "left")).toBe(true)
+      expect(press(captured, "enter")).toBe(true)
       await app.waitFor(() => captured.toasts.length >= 1 && captured.clears >= 1)
 
       expect(captured.toasts[0]).toMatchObject({
@@ -331,12 +337,8 @@ describe("更新入口（顶栏版本徽章）", () => {
     })
     try {
       expect(press(captured, "u")).toBe(true)
-      await app.waitFor(() => captured.alerts.length >= 1)
-
-      expect(captured.alerts[0]).toEqual({
-        title: copy.update.title,
-        message: copy.update.upToDate,
-      })
+      const frame = await app.waitForFrame((value) => value.includes(copy.update.upToDate))
+      expect(frame).toContain(copy.update.title)
       expect(captured.confirms).toHaveLength(0)
       expect(starts).toBe(0)
     } finally {
@@ -352,12 +354,9 @@ describe("更新入口（顶栏版本徽章）", () => {
     })
     try {
       expect(press(captured, "u")).toBe(true)
-      await app.waitFor(() => captured.alerts.length >= 1)
-
-      expect(captured.alerts[0]).toEqual({
-        title: copy.update.title,
-        message: copy.update.failed,
-      })
+      const alertFrame = await app.waitForFrame((value) => value.includes(copy.update.failed))
+      expect(alertFrame).toContain(copy.update.title)
+      expect(press(captured, "enter")).toBe(true)
       const frame = await app.waitForFrame((value) => value.includes(`v${PLUGIN_VERSION} !`))
       expect(frame).toContain(`v${PLUGIN_VERSION} !`)
     } finally {

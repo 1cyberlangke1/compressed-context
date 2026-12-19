@@ -9,16 +9,15 @@ import { PLUGIN_VERSION } from "../shared/version.ts"
 import {
   buildPickerOptions,
   currentKeyOf,
-  filterPicker,
   isExactKey,
   modelKey,
   providerCount,
   toEntries,
   windowOf,
   type ModelEntry,
-  type PickerValue,
 } from "./settings/models.ts"
 import { buildSettingsTabs, GLOBAL_SCOPE } from "./settings/tabs.ts"
+import { showUnifiedSelect } from "./settings/sub-dialogs.tsx"
 import type { HeaderUpdateBadge, ScopeChip } from "./settings/kit-types.ts"
 import { SettingsPanel } from "./settings/ui-kit.tsx"
 import { createUpdateMenu, DEFAULT_UPDATE_DEPS, type UpdateDeps } from "./update-menu.tsx"
@@ -135,21 +134,24 @@ export function SettingsCommand(props: {
   const pickModelScope = async (): Promise<void> => {
     const entries = modelEntries()
     const currentKey = currentKeyOf(entries, currentModel())
-    const picked = await props.context.ui.dialog.select<PickerValue>({
-      title: copy().settings.modelPicker,
-      placeholder: copy().settings.modelPickerHint,
-      options: buildPickerOptions({
-        entries,
-        overrides: props.settings.models,
-        currentKey,
-        copy: copy(),
-      }),
-      search: (query, available) => filterPicker(query, available),
+    const pickerOptions = buildPickerOptions({
+      entries,
+      overrides: props.settings.models,
+      currentKey,
+      copy: copy(),
     })
-    if (picked !== undefined) {
-      let chosenKey = picked.key
+    const pickedKey = await showUnifiedSelect<string>(props.context, {
+      title: copy().settings.modelPicker,
+      options: pickerOptions.map((option) => ({
+        title: option.title,
+        value: option.value.key,
+        ...(option.description === undefined ? {} : { detail: option.description }),
+      })),
+    })
+    if (pickedKey !== undefined) {
+      let chosenKey = pickedKey
       if (!isExactKey(chosenKey) && providerCount(entries, chosenKey) > 1) {
-        const scope = await props.context.ui.dialog.select<string>({
+        const scope = await showUnifiedSelect<string>(props.context, {
           title: copy().settings.modelScopeTitle,
           options: [
             {

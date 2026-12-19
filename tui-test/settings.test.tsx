@@ -279,12 +279,12 @@ describe("SettingsCommand 单窗设置面板", () => {
       await app.mockMouse.click(arrowPos.col, arrowPos.row)
       await app.waitFor(() => settings().triggerPercent === 85)
 
-      // 点击顶部作用域栏的 + 按钮 -> 延迟触发 dialog.select 恰好 1 次
+      // 点击顶部作用域栏的 + 按钮 -> 延迟触发统一模型选择弹窗（dialog.show）恰好 1 次
+      const showsBefore = captured.shows
       const plusPos = findPosition(frame, "+")
       await app.mockMouse.click(plusPos.col, plusPos.row)
-      await app.waitFor(() => captured.selects === 1)
-      await Bun.sleep(40)
-      expect(captured.selects).toBe(1)
+      await app.waitFor(() => captured.shows === showsBefore + 1)
+      expect(captured.shows).toBe(showsBefore + 1)
     } finally {
       app.renderer.destroy()
     }
