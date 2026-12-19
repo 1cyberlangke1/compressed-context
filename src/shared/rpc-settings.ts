@@ -8,7 +8,12 @@
  */
 
 import { MODEL_OVERRIDE_SPEC, SETTINGS_SPEC, settingsPropertiesJson, type JsonSchema } from "./schema-kit.ts"
-import { LayersJson } from "./rpc-common.ts"
+
+/** 配置层路径：全局在前，项目由远到近。 */
+const LayersJson = {
+  type: "array",
+  items: { type: "string" },
+} as const
 
 /** 对象型 JSON Schema：`type` 字面量收窄为 `"object"`，索引签名与宿主 JsonSchema 形状对齐。 */
 export interface SettingsObjectJson {

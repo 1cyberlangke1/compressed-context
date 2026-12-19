@@ -2,6 +2,7 @@ import type { DialogSelectOption } from "@opencode/plugin/tui/context"
 
 import type { Messages } from "../../i18n/index.ts"
 import { formatTokens } from "../../shared/format.ts"
+import { effectiveWindow } from "../../shared/model-summary.ts"
 import {
   resolveForModel,
   triggerTokens,
@@ -128,15 +129,6 @@ export function filterPicker(
     const haystack = `${option.title} ${option.footer ?? ""} ${option.description ?? ""}`.toLowerCase()
     return haystack.includes(needle)
   })
-}
-
-/** 输入：合并后的设置 + 模型原生窗口；输出：生效窗口。预期：数字上限与原生窗口取小。 */
-export function effectiveWindow(
-  settings: ScopedSettings,
-  native: number | undefined,
-): number | undefined {
-  if (settings.contextLimit === "auto") return native
-  return native === undefined ? settings.contextLimit : Math.min(settings.contextLimit, native)
 }
 
 /**

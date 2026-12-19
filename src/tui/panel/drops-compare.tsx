@@ -16,6 +16,7 @@ import { resolveMessages } from "../../i18n/index.ts"
 import type { CacheDrop, CacheDropBodies } from "../../shared/cache-drops.ts"
 import { displayWidth } from "../../shared/display-width.ts"
 import { diffLines, type LineDiffRow } from "../../shared/line-diff.ts"
+import { bindCommands } from "../keymap.ts"
 import { prettyJsonLines } from "./drops-format.ts"
 
 /** 对比视图最多渲染多少行；超大报文只展示前面一段，避免终端卡死。 */
@@ -218,80 +219,20 @@ export function DropCompare(props: {
   props.context.keymap.layer(() => ({
     mode: "global",
     priority: 120,
-    commands: [
-      {
-        id: "compressed-context.drops-compare.tab",
-        title: props.copy.drops.compareTitle,
-        bind: "tab",
-        run() {
-          setActivePane((pane) => (pane === "left" ? "right" : "left"))
-        },
-      },
-      {
-        id: "compressed-context.drops-compare.up",
-        title: props.copy.drops.compareTitle,
-        bind: "up",
-        run() {
-          activeState().moveBy(-1)
-        },
-      },
-      {
-        id: "compressed-context.drops-compare.down",
-        title: props.copy.drops.compareTitle,
-        bind: "down",
-        run() {
-          activeState().moveBy(1)
-        },
-      },
-      {
-        id: "compressed-context.drops-compare.k",
-        title: props.copy.drops.compareTitle,
-        bind: "k",
-        run() {
-          activeState().moveBy(-1)
-        },
-      },
-      {
-        id: "compressed-context.drops-compare.j",
-        title: props.copy.drops.compareTitle,
-        bind: "j",
-        run() {
-          activeState().moveBy(1)
-        },
-      },
-      {
-        id: "compressed-context.drops-compare.pageup",
-        title: props.copy.drops.compareTitle,
-        bind: "pageup",
-        run() {
-          activeState().moveBy(-panelHeight())
-        },
-      },
-      {
-        id: "compressed-context.drops-compare.pagedown",
-        title: props.copy.drops.compareTitle,
-        bind: "pagedown",
-        run() {
-          activeState().moveBy(panelHeight())
-        },
-      },
-      {
-        id: "compressed-context.drops-compare.home",
-        title: props.copy.drops.compareTitle,
-        bind: "home",
-        run() {
-          activeState().jumpTo(0)
-        },
-      },
-      {
-        id: "compressed-context.drops-compare.end",
-        title: props.copy.drops.compareTitle,
-        bind: "end",
-        run() {
-          activeState().jumpTo(Number.MAX_SAFE_INTEGER)
-        },
-      },
-    ],
+    commands: bindCommands(
+      [
+        ["tab", () => setActivePane((pane) => (pane === "left" ? "right" : "left"))],
+        ["up", () => { activeState().moveBy(-1); }],
+        ["down", () => { activeState().moveBy(1); }],
+        ["k", () => { activeState().moveBy(-1); }],
+        ["j", () => { activeState().moveBy(1); }],
+        ["pageup", () => { activeState().moveBy(-panelHeight()); }],
+        ["pagedown", () => { activeState().moveBy(panelHeight()); }],
+        ["home", () => { activeState().jumpTo(0); }],
+        ["end", () => { activeState().jumpTo(Number.MAX_SAFE_INTEGER); }],
+      ],
+      { idPrefix: "compressed-context.drops-compare", title: props.copy.drops.compareTitle },
+    ),
   }))
 
   /** 输入：栏状态 + 侧别；输出：该栏的逐行元素。预期：每栏只渲染自己的行，行号 + 标记 + 内容在同一个横向滚动区，行宽按最长行显式声明。 */

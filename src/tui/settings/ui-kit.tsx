@@ -9,6 +9,9 @@ import type { Context } from "@opencode/plugin/tui/context"
 import type { MouseEvent, ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js"
 
+import { resolveMessages } from "../../i18n/index.ts"
+import { charDisplayWidth, displayWidth } from "../../shared/display-width.ts"
+import { bindCommands } from "../keymap.ts"
 import {
   cycleValue,
   isFocusableRow,
@@ -22,6 +25,8 @@ import {
   type TextRow,
 } from "./kit-types.ts"
 
+export { displayWidth }
+
 const WIDE_BREAKPOINT = 72
 const NAV_WIDTH = 16
 const INLINE_CYCLE_LIMIT = 6
@@ -34,12 +39,15 @@ export interface SettingsUiCopy {
   readonly invalidInput: string
 }
 
-const DEFAULT_UI_COPY: SettingsUiCopy = {
-  footerHint: "↑↓ move · ←→/space adjust · Tab section · r reset · Esc close",
-  footerHintEditing: "Enter save · Esc cancel",
-  footerHintPicker: "↑↓ select · Enter confirm · Esc back",
-  searchPlaceholder: "Search…",
-  invalidInput: "Invalid value",
+function defaultUiCopy(): SettingsUiCopy {
+  const s = resolveMessages(undefined).settings
+  return {
+    footerHint: s.footerHint,
+    footerHintEditing: s.footerHintEditing,
+    footerHintPicker: s.footerHintPicker,
+    searchPlaceholder: s.searchPlaceholder,
+    invalidInput: s.invalidInput,
+  }
 }
 
 type InlineEditState =
@@ -67,36 +75,11 @@ export interface SettingsPanelProps {
   readonly initialTabId?: string
 }
 
-function charWidth(codePoint: number): number {
-  if (
-    (codePoint >= 0x1100 && codePoint <= 0x115f) ||
-    (codePoint >= 0x2e80 && codePoint <= 0x9fff) ||
-    (codePoint >= 0xac00 && codePoint <= 0xd7a3) ||
-    (codePoint >= 0xf900 && codePoint <= 0xfaff) ||
-    (codePoint >= 0xfe10 && codePoint <= 0xfe6f) ||
-    (codePoint >= 0xff01 && codePoint <= 0xff60) ||
-    (codePoint >= 0xffe0 && codePoint <= 0xffe6) ||
-    codePoint >= 0x1f300
-  ) {
-    return 2
-  }
-  return 1
-}
-
-export function displayWidth(text: string): number {
-  let width = 0
-  for (const ch of text) {
-    const cp = ch.codePointAt(0)
-    width += cp === undefined ? 1 : charWidth(cp)
-  }
-  return width
-}
-
 function takeHead(text: string, maxCols: number): string {
   let width = 0
   let out = ""
   for (const ch of text) {
-    const w = charWidth(ch.codePointAt(0) ?? 0)
+    const w = charDisplayWidth(ch.codePointAt(0) ?? 0)
     if (width + w > maxCols) break
     out += ch
     width += w
@@ -110,7 +93,7 @@ function takeTail(text: string, maxCols: number): string {
   let start = chars.length
   for (let i = chars.length - 1; i >= 0; i -= 1) {
     const ch = chars[i] ?? ""
-    const w = charWidth(ch.codePointAt(0) ?? 0)
+    const w = charDisplayWidth(ch.codePointAt(0) ?? 0)
     if (width + w > maxCols) break
     width += w
     start = i
@@ -132,6 +115,77 @@ export function fitSingleLine(text: string, maxCols: number): string {
 function treePrefix(row: SettingsRow): string {
   if (row.kind === "header" || row.kind === "note" || row.indent !== 1) return ""
   return row.isLastChild === true ? "└─ " : "├─ "
+}
+
+/** 统一单行自动聚焦输入框：供 SettingsPanel 内联编辑/搜索与 sub-dialogs 复用。 */
+export function FocusTextarea(props: {
+  readonly theme: Context["theme"]
+  readonly initialValue: string
+  readonly placeholder: string
+  readonly flexGrow?: number
+  readonly onChange: (text: string) => void
+  readonly onRef?: (el: TextareaRenderable) => void
+}) {
+  let node: TextareaRenderable | undefined
+  return (
+    <textarea
+      height={1}
+      {...(props.flexGrow === undefined ? {} : { flexGrow: props.flexGrow })}
+      wrapMode="none"
+      initialValue={props.initialValue}
+      placeholder={props.placeholder}
+      placeholderColor={props.theme.text.muted}
+      textColor={props.theme.text.formfield.base}
+      focusedTextColor={props.theme.text.formfield.base}
+      cursorColor={props.theme.text.base}
+      onContentChange={() => {
+        props.onChange(node?.plainText ?? "")
+      }}
+      ref={(el: TextareaRenderable) => {
+        node = el
+        props.onRef?.(el)
+        setTimeout(() => {
+          if (!el.isDestroyed) el.focus()
+        }, 1)
+      }}
+    />
+  )
+}
+
+/** 步进器按钮（◀ / 值 / ▶）：统一悬浮高亮与阻止冒泡点击。 */
+function StepperButton(props: {
+  readonly theme: Context["theme"]
+  readonly label: string
+  readonly active: boolean
+  readonly muted: boolean
+  readonly onHover: (entering: boolean) => void
+  readonly onClick: () => void
+}) {
+  return (
+    <text
+      fg={
+        props.active
+          ? props.theme.text.feedback.info.base
+          : props.muted
+            ? props.theme.text.muted
+            : props.theme.text.base
+      }
+      wrapMode="none"
+      selectable={false}
+      onMouseOver={() => {
+        props.onHover(true)
+      }}
+      onMouseOut={() => {
+        props.onHover(false)
+      }}
+      onMouseUp={(event: MouseEvent) => {
+        event.stopPropagation()
+        props.onClick()
+      }}
+    >
+      {props.label}
+    </text>
+  )
 }
 
 export function SettingsPanel(props: SettingsPanelProps) {
@@ -157,10 +211,9 @@ export function SettingsPanel(props: SettingsPanelProps) {
 
   let listBox: ScrollBoxRenderable | undefined
   let editArea: TextareaRenderable | undefined
-  let pickerInput: TextareaRenderable | undefined
   let subDialogPending = false
 
-  const uiCopy = createMemo<SettingsUiCopy>(() => props.uiCopy?.() ?? DEFAULT_UI_COPY)
+  const uiCopy = createMemo<SettingsUiCopy>(() => props.uiCopy?.() ?? defaultUiCopy())
 
   const deferSubDialog = (task: () => void | Promise<void>): void => {
     if (subDialogPending) return
@@ -325,221 +378,99 @@ export function SettingsPanel(props: SettingsPanelProps) {
     }
   }
 
+  const km = resolveMessages(undefined).settings.keymap
   props.context.keymap.layer(() => ({
     mode: "modal",
     enabled: editing() === undefined && picker() === undefined,
     priority: 10,
-    commands: [
-      {
-        bind: "up",
-        title: "Up",
-        group: "Settings",
-        run: () => {
-          moveCursor(-1)
-        },
-      },
-      {
-        bind: "k",
-        title: "Up",
-        group: "Settings",
-        run: () => {
-          moveCursor(-1)
-        },
-      },
-      {
-        bind: "down",
-        title: "Down",
-        group: "Settings",
-        run: () => {
-          moveCursor(1)
-        },
-      },
-      {
-        bind: "j",
-        title: "Down",
-        group: "Settings",
-        run: () => {
-          moveCursor(1)
-        },
-      },
-      {
-        bind: "left",
-        title: "Adjust -",
-        group: "Settings",
-        run: () => {
-          const row = focusedRow()
-          if (row !== undefined) adjustRow(row, -1)
-        },
-      },
-      {
-        bind: "h",
-        title: "Adjust -",
-        group: "Settings",
-        run: () => {
-          const row = focusedRow()
-          if (row !== undefined) adjustRow(row, -1)
-        },
-      },
-      {
-        bind: "right",
-        title: "Adjust +",
-        group: "Settings",
-        run: () => {
-          const row = focusedRow()
-          if (row !== undefined) adjustRow(row, 1)
-        },
-      },
-      {
-        bind: "l",
-        title: "Adjust +",
-        group: "Settings",
-        run: () => {
-          const row = focusedRow()
-          if (row !== undefined) adjustRow(row, 1)
-        },
-      },
-      {
-        bind: "space",
-        title: "Toggle",
-        group: "Settings",
-        run: () => {
-          const row = focusedRow()
-          if (row !== undefined) activateRow(row)
-        },
-      },
-      {
-        bind: "enter",
-        title: "Activate",
-        group: "Settings",
-        run: () => {
-          const row = focusedRow()
-          if (row !== undefined) activateRow(row)
-        },
-      },
-      {
-        bind: "r",
-        title: "Reset",
-        group: "Settings",
-        run: () => {
-          const row = focusedRow()
-          if (row !== undefined && row.kind !== "header" && row.kind !== "note") {
-            void row.onReset?.()
-          }
-        },
-      },
-      {
-        bind: "tab",
-        title: "Next tab",
-        group: "Settings",
-        run: () => {
-          switchTab(1)
-        },
-      },
-      {
-        bind: "shift+tab",
-        title: "Prev tab",
-        group: "Settings",
-        run: () => {
-          switchTab(-1)
-        },
-      },
-      {
-        bind: "[",
-        title: "Prev scope",
-        group: "Settings",
-        run: () => {
-          void props.onCycleScope?.(-1)
-        },
-      },
-      {
-        bind: "]",
-        title: "Next scope",
-        group: "Settings",
-        run: () => {
-          void props.onCycleScope?.(1)
-        },
-      },
-      {
-        bind: "u",
-        title: "Update",
-        group: "Settings",
-        run: () => {
-          const badge = props.updateBadge?.()
-          if (badge !== undefined) deferSubDialog(() => badge.onTrigger())
-        },
-      },
-      {
-        bind: "escape",
-        title: "Close",
-        group: "Settings",
-        run: () => {
-          props.context.ui.dialog.clear()
-        },
-      },
-    ],
+    commands: bindCommands(
+      [
+        ["up", () => { moveCursor(-1); }, { title: km.up }],
+        ["k", () => { moveCursor(-1); }, { title: km.up }],
+        ["down", () => { moveCursor(1); }, { title: km.down }],
+        ["j", () => { moveCursor(1); }, { title: km.down }],
+        ["left", () => { const row = focusedRow(); if (row !== undefined) adjustRow(row, -1) }, { title: km.adjustDown }],
+        ["h", () => { const row = focusedRow(); if (row !== undefined) adjustRow(row, -1) }, { title: km.adjustDown }],
+        ["right", () => { const row = focusedRow(); if (row !== undefined) adjustRow(row, 1) }, { title: km.adjustUp }],
+        ["l", () => { const row = focusedRow(); if (row !== undefined) adjustRow(row, 1) }, { title: km.adjustUp }],
+        ["space", () => { const row = focusedRow(); if (row !== undefined) activateRow(row) }, { title: km.toggle }],
+        ["enter", () => { const row = focusedRow(); if (row !== undefined) activateRow(row) }, { title: km.activate }],
+        [
+          "r",
+          () => {
+            const row = focusedRow()
+            if (row !== undefined && row.kind !== "header" && row.kind !== "note") void row.onReset?.()
+          },
+          { title: km.reset },
+        ],
+        ["tab", () => { switchTab(1); }, { title: km.nextTab }],
+        ["shift+tab", () => { switchTab(-1); }, { title: km.prevTab }],
+        ["[", () => { void props.onCycleScope?.(-1) }, { title: km.prevScope }],
+        ["]", () => { void props.onCycleScope?.(1) }, { title: km.nextScope }],
+        [
+          "u",
+          () => {
+            const badge = props.updateBadge?.()
+            if (badge !== undefined) deferSubDialog(() => badge.onTrigger())
+          },
+          { title: km.update },
+        ],
+        ["escape", () => { props.context.ui.dialog.clear(); }, { title: km.close }],
+      ],
+      { group: km.group },
+    ),
   }))
 
   props.context.keymap.layer(() => ({
     mode: "modal",
     enabled: editing() !== undefined,
     priority: 20,
-    commands: [
-      { bind: "enter", title: "Commit", group: "Settings", run: commitInlineEdit },
-      {
-        bind: "escape",
-        title: "Cancel edit",
-        group: "Settings",
-        run: () => {
-          setEditing(undefined)
-          setEditError(undefined)
-        },
-      },
-    ],
+    commands: bindCommands(
+      [
+        ["enter", commitInlineEdit, { title: km.commit }],
+        [
+          "escape",
+          () => {
+            setEditing(undefined)
+            setEditError(undefined)
+          },
+          { title: km.cancelEdit },
+        ],
+      ],
+      { group: km.group },
+    ),
   }))
 
   props.context.keymap.layer(() => ({
     mode: "modal",
     enabled: picker() !== undefined,
     priority: 20,
-    commands: [
-      {
-        bind: "up",
-        title: "Picker up",
-        group: "Settings",
-        run: () => {
-          setPickerIndex((idx) => Math.max(0, idx - 1))
-        },
-      },
-      {
-        bind: "down",
-        title: "Picker down",
-        group: "Settings",
-        run: () => {
-          const max = Math.max(0, filteredPickerOptions().length - 1)
-          setPickerIndex((idx) => Math.min(max, idx + 1))
-        },
-      },
-      {
-        bind: "enter",
-        title: "Picker select",
-        group: "Settings",
-        run: () => {
-          const current = picker()
-          const chosen = filteredPickerOptions()[pickerIndex()]
-          if (current === undefined || chosen === undefined) return
-          setPicker(undefined)
-          void current.onPick(chosen.value)
-        },
-      },
-      {
-        bind: "escape",
-        title: "Picker close",
-        group: "Settings",
-        run: () => {
-          setPicker(undefined)
-        },
-      },
-    ],
+    commands: bindCommands(
+      [
+        ["up", () => setPickerIndex((idx) => Math.max(0, idx - 1)), { title: km.pickerUp }],
+        [
+          "down",
+          () => {
+            const max = Math.max(0, filteredPickerOptions().length - 1)
+            setPickerIndex((idx) => Math.min(max, idx + 1))
+          },
+          { title: km.pickerDown },
+        ],
+        [
+          "enter",
+          () => {
+            const current = picker()
+            const chosen = filteredPickerOptions()[pickerIndex()]
+            if (current === undefined || chosen === undefined) return
+            setPicker(undefined)
+            void current.onPick(chosen.value)
+          },
+          { title: km.pickerSelect },
+        ],
+        ["escape", () => { setPicker(undefined); }, { title: km.pickerClose }],
+      ],
+      { group: km.group },
+    ),
   }))
 
   const isWide = createMemo(() => {
@@ -675,77 +606,36 @@ export function SettingsPanel(props: SettingsPanelProps) {
       const minusKey = `${row.id}:-`
       const valKey = `${row.id}:val`
       const plusKey = `${row.id}:+`
+      const hover = (key: string) => (entering: boolean) => {
+        if (entering) setHoveredStep(key)
+        else if (hoveredStep() === key) setHoveredStep(undefined)
+      }
       return (
         <box flexDirection="row" gap={1} flexShrink={0}>
-          <text
-            fg={
-              hoveredStep() === minusKey
-                ? theme.text.feedback.info.base
-                : muted
-                  ? theme.text.muted
-                  : theme.text.base
-            }
-            wrapMode="none"
-            selectable={false}
-            onMouseOver={() => {
-              setHoveredStep(minusKey)
-            }}
-            onMouseOut={() => {
-              if (hoveredStep() === minusKey) setHoveredStep(undefined)
-            }}
-            onMouseUp={(event: MouseEvent) => {
-              event.stopPropagation()
-              void row.onStep(-1)
-            }}
-          >
-            ◀
-          </text>
-          <text
-            fg={
-              hoveredStep() === valKey
-                ? theme.text.feedback.info.base
-                : muted
-                  ? theme.text.muted
-                  : theme.text.base
-            }
-            wrapMode="none"
-            selectable={false}
-            onMouseOver={() => {
-              setHoveredStep(valKey)
-            }}
-            onMouseOut={() => {
-              if (hoveredStep() === valKey) setHoveredStep(undefined)
-            }}
-            onMouseUp={(event: MouseEvent) => {
-              event.stopPropagation()
-              startInlineEdit(row)
-            }}
-          >
-            {row.display}
-          </text>
-          <text
-            fg={
-              hoveredStep() === plusKey
-                ? theme.text.feedback.info.base
-                : muted
-                  ? theme.text.muted
-                  : theme.text.base
-            }
-            wrapMode="none"
-            selectable={false}
-            onMouseOver={() => {
-              setHoveredStep(plusKey)
-            }}
-            onMouseOut={() => {
-              if (hoveredStep() === plusKey) setHoveredStep(undefined)
-            }}
-            onMouseUp={(event: MouseEvent) => {
-              event.stopPropagation()
-              void row.onStep(1)
-            }}
-          >
-            ▶
-          </text>
+          <StepperButton
+            theme={theme}
+            label="◀"
+            active={hoveredStep() === minusKey}
+            muted={muted}
+            onHover={hover(minusKey)}
+            onClick={() => { void row.onStep(-1) }}
+          />
+          <StepperButton
+            theme={theme}
+            label={row.display}
+            active={hoveredStep() === valKey}
+            muted={muted}
+            onHover={hover(valKey)}
+            onClick={() => { startInlineEdit(row); }}
+          />
+          <StepperButton
+            theme={theme}
+            label="▶"
+            active={hoveredStep() === plusKey}
+            muted={muted}
+            onHover={hover(plusKey)}
+            onClick={() => { void row.onStep(1) }}
+          />
           <Show when={row.preview !== undefined && row.preview.length > 0}>
             <text fg={theme.text.muted} wrapMode="none" selectable={false}>
               {row.preview ?? ""}
@@ -917,24 +807,13 @@ export function SettingsPanel(props: SettingsPanelProps) {
             <text fg={theme.text.base} wrapMode="none">
               <b>{current().title}</b>
             </text>
-            <textarea
-              height={1}
-              wrapMode="none"
+            <FocusTextarea
+              theme={theme}
               initialValue=""
               placeholder={uiCopy().searchPlaceholder}
-              placeholderColor={theme.text.muted}
-              textColor={theme.text.formfield.base}
-              focusedTextColor={theme.text.formfield.base}
-              cursorColor={theme.text.base}
-              onContentChange={() => {
-                setPickerQuery(pickerInput?.plainText ?? "")
+              onChange={(text) => {
+                setPickerQuery(text)
                 setPickerIndex(0)
-              }}
-              ref={(el: TextareaRenderable) => {
-                pickerInput = el
-                setTimeout(() => {
-                  if (!el.isDestroyed) el.focus()
-                }, 1)
               }}
             />
             <scrollbox scrollY={true} flexGrow={1} width="100%">
@@ -1157,25 +1036,17 @@ export function SettingsPanel(props: SettingsPanelProps) {
               <text fg={theme.text.base} wrapMode="none" flexShrink={0}>
                 <b>{`${current().row.label}:`}</b>
               </text>
-              <textarea
-                height={1}
+              <FocusTextarea
+                theme={theme}
                 flexGrow={1}
-                wrapMode="none"
                 initialValue={current().row.initialEdit}
                 placeholder={current().row.placeholder ?? ""}
-                placeholderColor={theme.text.muted}
-                textColor={theme.text.formfield.base}
-                focusedTextColor={theme.text.formfield.base}
-                cursorColor={theme.text.base}
-                onContentChange={() => {
-                  setEditText(editArea?.plainText ?? "")
+                onChange={(text) => {
+                  setEditText(text)
                   setEditError(undefined)
                 }}
-                ref={(el: TextareaRenderable) => {
+                onRef={(el) => {
                   editArea = el
-                  setTimeout(() => {
-                    if (!el.isDestroyed) el.focus()
-                  }, 1)
                 }}
               />
             </box>

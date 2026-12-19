@@ -141,10 +141,7 @@ export interface CompressToolHandle extends Disposable {
  * 预期：执行时从会话上下文按需取消息，不再把整段历史常驻内存；
  *      描述与参数按当前摘要格式生成，切换后由宿主重新计算工具列表。
  */
-export async function registerCompressTool(
-  ctx: Plugin.Context,
-  legacyCache?: ReadonlyMap<string, readonly MessageLike[]>,
-): Promise<CompressToolHandle> {
+export async function registerCompressTool(ctx: Plugin.Context): Promise<CompressToolHandle> {
   const initial = await loadServerSettings(ctx)
   let format: SummaryFormat = initial.summaryFormat
   const registration = await ctx.tool.transform((tools) => {
@@ -194,14 +191,8 @@ export async function registerCompressTool(
             messages = sessionMessagesToMessageLikes(raw)
             eligible = eligibleMessages(messages)
           } catch (error) {
-            // 兼容旧测试替身；生产路径不传 legacyCache。
-            // legacy 缓存里的消息视为已 eligible，不做二次筛选（沿用旧行为）。
-            if (legacyCache !== undefined) {
-              eligible = legacyCache.get(sessionID) ?? []
-            } else {
-              // 记录读取失败原因，CONTEXT_READ_FAILED 的 got 里能看到。
-              contextReadError = String(error)
-            }
+            // 记录读取失败原因，CONTEXT_READ_FAILED 的 got 里能看到。
+            contextReadError = String(error)
           }
           if (eligible === undefined) {
             return failure("CONTEXT_READ_FAILED", "failed to read session context", {

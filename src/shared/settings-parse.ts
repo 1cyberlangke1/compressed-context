@@ -114,21 +114,3 @@ export function sanitizeLimitInput(value: string): string {
 export function isContextLimit(value: unknown): value is ContextLimit {
   return CONTEXT_LIMIT_SETTING.isValid(value)
 }
-
-/**
- * 输入：任意值；输出：合法的窗口百分比，非法返回 undefined。
- * 预期：与全局字段同一套范围，但不回退默认值——undefined 表示「没设置」。
- */
-export function readOptionalPercent(value: unknown): number | undefined {
-  return SETTINGS_SPEC.summaryBlockPercent.normalizeOptional(value)
-}
-
-/** 输入：任意值；输出：合法的提醒间隔（0 表示关闭），非法返回 undefined。 */
-export function readOptionalNudge(value: unknown): number | undefined {
-  return SETTINGS_SPEC.nudgeGrowthTokens.normalizeOptional(value)
-}
-
-/** 输入：任意值；输出：合法的上下文上限，非法返回 undefined（文本形态经声明迁移转为数字）。 */
-export function readOptionalLimit(value: unknown): ContextLimit | undefined {
-  return CONTEXT_LIMIT_SETTING.normalizeOptional(value)
-}

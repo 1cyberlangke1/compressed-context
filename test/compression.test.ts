@@ -2110,9 +2110,30 @@ describe("compress 工具只做 T1", () => {
   }
 
   /** 输入：storage；输出：捕获工具定义。 */
+  const toSessionMessages = (items: readonly MessageLike[]) =>
+    items.map((item) => {
+      if (item.role === "user") {
+        const text = item.content
+          .filter((p): p is { readonly type: "text"; readonly text: string } => p.type === "text")
+          .map((p) => p.text)
+          .join("\n")
+        return { type: "user", ...(item.id === undefined ? {} : { id: item.id }), text }
+      }
+      return {
+        type: "assistant",
+        ...(item.id === undefined ? {} : { id: item.id }),
+        content: item.content.map((p) =>
+          p.type === "tool-result"
+            ? { type: "tool", name: p.name, state: { status: "completed", content: p.result } }
+            : p,
+        ),
+      }
+    })
+
   const toolCtx = (
     storage: StorageLike,
     compact: () => Promise<void> = () => Promise.resolve(),
+    contextMessages: readonly MessageLike[] = toolMessages(),
   ): { ctx: Plugin.Context; tool: () => ToolDefinition } => {
     let definition: ToolDefinition | undefined
     const ctx = {
@@ -2126,6 +2147,7 @@ describe("compress 工具只做 T1", () => {
       },
       session: {
         compact,
+        context: () => Promise.resolve(toSessionMessages(contextMessages)),
         // 默认会话是主会话且属于本实例目录；子代理用例可覆盖 get。
         get: () =>
           Promise.resolve({
@@ -2163,7 +2185,7 @@ describe("compress 工具只做 T1", () => {
   it("成功时只挂 T1 pending", async () => {
     const storage = memoryStorage()
     const { ctx, tool } = toolCtx(storage)
-    await registerCompressTool(ctx, new Map([["ses_test", toolMessages()]]))
+    await registerCompressTool(ctx)
     const result = await tool().execute(summary, { sessionID: "ses_test" })
     const state = await loadState(storage, "ses_test")
     expect(result.output?.block).toBe("b1")
@@ -2183,7 +2205,7 @@ describe("compress 工具只做 T1", () => {
           parentID: "ses_parent",
         }),
     })
-    await registerCompressTool(ctx, new Map([["ses_test", toolMessages()]]))
+    await registerCompressTool(ctx)
     const result = await tool().execute(summary, { sessionID: "ses_test" })
     expect(result.output?.status).toBe("error")
     expect(result.output?.error).toContain("subagent")
@@ -2195,7 +2217,7 @@ describe("compress 工具只做 T1", () => {
       [stateKey("ses_test")]: withPending({ blocks: [], attempts: 0 }, block),
     })
     const pending = toolCtx(pendingStorage)
-    await registerCompressTool(pending.ctx, new Map([["ses_test", toolMessages()]]))
+    await registerCompressTool(pending.ctx)
     const pendingResult = await pending.tool().execute(summary, { sessionID: "ses_test" })
     expect(pendingResult.content).toContain("compression already in progress")
     expect(pendingResult.output?.error).toContain("compression already in progress")
@@ -2205,15 +2227,14 @@ describe("compress 工具只做 T1", () => {
       [stateKey("ses_test")]: withPhase({ blocks: [], attempts: 0 }, 2),
     })
     const phase = toolCtx(phaseStorage)
-    await registerCompressTool(phase.ctx, new Map([["ses_test", toolMessages()]]))
+    await registerCompressTool(phase.ctx)
     const phaseResult = await phase.tool().execute(summary, { sessionID: "ses_test" })
     expect(phaseResult.content).toContain("compression already in progress")
     expect(phaseResult.output?.error).toContain("compression already in progress")
   })
 
-  it("缓存已经是 eligible 时直接使用，不再二次筛选", async () => {
+  it("session.context 存在已完成轮次时只压最后一条 user 之前的消息", async () => {
     const storage = memoryStorage()
-    const { ctx, tool } = toolCtx(storage)
     const eligible = [
       message("user", "hi", "m1"),
       {
@@ -2228,8 +2249,10 @@ describe("compress 工具只做 T1", () => {
           })),
         ],
       },
+      message("user", "continue", "m3"),
     ]
-    await registerCompressTool(ctx, new Map([["ses_test", eligible]]))
+    const { ctx, tool } = toolCtx(storage, undefined, eligible)
+    await registerCompressTool(ctx)
     const result = await tool().execute(summary, { sessionID: "ses_test" })
     expect(result.output?.block).toBe("b1")
     expect((await loadState(storage, "ses_test")).pending?.id).toBe("b1")
@@ -2238,7 +2261,7 @@ describe("compress 工具只做 T1", () => {
   it("Babel 摘要缺 |G= 时返回编译器式精确诊断", async () => {
     const storage = memoryStorage({ [SETTINGS_KEY]: { summaryFormat: "babel" } })
     const { ctx, tool } = toolCtx(storage)
-    await registerCompressTool(ctx, new Map([["ses_test", toolMessages()]]))
+    await registerCompressTool(ctx)
     const result = await tool().execute({ babel: "T=修复提醒判据重写" }, { sessionID: "ses_test" })
     expect(result.output?.status).toBe("error")
     expect(result.output?.code).toBe("BABEL_HEADER")
@@ -2251,8 +2274,8 @@ describe("compress 工具只做 T1", () => {
 
   it("无 eligible 时失败，且把累积不够的原因说清楚", async () => {
     const storage = memoryStorage()
-    const { ctx, tool } = toolCtx(storage)
-    await registerCompressTool(ctx, new Map())
+    const { ctx, tool } = toolCtx(storage, undefined, [])
+    await registerCompressTool(ctx)
     const result = await tool().execute(summary, { sessionID: "ses_test" })
     expect(result.content).toContain("nothing to compress")
     expect(result.output).toMatchObject({
@@ -2291,11 +2314,12 @@ describe("compress 工具只做 T1", () => {
 
   it("内容不足时失败", async () => {
     const storage = memoryStorage()
-    const { ctx, tool } = toolCtx(storage)
-    await registerCompressTool(
-      ctx,
-      new Map([["ses_test", [message("user", "hi", "m1"), message("assistant", "short", "m2")]]]),
-    )
+    const { ctx, tool } = toolCtx(storage, undefined, [
+      message("user", "hi", "m1"),
+      message("assistant", "short", "m2"),
+      message("user", "continue", "m3"),
+    ])
+    await registerCompressTool(ctx)
     const result = await tool().execute(summary, { sessionID: "ses_test" })
     expect(result.content).toContain("not enough content")
     expect(result.output?.error).toContain("not enough content")
@@ -2307,7 +2331,7 @@ describe("compress 工具只做 T1", () => {
   it("摘要非法时失败", async () => {
     const storage = memoryStorage()
     const { ctx, tool } = toolCtx(storage)
-    await registerCompressTool(ctx, new Map([["ses_test", toolMessages()]]))
+    await registerCompressTool(ctx)
     const result = await tool().execute({ ...summary, goal: "" }, { sessionID: "ses_test" })
     expect(result.content).toContain("empty field: goal")
     expect(result.output?.error).toContain("empty field: goal")
@@ -2315,7 +2339,6 @@ describe("compress 工具只做 T1", () => {
 
   it("消息缺少 id 时失败", async () => {
     const storage = memoryStorage()
-    const { ctx, tool } = toolCtx(storage)
     const noIds: MessageLike[] = [
       { role: "user", content: [{ type: "text", text: "hi" }] },
       {
@@ -2326,8 +2349,10 @@ describe("compress 工具只做 T1", () => {
           result: "x".repeat(6_000),
         })),
       },
+      { role: "user", content: [{ type: "text", text: "continue" }] },
     ]
-    await registerCompressTool(ctx, new Map([["ses_test", noIds]]))
+    const { ctx, tool } = toolCtx(storage, undefined, noIds)
+    await registerCompressTool(ctx)
     const result = await tool().execute(summary, { sessionID: "ses_test" })
     expect(result.content).toContain("messages are missing ids")
     expect(result.output?.error).toContain("messages are missing ids")
@@ -2345,7 +2370,7 @@ describe("compress 工具只做 T1", () => {
       "window:last": 50_000,
     })
     const { ctx, tool } = toolCtx(storage)
-    await registerCompressTool(ctx, new Map([["ses_test", toolMessages()]]))
+    await registerCompressTool(ctx)
     const bigFacts = { ...summary, facts: ["x".repeat(2_000)] }
     const result = await tool().execute(bigFacts, { sessionID: "ses_test" })
     expect(result.content).toContain("summary too long")
@@ -2357,7 +2382,7 @@ describe("compress 工具只做 T1", () => {
       [SETTINGS_KEY]: { models: { test: { contextLimit: 50_000 }, model: { contextLimit: 50_000 } }, triggerPercent: 80, enableCompressTool: false },
     })
     const { ctx, tool } = toolCtx(storage)
-    await registerCompressTool(ctx, new Map([["ses_test", toolMessages()]]))
+    await registerCompressTool(ctx)
     const result = await tool().execute(summary, { sessionID: "ses_test" })
     expect(result.content).toContain("disabled")
     expect(result.output?.error).toContain("disabled")
@@ -2366,7 +2391,7 @@ describe("compress 工具只做 T1", () => {
   it("compact 失败时记录 lastError 并返回失败", async () => {
     const storage = memoryStorage()
     const { ctx, tool } = toolCtx(storage, () => Promise.reject(new Error("boom")))
-    await registerCompressTool(ctx, new Map([["ses_test", toolMessages()]]))
+    await registerCompressTool(ctx)
     const result = await tool().execute(summary, { sessionID: "ses_test" })
     expect(result.content).toContain("failed to start compaction")
     expect(result.output?.error).toContain("failed to start compaction")

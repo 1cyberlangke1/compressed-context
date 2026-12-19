@@ -5,6 +5,7 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "so
 import { resolveMessages } from "../../i18n/index.ts"
 import type { CacheDropBodies, CacheDropNode } from "../../shared/cache-drops.ts"
 import { localeArgument, type Settings } from "../../shared/settings.ts"
+import { bindCommands } from "../keymap.ts"
 import { DropCompare } from "./drops-compare.tsx"
 import { usePanelData } from "./data-scoped.ts"
 import { DropDetail } from "./drops-detail.tsx"
@@ -128,48 +129,22 @@ export function DropsDialog(props: {
     mode: "global",
     enabled: nodeView() === undefined && !comparing(),
     priority: 90,
-    commands: [
-      {
-        id: "compressed-context.drops.up",
-        title: copy().drops.panelTitle,
-        bind: "up",
-        run() {
-          moveSelection(-1)
-        },
-      },
-      {
-        id: "compressed-context.drops.down",
-        title: copy().drops.panelTitle,
-        bind: "down",
-        run() {
-          moveSelection(1)
-        },
-      },
-      {
-        id: "compressed-context.drops.k",
-        title: copy().drops.panelTitle,
-        bind: "k",
-        run() {
-          moveSelection(-1)
-        },
-      },
-      {
-        id: "compressed-context.drops.j",
-        title: copy().drops.panelTitle,
-        bind: "j",
-        run() {
-          moveSelection(1)
-        },
-      },
-      {
-        id: "compressed-context.drops.open",
-        title: copy().drops.openCompare,
-        bind: "enter",
-        run() {
-          if (active() !== undefined) setComparing(true)
-        },
-      },
-    ],
+    commands: bindCommands(
+      [
+        ["up", () => { moveSelection(-1); }],
+        ["down", () => { moveSelection(1); }],
+        ["k", () => { moveSelection(-1); }],
+        ["j", () => { moveSelection(1); }],
+        [
+          "enter",
+          () => {
+            if (active() !== undefined) setComparing(true)
+          },
+          { id: "compressed-context.drops.open", title: copy().drops.openCompare },
+        ],
+      ],
+      { idPrefix: "compressed-context.drops", title: copy().drops.panelTitle },
+    ),
   }))
 
   /** 火花线按终端宽度封顶：至少 MIN_SPARK_CHARS、至多 MAX_SPARK_CHARS；宽度缺失时用封顶值。 */

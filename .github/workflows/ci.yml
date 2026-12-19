@@ -34,6 +34,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm lint
+      - run: pnpm check:dead-code
       - run: pnpm test
       # tui-test 与 build:tui 都走 bun
       - uses: oven-sh/setup-bun@v2

@@ -6,6 +6,7 @@ import {
   MAX_CACHE_DROPS,
   parseCacheSamples,
   sampleFromTokens,
+  samplesEqual,
   type StepTokens,
 } from "../shared/cache.ts"
 import {
@@ -18,7 +19,7 @@ import {
 import { dropTracker, planCacheDrop } from "./cache-drops.ts"
 import { hasRequestPair, loadDropMetadata, writeSplitDrops } from "./cache-history-drops.ts"
 import { scheduleLegacyMigration } from "./cache-history-migration.ts"
-import { pendingSamples, samplesEqual, stashSamples } from "./cache-history-samples.ts"
+import { pendingSamples, stashSamples } from "./cache-history-samples.ts"
 import { cacheChains } from "./cache-history-state.ts"
 import { isSessionDeleted } from "./deleted-sessions.ts"
 import { withSessionLock } from "./session-lock.ts"

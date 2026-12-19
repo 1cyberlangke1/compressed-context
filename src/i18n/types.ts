@@ -62,7 +62,6 @@ export interface Messages {
     readonly prevColumn: string
     readonly curColumn: string
     readonly fileMissing: string
-    readonly loading: string
     readonly chars: (value: string) => string
     readonly cause: {
       readonly system: string
@@ -93,9 +92,7 @@ export interface Messages {
     readonly group: string
   }
   readonly update: {
-    readonly checkUpdates: string
     readonly title: string
-    readonly latestFooter: (version: string) => string
     readonly upToDate: string
     readonly failed: string
     readonly updateNow: string
@@ -119,6 +116,7 @@ export interface Messages {
     readonly keep: string
     readonly dismiss: string
     readonly disabled: string
+    readonly unknownError: string
     readonly writeFailed: (error: string) => string
   }
   /** 摘要块编辑器：服务端只回原因码，文案全部在这里。 */
@@ -149,33 +147,15 @@ export interface Messages {
     readonly show: string
     readonly limit: string
     readonly limitAuto: string
-    readonly limitCustom: string
-    readonly limitHint: string
-    readonly limitInvalid: string
-    readonly limitPlaceholder: string
-    readonly limitPreview: (value: string) => string
     readonly limitCapped: (requested: string, actual: string) => string
     readonly threshold: string
-    readonly thresholdHint: string
-    readonly thresholdInvalid: string
-    readonly thresholdPreview: (value: string) => string
     readonly nudgeGrowth: string
-    readonly nudgeGrowthHint: string
-    readonly nudgeGrowthInvalid: string
     readonly summaryBlockPercent: string
-    readonly summaryBlockPercentHint: string
     readonly summaryTotalPercent: string
-    readonly summaryTotalPercentHint: string
     readonly recentT1Blocks: string
-    readonly recentT1BlocksHint: string
-    readonly recentT1BlocksInvalid: string
-    readonly summaryPercentInvalid: string
-    readonly windowKnown: (value: string) => string
-    readonly windowUnknown: string
     readonly summaryLanguage: string
     readonly summaryFormat: string
     readonly summaryFormatJson: string
-    readonly summaryFormatMarkdown: string
     readonly summaryFormatBabel: string
     readonly autoCompress: string
     readonly enableCompressTool: string
@@ -201,10 +181,9 @@ export interface Messages {
     readonly footerHintPicker: string
     readonly searchPlaceholder: string
     readonly invalidInput: string
-    readonly sectionModel: string
+    readonly notLoaded: string
+    readonly writeFailed: string
     readonly modelCurrent: string
-    readonly modelOverrides: string
-    readonly modelsConfigured: (count: number) => string
     readonly modelPicker: string
     readonly modelPickerHint: string
     readonly modelPickerNameOnly: (providers: number) => string
@@ -213,41 +192,46 @@ export interface Messages {
     readonly modelScopeAll: (id: string, providers: number) => string
     readonly overrideInherited: (value: string) => string
     readonly overrideSet: (value: string) => string
-    readonly overrideAdd: string
-    readonly overrideNone: string
     readonly overrideResetAll: string
     readonly overrideDelete: string
     readonly modelConfigured: string
-    readonly overrideInheritAction: string
-    readonly overrideCustom: string
     readonly decompressInlineMax: string
-    readonly decompressInlineMaxHint: string
-    readonly decompressInlineMaxInvalid: string
     readonly decompressTempCap: string
-    readonly decompressTempCapHint: string
-    readonly decompressTempCapInvalid: string
     readonly decompressTempMaxAgeHours: string
-    readonly decompressTempMaxAgeHoursHint: string
-    readonly decompressTempMaxAgeHoursInvalid: string
     readonly decompressShowTokens: string
     readonly cacheDropsEnabled: string
     readonly cacheDropsShow: string
     readonly cacheDropsThreshold: string
-    readonly cacheDropsThresholdHint: string
-    readonly cacheDropsThresholdInvalid: string
     readonly cacheDropsMaxRecords: string
-    readonly cacheDropsMaxRecordsHint: string
-    readonly cacheDropsMaxRecordsInvalid: string
     readonly cacheDropsIgnoreAppend: string
-    readonly submit: string
     readonly language: string
     readonly auto: string
-    readonly on: string
     readonly off: string
+    readonly keymap: {
+      readonly group: string
+      readonly up: string
+      readonly down: string
+      readonly adjustDown: string
+      readonly adjustUp: string
+      readonly toggle: string
+      readonly activate: string
+      readonly reset: string
+      readonly nextTab: string
+      readonly prevTab: string
+      readonly prevScope: string
+      readonly nextScope: string
+      readonly update: string
+      readonly close: string
+      readonly commit: string
+      readonly cancelEdit: string
+      readonly pickerUp: string
+      readonly pickerDown: string
+      readonly pickerSelect: string
+      readonly pickerClose: string
+    }
   }
   readonly modelPanel: {
     readonly noModel: string
-    readonly window: string
     readonly windowNative: (native: string) => string
     readonly windowUnknown: string
     readonly wrap: (value: string) => string
@@ -270,11 +254,23 @@ export interface Messages {
   }
   readonly dialog: {
     readonly selectHint: string
-    readonly promptHint: string
     readonly confirmHint: string
     readonly alertHint: string
     readonly ok: string
     readonly cancel: string
     readonly emptySearch: string
+    readonly keymap: {
+      readonly group: string
+      readonly up: string
+      readonly down: string
+      readonly select: string
+      readonly prev: string
+      readonly next: string
+      readonly toggle: string
+      readonly confirm: string
+      readonly ok: string
+      readonly cancel: string
+      readonly close: string
+    }
   }
 }

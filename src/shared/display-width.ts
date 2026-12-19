@@ -64,36 +64,3 @@ export function displayWidth(text: string): number {
   }
   return width
 }
-
-/**
- * 输入：字符串 + 最大显示列数。
- * 输出：显示宽度不超过上限的字符串；被截断时以 `…` 收尾（上限 ≥ 1 时）。
- * 预期：不切断双宽字符；上限 < 1 时返回空串；未超长时原样返回。
- */
-export function truncateDisplayWidth(text: string, maxWidth: number): string {
-  const limit = Math.floor(maxWidth)
-  if (!Number.isFinite(limit) || limit < 1) return ""
-  if (displayWidth(text) <= limit) return text
-  if (limit === 1) return "…"
-  let width = 0
-  let out = ""
-  for (const char of text) {
-    const charWidth = charDisplayWidth(char.codePointAt(0) ?? 0)
-    if (width + charWidth > limit - 1) break
-    out += char
-    width += charWidth
-  }
-  return `${out}…`
-}
-
-/**
- * 输入：字符串 + 目标显示列数。
- * 输出：用空格补齐到目标列宽的字符串（已超长时原样返回，不截断）。
- * 预期：按显示列宽补齐，CJK 字符串不会因码点数少而对不齐。
- */
-export function padEndDisplayWidth(text: string, targetWidth: number): string {
-  const width = displayWidth(text)
-  const target = Math.floor(targetWidth)
-  if (!Number.isFinite(target) || width >= target) return text
-  return text + " ".repeat(target - width)
-}

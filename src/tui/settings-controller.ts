@@ -14,9 +14,10 @@
 import type { Context } from "@opencode/plugin/tui/context"
 import { createStore, reconcile } from "solid-js/store"
 
+import { resolveMessages } from "../i18n/index.ts"
 import { errorText } from "../shared/error-text.ts"
 import type { ContextRpcClient, rpcLocation } from "../shared/rpc.ts"
-import { DEFAULT_SETTINGS, normalizeSettings, type Settings } from "../shared/settings.ts"
+import { DEFAULT_SETTINGS, localeArgument, normalizeSettings, type Settings } from "../shared/settings.ts"
 import { applySettingsMutation, snapshotSettings } from "./settings-draft.ts"
 import type { UpdateSettings } from "./types.ts"
 
@@ -99,7 +100,9 @@ export async function createSettingsController(input: SettingsControllerInput): 
       const reloaded = await read()
       if (reloaded === undefined) {
         input.context.ui.toast.show({
-          message: errorText(lastLoadError ?? new Error("settings not loaded")),
+          message: errorText(
+            lastLoadError ?? new Error(resolveMessages(localeArgument(settings.locale)).settings.notLoaded),
+          ),
           variant: "error",
         })
         return
@@ -114,7 +117,9 @@ export async function createSettingsController(input: SettingsControllerInput): 
     setSettings(reconcile(next))
     try {
       const result = await input.rpc.settingsSet({ ...next, layers: input.layers }, input.callOptions())
-      if (!result.ok) throw new Error(result.error ?? "settings write failed")
+      if (!result.ok) {
+        throw new Error(result.error ?? resolveMessages(localeArgument(settings.locale)).settings.writeFailed)
+      }
     } catch (error) {
       setSettings(reconcile(previous))
       input.context.ui.toast.show({

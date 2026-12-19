@@ -100,7 +100,7 @@ export async function maybePromptNativeCompaction(
   if (picked === "disable") {
     const result = await disableNativeCompaction(context, state.path)
     if (!result.ok) {
-      context.ui.toast.show({ message: copy.writeFailed(result.error ?? "unknown error"), variant: "error" })
+      context.ui.toast.show({ message: copy.writeFailed(result.error ?? copy.unknownError), variant: "error" })
       return
     }
     context.ui.toast.show({ message: copy.disabled, variant: "success" })

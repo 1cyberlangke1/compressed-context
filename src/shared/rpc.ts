@@ -6,7 +6,6 @@ import type { CacheDrop, CacheDropBodies } from "./cache-drops.ts"
 import type { BlockUpdateResult, EditBlockErrorCode } from "./rpc-blocks.ts"
 import type { Settings } from "./settings.ts"
 import type { ContextStats } from "./stats.ts"
-import { OkJson, SessionInputJson } from "./rpc-common.ts"
 import {
   BlockUpdateInputJson,
   BlockUpdateOutputJson,
@@ -18,9 +17,53 @@ import {
   CacheHistoryOutputJson,
 } from "./rpc-cache.ts"
 import { SettingsGetInputJson, SettingsInputJson, SettingsOutputJson } from "./rpc-settings.ts"
-import { StatsOutputJson } from "./rpc-stats.ts"
 
 export type { BlockUpdateResult, EditBlockErrorCode }
+
+const OkJson = {
+  type: "object",
+  properties: {
+    ok: { type: "boolean" },
+    error: { type: "string" },
+  },
+  required: ["ok"],
+  additionalProperties: false,
+} as const
+
+/** 需要明确指定会话的只读查询。 */
+const SessionInputJson = {
+  type: "object",
+  properties: { sessionID: { type: "string" } },
+  required: ["sessionID"],
+  additionalProperties: false,
+} as const
+
+const ContextStatsJson = {
+  type: "object",
+  properties: {
+    system: { type: "number" },
+    tools: { type: "number" },
+    tool: { type: "number" },
+    text: { type: "number" },
+    recent: { type: "number" },
+    summaries: { type: "number" },
+    media: { type: "number" },
+    estimatedTotal: { type: "number" },
+    at: { type: "number" },
+    lastEstimate: { type: "number" },
+    lastReal: { type: "number" },
+  },
+  required: ["system", "tools", "tool", "text", "recent", "summaries", "media", "estimatedTotal", "at"],
+  additionalProperties: false,
+} as const
+
+const StatsOutputJson = {
+  type: "object",
+  properties: {
+    stats: ContextStatsJson,
+  },
+  additionalProperties: false,
+} as const
 
 /** 压缩实时进度负载（服务端 → TUI）。 */
 export interface CompactionProgressPayload {

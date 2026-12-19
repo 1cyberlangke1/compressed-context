@@ -10,7 +10,6 @@ import { DEFAULT_SERVER_SETTINGS } from "../src/compression/settings.ts"
 import { saveState, type StorageLike } from "../src/compression/state.ts"
 import { registerCompressTool, type CompressToolHandle } from "../src/compression/tool.ts"
 import { registerSearchContextTool } from "../src/compression/search-context-tool.ts"
-import type { MessageLike } from "../src/compression/select.ts"
 import type { SummaryFormat } from "../src/shared/settings.ts"
 import { CONFIG_FILE } from "../src/shared/config-paths.ts"
 
@@ -45,11 +44,6 @@ function createStorage(): StorageLike & { readonly reads: string[] } {
   }
   configDirectories.set(storage, directory)
   return storage
-}
-
-/** 输入：文本；输出：可压缩的 user 消息。 */
-function message(id: string, text: string): MessageLike {
-  return { id, role: "user", content: [{ type: "text", text }] }
 }
 
 /** 输入：无；输出：满足最小长度的摘要。 */
@@ -120,6 +114,11 @@ async function setup(input: {
     session: {
       get: () => Promise.resolve({ model: { providerID: "fake", id: "model" } }),
       compact: () => Promise.resolve(),
+      context: () =>
+        Promise.resolve([
+          { type: "user", id: "m1", text: "a".repeat(6_000) },
+          { type: "user", id: "m2", text: "continue" },
+        ]),
     },
     tool: {
       transform: (fn: (editor: { add: (tool: CapturedTool) => void }) => void) => {
@@ -143,10 +142,7 @@ async function setup(input: {
   if (input.format !== undefined) {
     await input.storage.set("settings", { ...DEFAULT_SERVER_SETTINGS, summaryFormat: input.format })
   }
-  const cache = new Map<string, readonly MessageLike[]>([
-    ["ses_a", [message("m1", "a".repeat(6_000))]],
-  ])
-  const handle = await registerCompressTool(ctx, cache)
+  const handle = await registerCompressTool(ctx)
   const tool = (): CapturedTool => {
     const current = captured.current
     if (current === undefined) throw new Error("compress tool was not registered")

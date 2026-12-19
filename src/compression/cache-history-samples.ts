@@ -42,23 +42,6 @@ export function stashSamples(storage: StorageLike, sessionID: string, samples: r
   scheduleSampleFlush(storage, pending)
 }
 
-/** 输入：两组样本；输出：是否逐条一致。 */
-export function samplesEqual(left: readonly CacheSample[], right: readonly CacheSample[]): boolean {
-  if (left.length !== right.length) return false
-  return left.every((sample, index) => {
-    const other = right[index]
-    if (other === undefined) return false
-    return (
-      sample.messageID === other.messageID &&
-      sample.at === other.at &&
-      sample.input === other.input &&
-      sample.output === other.output &&
-      sample.cached === other.cached &&
-      sample.hitRate === other.hitRate
-    )
-  })
-}
-
 /**
  * 输入：storage + sessionID + 样本列表。
  * 输出：无。
