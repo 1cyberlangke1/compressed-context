@@ -188,6 +188,11 @@ export interface Messages {
     /** 侧栏与缓存突变图标图例（自解释 emoji 含义）。 */
     readonly sidebarLegend: string
     readonly dropsLegend: string
+    readonly footerHint: string
+    readonly footerHintEditing: string
+    readonly footerHintPicker: string
+    readonly searchPlaceholder: string
+    readonly invalidInput: string
     readonly sectionModel: string
     readonly modelCurrent: string
     readonly modelOverrides: string

@@ -6,6 +6,7 @@ import { createSignal, type JSX } from "solid-js"
 import { resolveMessages } from "../src/i18n/index.ts"
 import { DEFAULT_SETTINGS, type Settings } from "../src/shared/settings.ts"
 import { PLUGIN_VERSION } from "../src/shared/version.ts"
+import { displayWidth } from "../src/tui/settings/ui-kit.tsx"
 import { SettingsCommand } from "../src/tui/settings.tsx"
 
 interface LayerSpec {
@@ -24,9 +25,9 @@ interface Captured {
   selects: number
 }
 
-function fakeContext(captured: Captured): Context {
+function fakeContext(captured: Captured, width = 90, height = 32): Context {
   return {
-    renderer: { width: 90, height: 32 },
+    renderer: { width, height },
     theme: {
       text: {
         base: "#ffffff",
@@ -101,12 +102,67 @@ function press(captured: Captured, bind: string): boolean {
   return false
 }
 
-async function mountPanel() {
+function cellColumn(line: string, index: number): number {
+  let width = 0
+  for (const char of Array.from(line.slice(0, index))) {
+    width += displayWidth(char)
+  }
+  return width
+}
+
+function findPosition(frame: string, needle: string): { readonly col: number; readonly row: number } {
+  const lines = frame.split("\n")
+  for (let row = 0; row < lines.length; row += 1) {
+    const line = lines[row] ?? ""
+    const idx = line.indexOf(needle)
+    if (idx >= 0) {
+      return { col: cellColumn(line, idx), row }
+    }
+  }
+  throw new Error(`Needle not found in frame: ${needle}\n${frame}`)
+}
+
+function spanFg(
+  app: Awaited<ReturnType<typeof testRender>>,
+  needle: string,
+): readonly number[] | undefined {
+  const captured = app.captureSpans()
+  for (const line of captured.lines) {
+    for (const span of line.spans) {
+      if (span.text.includes(needle)) {
+        return [span.fg.r, span.fg.g, span.fg.b].map((value) => Math.round(value * 255))
+      }
+    }
+  }
+  return undefined
+}
+
+async function waitForFg(
+  app: Awaited<ReturnType<typeof testRender>>,
+  needle: string,
+  expected: readonly [number, number, number],
+): Promise<readonly number[] | undefined> {
+  const target = expected.join(",")
+  for (let attempt = 0; attempt < 25; attempt += 1) {
+    await Bun.sleep(15)
+    const got = spanFg(app, needle)
+    if (got !== undefined && got.join(",") === target) return got
+  }
+  return spanFg(app, needle)
+}
+
+async function mountPanel(options?: {
+  readonly locale?: Settings["locale"]
+  readonly width?: number
+  readonly height?: number
+}) {
+  const width = options?.width ?? 90
+  const height = options?.height ?? 32
   const captured: Captured = { layers: [], shows: 0, sets: [], clears: 0, selects: 0 }
-  const context = fakeContext(captured)
+  const context = fakeContext(captured, width, height)
   const [settings, setSettings] = createSignal<Settings>({
     ...DEFAULT_SETTINGS,
-    locale: "zh",
+    locale: options?.locale ?? "zh",
   })
   const updateSettings = async (mutation: (draft: Settings) => void): Promise<void> => {
     setSettings((previous) => {
@@ -129,7 +185,7 @@ async function mountPanel() {
         {opened()?.()}
       </>
     ),
-    { width: 90, height: 32 },
+    { width, height },
   )
   app.renderer.start()
   await app.waitFor(() => captured.run !== undefined)
@@ -154,6 +210,24 @@ describe("SettingsCommand 单窗设置面板", () => {
           value.includes(`v${PLUGIN_VERSION}`),
       )
       expect(frame).toContain(copy.settings.scopeGlobal)
+      const header = frame.split("\n")[0] ?? ""
+      expect(header).toContain("esc")
+      expect(frame).toContain("↑↓ 移动")
+      expect(frame).toContain("Esc 关闭")
+      expect(frame).not.toContain("↑↓ move")
+    } finally {
+      app.renderer.destroy()
+    }
+  })
+
+  test("英文模式下底栏提示切换为英文且窄屏下 esc 不截断", async () => {
+    const { app } = await mountPanel({ locale: "en", width: 64, height: 24 })
+    try {
+      const frame = await app.waitForFrame((value) => value.includes("↑↓ move"))
+      const header = frame.split("\n")[0] ?? ""
+      expect(header).toContain(`v${PLUGIN_VERSION}`)
+      expect(header).toContain("esc")
+      expect(frame.replace(/\s+/g, " ")).toContain("Esc close")
     } finally {
       app.renderer.destroy()
     }
@@ -172,6 +246,79 @@ describe("SettingsCommand 单窗设置面板", () => {
       expect(press(captured, "right")).toBe(true)
       await app.waitFor(() => settings().triggerPercent === 85)
       expect(captured.shows).toBe(1)
+    } finally {
+      app.renderer.destroy()
+    }
+  })
+
+  test("鼠标点击开关、步进 ▶、以及顶部 + 添加作用域按钮只触发一次（防双触发闪退）", async () => {
+    const copy = resolveMessages("zh")
+    const { app, captured, settings } = await mountPanel()
+    try {
+      const frame = await app.waitForFrame(
+        (value) => value.includes(copy.settings.autoCompress) && value.includes("▶"),
+      )
+
+      // 点击自动压缩开关行 -> 只切换一次 true -> false
+      const togglePos = findPosition(frame, copy.settings.autoCompress)
+      await app.mockMouse.click(togglePos.col + 2, togglePos.row)
+      await app.waitFor(() => settings().autoCompress === false)
+
+      // 点击触发阈值步进器 ▶ -> 只步进一次 80 -> 85
+      const arrowPos = findPosition(frame, "▶")
+      await app.mockMouse.click(arrowPos.col, arrowPos.row)
+      await app.waitFor(() => settings().triggerPercent === 85)
+
+      // 点击顶部作用域栏的 + 按钮 -> 延迟触发 dialog.select 恰好 1 次
+      const plusPos = findPosition(frame, "+")
+      await app.mockMouse.click(plusPos.col, plusPos.row)
+      await app.waitFor(() => captured.selects === 1)
+      await Bun.sleep(40)
+      expect(captured.selects).toBe(1)
+    } finally {
+      app.renderer.destroy()
+    }
+  })
+
+  test("鼠标悬停反馈：esc 变红、版本徽章变蓝、+ 变绿、标签变白、▶ 变蓝", async () => {
+    const copy = resolveMessages("zh")
+    const { app } = await mountPanel()
+    try {
+      const frame = await app.waitForFrame(
+        (value) =>
+          value.includes("esc") &&
+          value.includes("+") &&
+          value.includes(copy.settings.categories.summary) &&
+          value.includes("▶"),
+      )
+
+      // 1. esc 悬停变红 (#ff0000)
+      expect(spanFg(app, "esc")).toEqual([136, 136, 136])
+      const escPos = findPosition(frame, "esc")
+      await app.mockMouse.moveTo(escPos.col, escPos.row)
+      expect(await waitForFg(app, "esc", [255, 0, 0])).toEqual([255, 0, 0])
+
+      // 2. 版本徽章悬停变蓝 (#3399ff)
+      const badgeLabel = `v${PLUGIN_VERSION}`
+      const badgePos = findPosition(frame, badgeLabel)
+      await app.mockMouse.moveTo(badgePos.col, badgePos.row)
+      expect(await waitForFg(app, badgeLabel, [51, 153, 255])).toEqual([51, 153, 255])
+
+      // 3. 顶部作用域 + 按钮悬停变绿 (#00cc66)
+      const plusPos = findPosition(frame, "+")
+      await app.mockMouse.moveTo(plusPos.col, plusPos.row)
+      expect(await waitForFg(app, "+", [0, 204, 102])).toEqual([0, 204, 102])
+
+      // 4. 未激活分页标签悬停变白 (#ffffff)
+      const tabLabel = copy.settings.categories.summary
+      const tabPos = findPosition(frame, tabLabel)
+      await app.mockMouse.moveTo(tabPos.col, tabPos.row)
+      expect(await waitForFg(app, tabLabel, [51, 153, 255])).toEqual([51, 153, 255])
+
+      // 5. 步进器 ▶ 悬停变 info 蓝 (#3399ff)
+      const arrowPos = findPosition(frame, "▶")
+      await app.mockMouse.moveTo(arrowPos.col, arrowPos.row)
+      expect(await waitForFg(app, "▶", [51, 153, 255])).toEqual([51, 153, 255])
     } finally {
       app.renderer.destroy()
     }
