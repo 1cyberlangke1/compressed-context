@@ -358,7 +358,7 @@ export default Plugin.define({
     disposables.push(
       await ctx.session.hook("generate", async (event) => {
         // 插件自己的摘要请求走 generate 流：不隐藏的话，子代理的摘要请求
-        // 仍然会向模型广告 compress/decompress/checkpoint_tree。
+        // 仍然会向模型广告 compress/search_context。
         await applyToolPolicy({ sessionID: event.sessionID, tools: event.tools })
       }),
     )

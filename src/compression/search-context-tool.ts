@@ -1,10 +1,11 @@
 /**
- * `search_context` 双模式上下文检索与展开工具（取代旧 `decompress` 与 `checkpoint_tree`）。
+ * `search_context` 上下文检索与展开工具（取代旧 `decompress` 与 `checkpoint_tree`）。
  *
  * 模式 1 — 摘要树概览（不传 `query` 和 `block`）：展示所有压缩块的 Dewey 树结构、层级与标题；
- * 模式 2 — 模糊检索（传 `query`）：使用独立 SQLite FTS5 trigram 索引检索已压缩历史原文与摘要；
- * 模式 3 — 块/范围展开（传 `block`）：按层级展开子摘要，或按 `full: true` / `offset` / `limit`
- *          读取原文消息（超长内容自动落临时文件防爆上下文）。
+ * 模式 2 — 模糊检索（传 `query`）：默认按从新到旧排序，支持 `offset`/`limit`/`sort` 无损翻页，
+ *          使用独立 SQLite FTS5 trigram 索引检索已压缩历史原文与摘要；
+ * 模式 3 — 块/范围展开（传 `block`）：按层级展开子摘要，或按 `full: true` + `offset`/`limit`/`charOffset`
+ *          分页读取完整原文（绝不硬截断，允许模型多次调用看全完整记录）。
  */
 
 import type { Plugin } from "@opencode/plugin"
@@ -24,10 +25,10 @@ import type { StoredMessage } from "./transcript-store.ts"
 
 const DESCRIPTION =
   "Searches and restores compressed conversation history. " +
-  "1) Call with no arguments to view the checkpoint tree (block ids, tiers, titles). " +
-  "2) Pass `query` to fuzzy-search compressed transcripts and summaries (optionally scoped by `block` and `limit`). " +
-  "3) Pass `block` (e.g. `b3`) to expand its child summaries (`depth`) or original messages (`full: true`, optional `offset` & `limit`). " +
-  "NEVER query or read `opencode.db` directly — always use `search_context`."
+  "1) No args: checkpoint tree (block ids, tiers, titles). " +
+  "2) `query`: fuzzy-search compressed transcripts & summaries (default newest-first; optional `block`, `offset`, `limit`, `sort`: newest|relevance, `charOffset`). " +
+  "3) `block` (e.g. `b3`): expand child summaries (`depth`) or original messages (`full: true`, paginated via `offset`, `limit`, `charOffset`). " +
+  "Follow `nextOffset`/`nextCharOffset` across calls to read complete records. NEVER read `opencode.db` directly."
 
 const SearchContextInput = Schema.Struct({
   query: Schema.optional(Schema.String),
@@ -36,13 +37,17 @@ const SearchContextInput = Schema.Struct({
   full: Schema.optional(Schema.Boolean),
   offset: Schema.optional(Schema.Number),
   limit: Schema.optional(Schema.Number),
+  charOffset: Schema.optional(Schema.Number),
+  sort: Schema.optional(Schema.String),
 })
 
 const SearchContextOutput = Schema.Struct({
-  inline: Schema.optional(Schema.String),
   path: Schema.optional(Schema.String),
   tokens: Schema.optional(Schema.Number),
   matches: Schema.optional(Schema.Number),
+  total: Schema.optional(Schema.Number),
+  nextOffset: Schema.optional(Schema.Number),
+  nextCharOffset: Schema.optional(Schema.Number),
   error: Schema.optional(Schema.String),
   code: Schema.optional(Schema.String),
   at: Schema.optional(Schema.String),
@@ -168,6 +173,82 @@ function formatStoredMessages(blockID: string, messages: readonly StoredMessage[
   return lines.join("\n\n")
 }
 
+/** 按字符窗口无损分页（绝不硬截断，允许模型通过 charOffset 读完 100% 内容）。 */
+async function deliverPaginatedText(params: {
+  readonly body: string
+  readonly header?: string
+  readonly sessionID: string
+  readonly tag: string
+  readonly inlineMax: number
+  readonly tempCap: number
+  readonly charOffset: number
+  readonly explicitCharOffset: boolean
+  readonly showTokens: boolean
+  readonly extraOutput?: {
+    readonly matches?: number
+    readonly total?: number
+    readonly nextOffset?: number
+  }
+}): Promise<{
+  readonly output: {
+    readonly path?: string
+    readonly tokens?: number
+    readonly matches?: number
+    readonly total?: number
+    readonly nextOffset?: number
+    readonly nextCharOffset?: number
+  }
+  readonly content: string
+}> {
+  const { body, header, sessionID, tag, inlineMax, tempCap, charOffset, explicitCharOffset, showTokens, extraOutput } = params
+  const tokens = showTokens ? countText(body) : undefined
+
+  // 显式传了 charOffset，或内容超 inlineMax 时：
+  // 1) 未显式传 charOffset 且超出 inlineMax → 先写完整临时文件并同时给出第一页无损窗口，
+  //    模型既可以用 read 读完整文件，也可以直接传 charOffset 翻下一页！
+  if (explicitCharOffset || body.length > inlineMax) {
+    const safeStart = Math.min(charOffset, body.length)
+    const slice = body.slice(safeStart, safeStart + inlineMax)
+    const nextCharOffset = safeStart + slice.length < body.length ? safeStart + slice.length : undefined
+
+    let tempPath: string | undefined
+    if (!explicitCharOffset && body.length > inlineMax) {
+      try {
+        tempPath = await createTempFileStore({ cap: tempCap }).writeText(sessionID, tag, body, tempCap)
+      } catch {
+        tempPath = undefined
+      }
+    }
+
+    const footerParts: string[] = []
+    if (nextCharOffset !== undefined) {
+      footerParts.push(`next: charOffset=${nextCharOffset.toString()} (${(safeStart + slice.length).toString()}/${body.length.toString()} chars)`)
+    }
+    if (tempPath !== undefined) {
+      footerParts.push(`written to: ${tempPath}`)
+    }
+    const prefix = header !== undefined && explicitCharOffset ? `${header}\n` : ""
+    const footer = footerParts.length > 0 ? `\n\n[${footerParts.join(" · ")}]` : ""
+    return {
+      output: {
+        ...(extraOutput ?? {}),
+        ...(tempPath === undefined ? {} : { path: tempPath }),
+        ...(tokens === undefined ? {} : { tokens }),
+        ...(nextCharOffset === undefined ? {} : { nextCharOffset }),
+      },
+      content: `${prefix}${slice}${footer}`,
+    }
+  }
+
+  return {
+    output: {
+      ...(extraOutput ?? {}),
+      ...(tokens === undefined ? {} : { tokens }),
+    },
+    content: body,
+  }
+}
+
 export interface SearchContextOptions {
   readonly db?: TranscriptSearchDb
   readonly inlineMax?: number
@@ -186,16 +267,20 @@ export async function executeSearchContext(
     readonly full?: boolean | undefined
     readonly offset?: number | undefined
     readonly limit?: number | undefined
+    readonly charOffset?: number | undefined
+    readonly sort?: string | undefined
   },
   ctx: Plugin.Context,
   sessionID: string,
   options: SearchContextOptions = {},
 ): Promise<{
   readonly output: {
-    readonly inline?: string
     readonly path?: string
     readonly tokens?: number
     readonly matches?: number
+    readonly total?: number
+    readonly nextOffset?: number
+    readonly nextCharOffset?: number
     readonly error?: string
     readonly code?: string
     readonly at?: string
@@ -219,105 +304,112 @@ export async function executeSearchContext(
     const base = value !== undefined && Number.isFinite(value) ? Math.floor(value) : fallback
     return Math.min(max, Math.max(min, base))
   }
+  const explicitCharOffset = input.charOffset !== undefined && Number.isFinite(input.charOffset) && input.charOffset > 0
+  const charOffset = finiteInt(input.charOffset, 0, 0, Number.MAX_SAFE_INTEGER)
 
-  // 模式 2：关键词模糊检索（SQLite FTS5 原文 + 内存摘要块兜底）
+  // 模式 2：关键词模糊检索（默认从新到旧，支持 offset/limit/charOffset 无损翻页）
   if (query !== undefined && query.length > 0) {
-    const limit = finiteInt(input.limit, 12, 1, 30)
+    const offset = finiteInt(input.offset, 0, 0, Number.MAX_SAFE_INTEGER)
+    const limit = finiteInt(input.limit, 12, 1, 50)
+    const sort = input.sort === "relevance" ? "relevance" : "newest"
+
     let dbHits: ReturnType<TranscriptSearchDb["search"]> = []
+    let dbTotal = 0
     try {
       const db = options.db ?? (await getSharedTranscriptDb())
-      dbHits = db.search(sessionID, query, {
-        ...(block !== undefined && block.length > 0 ? { blockID: block } : {}),
-        limit,
-      })
+      const blockFilter = block !== undefined && block.length > 0 ? { blockID: block } : {}
+      dbTotal = db.countSearch(sessionID, query, blockFilter)
+      if (offset < dbTotal) {
+        dbHits = db.search(sessionID, query, {
+          ...blockFilter,
+          limit,
+          offset,
+          sort,
+        })
+      }
     } catch {
       // SQLite 不可用或损坏时优雅降级到摘要检索，绝不崩溃整个工具
     }
 
-    // 同步检索当前会话的摘要块标题/正文，哪怕某块原文已丢失或还在迁移中也能命中摘要。
+    // 同步检索当前会话的摘要块标题/正文（按 order 从新到旧），哪怕原文在迁移中或 SQLite 故障也能命中
     const state = await loadState(ctx.storage, sessionID)
     const lower = query.toLowerCase()
-    const summaryHits: string[] = []
-    for (const item of state.blocks) {
+    const allSummaryHits: string[] = []
+    const blocksNewestFirst = [...state.blocks].sort((a, b) => b.order - a.order)
+    for (const item of blocksNewestFirst) {
       if (block !== undefined && block.length > 0 && item.id !== block) continue
       const text = `${item.summary.title}\n${JSON.stringify(item.summary)}`
       if (text.toLowerCase().includes(lower)) {
-        summaryHits.push(`- [summary ${item.id} T${item.tier.toString()}] ${item.summary.title}`)
+        allSummaryHits.push(`- [summary ${item.id} T${item.tier.toString()}] ${item.summary.title}`)
       }
+    }
+
+    // 摘要命中仅在第 1 页（offset=0）或纯摘要降级翻页时输出，避免每页重复浪费 token
+    const summaryOffset = dbTotal === 0 ? offset : 0
+    const summaryPage =
+      dbTotal === 0
+        ? allSummaryHits.slice(summaryOffset, summaryOffset + limit)
+        : offset === 0
+          ? allSummaryHits.slice(0, limit)
+          : []
+
+    const total = dbTotal > 0 ? dbTotal : allSummaryHits.length
+    const returned = dbTotal > 0 ? dbHits.length : summaryPage.length
+
+    if (total === 0 && summaryPage.length === 0) {
+      return { output: { matches: 0, total: 0 }, content: "No matches." }
     }
 
     const lines: string[] = []
     if (dbHits.length > 0) {
-      lines.push(`Transcript matches (${dbHits.length.toString()}):`)
+      const rangeStart = offset + 1
+      const rangeEnd = offset + dbHits.length
+      lines.push(`Transcript (${rangeStart.toString()}-${rangeEnd.toString()}/${dbTotal.toString()}):`)
       for (const hit of dbHits) {
         lines.push(`- ${hit.blockID}#${hit.msgIndex.toString()} (${hit.role}): ${hit.snippet}`)
       }
     }
-    if (summaryHits.length > 0) {
+    if (summaryPage.length > 0) {
       if (lines.length > 0) lines.push("")
-      lines.push(`Summary matches (${summaryHits.length.toString()}):`)
-      lines.push(...summaryHits.slice(0, limit))
+      lines.push(`Summary (${summaryPage.length.toString()}/${allSummaryHits.length.toString()}):`)
+      lines.push(...summaryPage)
     }
 
-    const totalMatches = dbHits.length + summaryHits.length
-    if (totalMatches === 0) {
-      const displayQuery = query.length > 80 ? `${query.slice(0, 80)}…` : query
-      const msg = `No matches for "${displayQuery}" in compressed history.`
-      return { output: { matches: 0 }, content: msg }
+    const nextOffset = offset + returned < total ? offset + returned : undefined
+    if (nextOffset !== undefined) {
+      lines.push(`next: offset=${nextOffset.toString()} (${(offset + returned).toString()}/${total.toString()})`)
     }
 
-    const body = lines.join("\n")
-    const tokens = showTokens ? countText(body) : undefined
-    if (body.length > inlineMax) {
-      try {
-        const tempPath = await createTempFileStore({ cap: tempCap }).writeText(
-          sessionID,
-          block ?? "search",
-          body,
-          tempCap,
-        )
-        const preview = `${body.slice(0, Math.min(inlineMax, 2000))}\n\n... (full ${totalMatches.toString()} matches written to ${tempPath})`
-        return {
-          output: {
-            path: tempPath,
-            matches: totalMatches,
-            ...(tokens === undefined ? {} : { tokens }),
-          },
-          content: preview,
-        }
-      } catch {
-        const preview = `${body.slice(0, Math.min(inlineMax, 2000))}\n\n... (truncated ${totalMatches.toString()} matches; temp file write unavailable)`
-        return {
-          output: {
-            matches: totalMatches,
-            ...(tokens === undefined ? {} : { tokens }),
-          },
-          content: preview,
-        }
-      }
-    }
-    return {
-      output: {
-        matches: totalMatches,
-        ...(tokens === undefined ? {} : { tokens }),
+    return deliverPaginatedText({
+      body: lines.join("\n"),
+      sessionID,
+      tag: block ?? "search",
+      inlineMax,
+      tempCap,
+      charOffset,
+      explicitCharOffset,
+      showTokens,
+      extraOutput: {
+        matches: returned,
+        total,
+        ...(nextOffset === undefined ? {} : { nextOffset }),
       },
-      content: body,
-    }
+    })
   }
 
-  // 模式 1：无参数 → 返回压缩块树概览
+  // 模式 1：无参数 → 返回压缩块树概览（绝不在 output.inline 重复塞一份浪费 token）
   if (block === undefined || block.length === 0) {
     const state = await loadState(ctx.storage, sessionID)
     const tree = renderContextTree(state, showTokens)
-    const text = tree ?? "No compressed checkpoints in this session."
+    const text = tree ?? "No compressed checkpoints."
     return {
-      output: { inline: text },
+      output: {},
       content: text,
     }
   }
 
-  // 模式 3A：传了 block + offset/limit（且请求原文范围展开）→ 优先走独立 SQLite 搜索库按范围读取
-  if (input.full === true && (input.offset !== undefined || input.limit !== undefined)) {
+  // 模式 3A：传了 block + full:true + offset/limit/charOffset → 优先走独立 SQLite 搜索库无损分页读取
+  if (input.full === true && (input.offset !== undefined || input.limit !== undefined || explicitCharOffset)) {
     try {
       const db = options.db ?? (await getSharedTranscriptDb())
       if (db.hasBlock(sessionID, block)) {
@@ -325,30 +417,31 @@ export async function executeSearchContext(
         const limit = finiteInt(input.limit, 30, 1, 200)
         const total = db.countBlockMessages(sessionID, block)
         const slice = db.loadBlockMessages(sessionID, block, { offset, limit })
-        const header = `${block} messages ${offset.toString()}..${(offset + slice.length - 1).toString()} of ${total.toString()}`
-        const body = slice.length === 0 ? `${block}: no messages in range (total ${total.toString()})` : `${header}\n\n${formatStoredMessages(block, slice, offset)}`
-        const tokens = showTokens ? countText(body) : undefined
-        if (body.length > inlineMax) {
-          try {
-            const tempPath = await createTempFileStore({ cap: tempCap }).writeText(sessionID, block, body, tempCap)
-            return {
-              output: {
-                path: tempPath,
-                ...(tokens === undefined ? {} : { tokens }),
-              },
-              content: `${header}\nOutput exceeded inline limit (${inlineMax.toString()} chars); written to: ${tempPath}`,
-            }
-          } catch {
-            return {
-              output: { ...(tokens === undefined ? {} : { tokens }) },
-              content: `${body.slice(0, Math.min(inlineMax, 2000))}\n\n... (truncated; temp file write unavailable)`,
-            }
-          }
+        const end = slice.length === 0 ? offset : offset + slice.length - 1
+        const header = `${block} messages ${offset.toString()}..${end.toString()} of ${total.toString()}`
+        const nextOffset = offset + slice.length < total ? offset + slice.length : undefined
+        const bodyParts =
+          slice.length === 0
+            ? [`${block}: no messages in range (total ${total.toString()})`]
+            : [header, "", formatStoredMessages(block, slice, offset)]
+        if (nextOffset !== undefined) {
+          bodyParts.push("", `next: offset=${nextOffset.toString()} (${(offset + slice.length).toString()}/${total.toString()})`)
         }
-        return {
-          output: { ...(tokens === undefined ? {} : { tokens }) },
-          content: body,
-        }
+        return await deliverPaginatedText({
+          body: bodyParts.join("\n"),
+          header,
+          sessionID,
+          tag: block,
+          inlineMax,
+          tempCap,
+          charOffset,
+          explicitCharOffset,
+          showTokens,
+          extraOutput: {
+            total,
+            ...(nextOffset === undefined ? {} : { nextOffset }),
+          },
+        })
       }
     } catch {
       // SQLite 异常时回退到模式 3B（兼容旧 KV）

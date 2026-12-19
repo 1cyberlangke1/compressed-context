@@ -232,7 +232,7 @@ describe("独立低内存 SQLite FTS5 搜索库、后台迁移与 search_context
 
     expect(db.search("ses_fts_edge", "react router").length).toBe(1)
     expect(() => db.search("ses_fts_edge", 'NOT "OR" * ^ : - NEAR/3')).not.toThrow()
-    expect(() => db.search("ses_fts_edge", "foo bar")).not.toThrow()
+    expect(() => db.search("ses_fts_edge", "foo\0bar")).not.toThrow()
     const hugeRes = await executeSearchContext({ query: "z".repeat(50_000), limit: Number.NaN }, ctx, "ses_fts_edge", { db })
     expect(hugeRes.output.matches).toBe(0)
     expect(hugeRes.content.length).toBeLessThan(200)
@@ -282,13 +282,16 @@ describe("独立低内存 SQLite FTS5 搜索库、后台迁移与 search_context
       countBlockMessages: () => 0,
       loadBlockMessages: () => [],
       search: () => { throw new Error("SQLITE_IOERR") },
+      countSearch: () => {
+        throw new Error("SQLITE_CORRUPT: simulated failure")
+      },
       deleteSession: () => undefined,
       close: () => undefined,
     }
     const ctx = { storage } as unknown as Plugin.Context
     const res = await executeSearchContext({ query: "容灾降级", limit: 5 }, ctx, "ses_deg", { db: brokenDb })
     expect(res.output.matches).toBe(1)
-    expect(res.content).toContain("Summary matches")
+    expect(res.content).toContain("Summary (")
     expect(res.content).toContain("容灾降级测试摘要")
   })
 
@@ -360,5 +363,120 @@ describe("独立低内存 SQLite FTS5 搜索库、后台迁移与 search_context
       if (prevXdg !== undefined) process.env["XDG_DATA_HOME"] = prevXdg
       if (prevHome !== undefined) process.env["HOME"] = prevHome
     }
+  })
+
+  it("默认从新到旧排序 + 无损翻页（offset/limit/total/nextOffset + charOffset）+ 树模式不重复塞 output.inline", async () => {
+    const db = await openTranscriptSearchDb(":memory:")
+    openDbs.push(db)
+    const storage = createScanMemoryStorage()
+    const ctx = { storage } as unknown as Plugin.Context
+
+    // 写入 b1(旧) 与 b2(新)，共 5 条都包含关键字 "部署流水线"
+    db.saveBlock("ses_page", { id: "b1", fromId: "m0", toId: "m1" }, [
+      { id: "m0", role: "user", content: [{ type: "text", text: "部署流水线 v1 最老方案" }] },
+      { id: "m1", role: "assistant", content: [{ type: "text", text: "部署流水线 v2 次老方案" }] },
+    ])
+    db.saveBlock("ses_page", { id: "b2", fromId: "m2", toId: "m4" }, [
+      { id: "m2", role: "user", content: [{ type: "text", text: "部署流水线 v3 中间方案" }] },
+      { id: "m3", role: "assistant", content: [{ type: "text", text: "部署流水线 v4 较新方案" }] },
+      { id: "m4", role: "user", content: [{ type: "text", text: "部署流水线 v5 最新定稿" }] },
+    ])
+    await saveState(storage, "ses_page", {
+      blocks: [
+        {
+          id: "b1",
+          tier: 1,
+          height: 1,
+          summary: {
+            title: "旧版部署流水线",
+            goal: "v1",
+            constraints: [],
+            decisions: [],
+            progress: { completed: [], active: [], blocked: [] },
+            open_items: [],
+            files: [],
+            facts: [],
+          },
+          fromId: "m0",
+          toId: "m1",
+          sourceTokens: 100,
+          summaryTokens: 20,
+          at: 1000,
+          order: 1,
+        },
+        {
+          id: "b2",
+          tier: 1,
+          height: 1,
+          summary: {
+            title: "新版部署流水线",
+            goal: "v5",
+            constraints: [],
+            decisions: [],
+            progress: { completed: [], active: [], blocked: [] },
+            open_items: [],
+            files: [],
+            facts: [],
+          },
+          fromId: "m2",
+          toId: "m4",
+          sourceTokens: 100,
+          summaryTokens: 20,
+          at: 2000,
+          order: 2,
+        },
+      ],
+      attempts: 0,
+    })
+
+    // 1. 树概览不重复塞 output.inline，节省 token
+    const tree = await executeSearchContext({}, ctx, "ses_page", { db })
+    expect((tree.output as Record<string, unknown>)["inline"]).toBeUndefined()
+    expect(tree.content).toContain("b1:T1")
+    expect(tree.content).toContain("b2:T1")
+
+    // 2. 默认从新到旧排序，并通过多轮 offset 翻页无损拿全全部 5 条
+    const collected: string[] = []
+    let offset = 0
+    for (;;) {
+      const page = await executeSearchContext({ query: "部署流水线", limit: 2, offset }, ctx, "ses_page", { db })
+      expect(page.output.total).toBe(5)
+      for (const line of page.content.split("\n")) {
+        if (line.startsWith("- b")) collected.push(line)
+      }
+      if (page.output.nextOffset === undefined) break
+      offset = page.output.nextOffset
+    }
+    expect(collected).toHaveLength(5)
+    expect(collected[0]).toContain("b2#2") // 最新 v5 排第一
+    expect(collected[1]).toContain("b2#1") // v4 排第二
+    expect(collected[4]).toContain("b1#0") // 最老 v1 排最后
+
+    // 3. 超长单条原文绝不硬截断：通过 charOffset 多次调用拼接可 100% 还原完整内容
+    const longMarkerTail = "TAIL_MARKER_99999"
+    db.saveBlock("ses_long", { id: "b1", fromId: "l0", toId: "l0" }, [
+      { id: "l0", role: "user", content: [{ type: "text", text: `${"A".repeat(400)}MIDDLE${"B".repeat(400)}${longMarkerTail}` }] },
+    ])
+    let charOffset = 0
+    let rebuilt = ""
+    let hops = 0
+    for (;;) {
+      hops += 1
+      const chunk = await executeSearchContext(
+        { block: "b1", full: true, offset: 0, limit: 1, charOffset },
+        ctx,
+        "ses_long",
+        { db, inlineMax: 300 },
+      )
+      // 去掉末尾的分页提示行，验证内容窗口连续拼接后完整包含首尾
+      const bodyOnly = chunk.content.split("\n\n[next:")[0] ?? chunk.content
+      rebuilt += bodyOnly
+      if (chunk.output.nextCharOffset === undefined) break
+      charOffset = chunk.output.nextCharOffset
+      if (hops > 10) throw new Error("too many charOffset hops")
+    }
+    expect(hops).toBeGreaterThanOrEqual(3)
+    expect(rebuilt).toContain("MIDDLE")
+    expect(rebuilt).toContain(longMarkerTail)
   })
 })

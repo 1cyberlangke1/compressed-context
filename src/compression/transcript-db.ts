@@ -51,12 +51,23 @@ export interface TranscriptSearchDb {
   ): readonly StoredMessage[]
   /** 统计指定块已入库的消息条数。 */
   countBlockMessages(sessionID: string, blockID: string): number
-  /** 在指定会话内按关键词模糊检索（中英文均支持）。 */
+  /** 在指定会话内按关键词模糊检索（中英文均支持，默认从新到旧排序并支持翻页）。 */
   search(
     sessionID: string,
     query: string,
-    options?: { readonly blockID?: string; readonly limit?: number },
+    options?: {
+      readonly blockID?: string
+      readonly limit?: number
+      readonly offset?: number
+      readonly sort?: "newest" | "relevance"
+    },
   ): readonly TranscriptSearchHit[]
+  /** 统计指定会话/块内命中关键词的消息总数（用于无损翻页）。 */
+  countSearch(
+    sessionID: string,
+    query: string,
+    options?: { readonly blockID?: string },
+  ): number
   /** 删除整个会话的全部索引与原文并执行增量回收。 */
   deleteSession(sessionID: string): void
   /** 关闭数据库连接。 */
@@ -345,10 +356,16 @@ export async function openTranscriptSearchDb(dbPath: string): Promise<Transcript
     selectMessagesSlice,
     deleteSessionMsgs,
     deleteSessionBlocks,
-    searchFtsSession,
-    searchFtsBlock,
+    searchFtsSessionNewest,
+    searchFtsBlockNewest,
+    searchFtsSessionRel,
+    searchFtsBlockRel,
+    countFtsSession,
+    countFtsBlock,
     searchLikeSession,
     searchLikeBlock,
+    countLikeSession,
+    countLikeBlock,
   } = statements
   const onFatalError = (error: unknown): void => {
     if (isFatalSqliteError(error)) {
@@ -366,10 +383,16 @@ export async function openTranscriptSearchDb(dbPath: string): Promise<Transcript
     selectMessagesSlice,
     deleteSessionMsgs,
     deleteSessionBlocks,
-    searchFtsSession,
-    searchFtsBlock,
+    searchFtsSessionNewest,
+    searchFtsBlockNewest,
+    searchFtsSessionRel,
+    searchFtsBlockRel,
+    countFtsSession,
+    countFtsBlock,
     searchLikeSession,
     searchLikeBlock,
+    countLikeSession,
+    countLikeBlock,
   }, onFatalError)
 }
 
@@ -405,7 +428,7 @@ function prepareStatements(db: SqliteDatabase) {
   const deleteSessionMsgs = db.prepare("DELETE FROM transcript_messages WHERE session_id = ?")
   const deleteSessionBlocks = db.prepare("DELETE FROM transcript_blocks WHERE session_id = ?")
 
-  const searchFtsSession = db.supportsFts5Trigram
+  const searchFtsSessionNewest = db.supportsFts5Trigram
     ? db.prepare(`
         SELECT m.session_id, m.block_id, m.msg_index, m.msg_id, m.role,
                snippet(transcript_fts, 0, '[', ']', '…', 24) AS snippet,
@@ -413,12 +436,12 @@ function prepareStatements(db: SqliteDatabase) {
         FROM transcript_fts
         JOIN transcript_messages m ON m.id = transcript_fts.rowid
         WHERE transcript_fts MATCH ? AND m.session_id = ?
-        ORDER BY score ASC, m.msg_index ASC
-        LIMIT ?
+        ORDER BY m.id DESC
+        LIMIT ? OFFSET ?
       `)
     : undefined
 
-  const searchFtsBlock = db.supportsFts5Trigram
+  const searchFtsBlockNewest = db.supportsFts5Trigram
     ? db.prepare(`
         SELECT m.session_id, m.block_id, m.msg_index, m.msg_id, m.role,
                snippet(transcript_fts, 0, '[', ']', '…', 24) AS snippet,
@@ -426,8 +449,52 @@ function prepareStatements(db: SqliteDatabase) {
         FROM transcript_fts
         JOIN transcript_messages m ON m.id = transcript_fts.rowid
         WHERE transcript_fts MATCH ? AND m.session_id = ? AND m.block_id = ?
-        ORDER BY score ASC, m.msg_index ASC
-        LIMIT ?
+        ORDER BY m.id DESC
+        LIMIT ? OFFSET ?
+      `)
+    : undefined
+
+  const searchFtsSessionRel = db.supportsFts5Trigram
+    ? db.prepare(`
+        SELECT m.session_id, m.block_id, m.msg_index, m.msg_id, m.role,
+               snippet(transcript_fts, 0, '[', ']', '…', 24) AS snippet,
+               bm25(transcript_fts) AS score
+        FROM transcript_fts
+        JOIN transcript_messages m ON m.id = transcript_fts.rowid
+        WHERE transcript_fts MATCH ? AND m.session_id = ?
+        ORDER BY score ASC, m.id DESC
+        LIMIT ? OFFSET ?
+      `)
+    : undefined
+
+  const searchFtsBlockRel = db.supportsFts5Trigram
+    ? db.prepare(`
+        SELECT m.session_id, m.block_id, m.msg_index, m.msg_id, m.role,
+               snippet(transcript_fts, 0, '[', ']', '…', 24) AS snippet,
+               bm25(transcript_fts) AS score
+        FROM transcript_fts
+        JOIN transcript_messages m ON m.id = transcript_fts.rowid
+        WHERE transcript_fts MATCH ? AND m.session_id = ? AND m.block_id = ?
+        ORDER BY score ASC, m.id DESC
+        LIMIT ? OFFSET ?
+      `)
+    : undefined
+
+  const countFtsSession = db.supportsFts5Trigram
+    ? db.prepare(`
+        SELECT COUNT(*) AS cnt
+        FROM transcript_fts
+        JOIN transcript_messages m ON m.id = transcript_fts.rowid
+        WHERE transcript_fts MATCH ? AND m.session_id = ?
+      `)
+    : undefined
+
+  const countFtsBlock = db.supportsFts5Trigram
+    ? db.prepare(`
+        SELECT COUNT(*) AS cnt
+        FROM transcript_fts
+        JOIN transcript_messages m ON m.id = transcript_fts.rowid
+        WHERE transcript_fts MATCH ? AND m.session_id = ? AND m.block_id = ?
       `)
     : undefined
 
@@ -435,15 +502,25 @@ function prepareStatements(db: SqliteDatabase) {
     SELECT session_id, block_id, msg_index, msg_id, role, plain_text
     FROM transcript_messages
     WHERE session_id = ? AND plain_text LIKE ? ESCAPE '\\'
-    ORDER BY msg_index ASC
-    LIMIT ?
+    ORDER BY id DESC
+    LIMIT ? OFFSET ?
   `)
   const searchLikeBlock = db.prepare(`
     SELECT session_id, block_id, msg_index, msg_id, role, plain_text
     FROM transcript_messages
     WHERE session_id = ? AND block_id = ? AND plain_text LIKE ? ESCAPE '\\'
-    ORDER BY msg_index ASC
-    LIMIT ?
+    ORDER BY id DESC
+    LIMIT ? OFFSET ?
+  `)
+  const countLikeSession = db.prepare(`
+    SELECT COUNT(*) AS cnt
+    FROM transcript_messages
+    WHERE session_id = ? AND plain_text LIKE ? ESCAPE '\\'
+  `)
+  const countLikeBlock = db.prepare(`
+    SELECT COUNT(*) AS cnt
+    FROM transcript_messages
+    WHERE session_id = ? AND block_id = ? AND plain_text LIKE ? ESCAPE '\\'
   `)
 
   return {
@@ -456,10 +533,16 @@ function prepareStatements(db: SqliteDatabase) {
     selectMessagesSlice,
     deleteSessionMsgs,
     deleteSessionBlocks,
-    searchFtsSession,
-    searchFtsBlock,
+    searchFtsSessionNewest,
+    searchFtsBlockNewest,
+    searchFtsSessionRel,
+    searchFtsBlockRel,
+    countFtsSession,
+    countFtsBlock,
     searchLikeSession,
     searchLikeBlock,
+    countLikeSession,
+    countLikeBlock,
   }
 }
 
@@ -479,10 +562,16 @@ function buildTranscriptDbFacade(
     selectMessagesSlice,
     deleteSessionMsgs,
     deleteSessionBlocks,
-    searchFtsSession,
-    searchFtsBlock,
+    searchFtsSessionNewest,
+    searchFtsBlockNewest,
+    searchFtsSessionRel,
+    searchFtsBlockRel,
+    countFtsSession,
+    countFtsBlock,
     searchLikeSession,
     searchLikeBlock,
+    countLikeSession,
+    countLikeBlock,
   } = stmts
 
   return {
@@ -584,13 +673,17 @@ function buildTranscriptDbFacade(
       const trimmed = sanitizeQuery(query)
       if (trimmed.length === 0) return []
       const limit = clampFiniteInt(options?.limit, 12, 1, 50)
+      const offset = clampFiniteInt(options?.offset, 0, 0, Number.MAX_SAFE_INTEGER)
+      const sort = options?.sort === "relevance" ? "relevance" : "newest"
       const blockID = options?.blockID?.trim()
 
       // FTS5 trigram 需要至少 3 个字符；短于 3 个字符（如 "缓存"、"AI"）自动走 LIKE 精确子串匹配！
+      const ftsSessionStmt = sort === "relevance" ? searchFtsSessionRel : searchFtsSessionNewest
+      const ftsBlockStmt = sort === "relevance" ? searchFtsBlockRel : searchFtsBlockNewest
       const canUseTrigram =
         db.supportsFts5Trigram &&
-        searchFtsSession !== undefined &&
-        searchFtsBlock !== undefined &&
+        ftsSessionStmt !== undefined &&
+        ftsBlockStmt !== undefined &&
         Array.from(trimmed).length >= 3
 
       if (canUseTrigram) {
@@ -598,8 +691,8 @@ function buildTranscriptDbFacade(
           const matchExpr = escapeFts5Query(trimmed)
           const rows = (
             blockID !== undefined && blockID.length > 0
-              ? searchFtsBlock.all(matchExpr, sessionID, blockID, limit)
-              : searchFtsSession.all(matchExpr, sessionID, limit)
+              ? ftsBlockStmt.all(matchExpr, sessionID, blockID, limit, offset)
+              : ftsSessionStmt.all(matchExpr, sessionID, limit, offset)
           ) as unknown as readonly {
             readonly session_id: string
             readonly block_id: string
@@ -628,8 +721,8 @@ function buildTranscriptDbFacade(
         const pattern = escapeLikePattern(trimmed)
         const rows = (
           blockID !== undefined && blockID.length > 0
-            ? searchLikeBlock.all(sessionID, blockID, pattern, limit)
-            : searchLikeSession.all(sessionID, pattern, limit)
+            ? searchLikeBlock.all(sessionID, blockID, pattern, limit, offset)
+            : searchLikeSession.all(sessionID, pattern, limit, offset)
         ) as unknown as readonly {
           readonly session_id: string
           readonly block_id: string
@@ -650,6 +743,41 @@ function buildTranscriptDbFacade(
       } catch (error) {
         onFatalError(error)
         return []
+      }
+    },
+    countSearch(sessionID, query, options) {
+      const trimmed = sanitizeQuery(query)
+      if (trimmed.length === 0) return 0
+      const blockID = options?.blockID?.trim()
+      const canUseTrigram =
+        db.supportsFts5Trigram &&
+        countFtsSession !== undefined &&
+        countFtsBlock !== undefined &&
+        Array.from(trimmed).length >= 3
+      if (canUseTrigram) {
+        try {
+          const matchExpr = escapeFts5Query(trimmed)
+          const row =
+            blockID !== undefined && blockID.length > 0
+              ? countFtsBlock.get(matchExpr, sessionID, blockID)
+              : countFtsSession.get(matchExpr, sessionID)
+          const cnt = row?.["cnt"]
+          return typeof cnt === "number" ? cnt : 0
+        } catch (error) {
+          onFatalError(error)
+        }
+      }
+      try {
+        const pattern = escapeLikePattern(trimmed)
+        const row =
+          blockID !== undefined && blockID.length > 0
+            ? countLikeBlock.get(sessionID, blockID, pattern)
+            : countLikeSession.get(sessionID, pattern)
+        const cnt = row?.["cnt"]
+        return typeof cnt === "number" ? cnt : 0
+      } catch (error) {
+        onFatalError(error)
+        return 0
       }
     },
     deleteSession(sessionID) {

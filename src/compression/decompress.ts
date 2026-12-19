@@ -71,7 +71,7 @@ function decompressError(
   return {
     status: "error",
     message: summary,
-    diagnostic: diagnostic({ tool: "decompress", code, summary, ...(extra ?? {}) }),
+    diagnostic: diagnostic({ tool: "search_context", code, summary, ...(extra ?? {}) }),
   }
 }
 
@@ -206,7 +206,7 @@ export async function resolveDecompress(
       at: "input.block",
       expected: "a block id string",
       got: raw === undefined ? "undefined" : JSON.stringify(raw),
-      fix: "call checkpoint_tree first and pass one of its ids, e.g. { \"block\": \"b3\" }",
+      fix: "call search_context with no arguments first and pass one of its block ids, e.g. { \"block\": \"b3\" }",
     })
   }
   const blockId = raw.trim()
@@ -233,7 +233,7 @@ export async function resolveDecompress(
       at: `state.blocks["${blockId}"]`,
       expected: "at least one compressed block in this session",
       got: "0 blocks",
-      fix: "run compress first, then call decompress with a block id",
+      fix: "run compress first, then call search_context with a block id",
     })
   }
 
@@ -244,7 +244,7 @@ export async function resolveDecompress(
       at: `state.blocks["${blockId}"]`,
       expected: `an existing id, e.g. ${state.blocks[0]?.id ?? "b1"}`,
       got: `"${blockId}" not in [${state.blocks.map((b) => b.id).join(", ")}]`,
-      fix: "call checkpoint_tree and copy a real block id",
+      fix: "call search_context with no arguments and copy a real block id",
     })
   }
 
