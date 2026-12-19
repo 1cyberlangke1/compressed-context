@@ -33,15 +33,19 @@ describe("语言文件", () => {
     }
   })
 
-  it("设置项标题用与侧栏相同的 emoji 前缀", () => {
+  it("设置项标题不含前导 emoji，侧栏与突变图例包含对应图标", () => {
     for (const messages of [zh, en]) {
       const icons = messages.modelPanel.icons
-      expect(messages.settings.threshold.startsWith(icons.threshold)).toBe(true)
-      expect(messages.settings.nudgeGrowth.startsWith(icons.nudge)).toBe(true)
-      expect(messages.settings.summaryBlockPercent.startsWith(icons.block)).toBe(true)
-      expect(messages.settings.summaryTotalPercent.startsWith(icons.total)).toBe(true)
-      expect(messages.settings.limit.startsWith(icons.window)).toBe(true)
-      expect(messages.settings.recentT1Blocks.startsWith(icons.recent)).toBe(true)
+      expect(messages.settings.threshold.startsWith(icons.threshold)).toBe(false)
+      expect(messages.settings.nudgeGrowth.startsWith(icons.nudge)).toBe(false)
+      expect(messages.settings.summaryBlockPercent.startsWith(icons.block)).toBe(false)
+      expect(messages.settings.summaryTotalPercent.startsWith(icons.total)).toBe(false)
+      expect(messages.settings.limit.startsWith(icons.window)).toBe(false)
+      expect(messages.settings.recentT1Blocks.startsWith(icons.recent)).toBe(false)
+      expect(messages.settings.sidebarLegend).toContain(icons.window)
+      expect(messages.settings.sidebarLegend).toContain(icons.threshold)
+      expect(messages.settings.dropsLegend).toContain(messages.drops.causeIcon.system)
+      expect(messages.settings.dropsLegend).toContain(messages.drops.causeIcon.tools)
     }
   })
 })

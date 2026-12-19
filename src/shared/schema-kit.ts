@@ -21,14 +21,25 @@ export type SettingKind = "boolean" | "int" | "percent" | "number" | "enum" | "c
 /** 数值取整方式：整数、保留一位小数的百分比、或原样保留。 */
 export type SettingRounding = "round" | "percent1" | "identity"
 
+/** 设置面板三大功能域分页（单一事实源，供 schema 与 TUI 共用）。 */
+export const SETTINGS_GROUPS = ["compression", "summary", "panel"] as const
+
+/** 设置面板分页标识。 */
+export type SettingsGroup = (typeof SETTINGS_GROUPS)[number]
+
 /**
  * 一条设置声明（`defineSetting` 的入参完整形）。
  * 输入：声明方填写的字段级配置。
  * 输出：`SettingDef`。
  * 预期：迁移钩子 `migrate` 在归一化前先跑（例如把 `"200k"` 变成数字），
- *       严格解析不跑迁移、仍拒绝原始文本形态。
+ *       严格解析不跑迁移、仍拒绝原始文本形态；`A` 保留字面量动作名以实现 TUI 编译期穷举。
  */
-export interface SettingDefinition<K extends string = string, T = unknown, S extends boolean = boolean> {
+export interface SettingDefinition<
+  K extends string = string,
+  T = unknown,
+  S extends boolean = boolean,
+  A extends string | undefined = string | undefined,
+> {
   readonly key: K
   readonly kind: SettingKind
   readonly defaultValue: T
@@ -36,9 +47,9 @@ export interface SettingDefinition<K extends string = string, T = unknown, S ext
   readonly server: S
   readonly modelOverride: boolean
   /** 设置菜单动作名；无菜单入口的字段为 undefined。 */
-  readonly action: string | undefined
-  /** 设置菜单分组名（defaults/summary/switches/decompress/interface），与 TUI 的 ACTION_GROUPS 对账。 */
-  readonly group: string | undefined
+  readonly action: A
+  /** 设置菜单功能域分页，与 TUI 分页树对账。 */
+  readonly group: SettingsGroup | undefined
   /** 无菜单入口时的原因（纯 UI 状态）；有菜单入口时为 undefined。 */
   readonly uiStateReason: string | undefined
   /** 数值下限；非数值字段为 undefined。 */
@@ -56,8 +67,12 @@ export interface SettingDefinition<K extends string = string, T = unknown, S ext
 }
 
 /** 一条已声明的设置：配置 + 由声明派生的归一化/严格解析/守卫/JSON Schema。 */
-export interface SettingDef<K extends string = string, T = unknown, S extends boolean = boolean>
-  extends SettingDefinition<K, T, S> {
+export interface SettingDef<
+  K extends string = string,
+  T = unknown,
+  S extends boolean = boolean,
+  A extends string | undefined = string | undefined,
+> extends SettingDefinition<K, T, S, A> {
   /** 输入：任意值；输出：合法归一化值，非法/未设置时 undefined（迁移钩子先行）。 */
   readonly normalizeOptional: (value: unknown) => T | undefined
   /** 输入：任意值；输出：归一化值，非法时回退声明的默认值。 */
@@ -185,9 +200,12 @@ function jsonSchemaOf(def: SettingDefinition): JsonSchema {
  * 预期：宽容归一化先跑迁移钩子再按种类合法化；严格解析不跑迁移、原始范围优先；
  *       同一条声明同时服务默认值、归一化、严格解析、守卫与 RPC schema，不再各写一份。
  */
-export function defineSetting<K extends string, T, const S extends boolean>(
-  definition: SettingDefinition<K, T, S>,
-): SettingDef<K, T, S> {
+export function defineSetting<
+  K extends string,
+  T,
+  const S extends boolean,
+  const A extends string | undefined = undefined,
+>(definition: SettingDefinition<K, T, S, A>): SettingDef<K, T, S, A> {
   /** 输入：任意值；输出：宽容归一化值或 undefined。 */
   const normalizeOptional = (value: unknown): T | undefined => {
     const migrated = definition.migrate === undefined ? value : definition.migrate(value)
@@ -248,12 +266,15 @@ export function defineSetting<K extends string, T, const S extends boolean>(
 }
 
 /** 布尔字段声明的选项；见 `defineSetting` 的输入/输出/预期。 */
-export interface BooleanSettingOptions<S extends boolean = false> {
+export interface BooleanSettingOptions<
+  S extends boolean = false,
+  A extends string | undefined = undefined,
+> {
   readonly defaultValue: boolean
   readonly server?: S
   readonly modelOverride?: boolean
-  readonly action?: string
-  readonly group?: string
+  readonly action?: A
+  readonly group?: SettingsGroup
   readonly uiStateReason?: string
 }
 
@@ -262,17 +283,18 @@ export interface BooleanSettingOptions<S extends boolean = false> {
  * 输出：布尔 `SettingDef`。
  * 预期：宽容归一化只接受真布尔，其余回退默认；严格解析只接受真布尔，其余拒绝整份设置。
  */
-export function defineBooleanSetting<K extends string, const S extends boolean = false>(
-  key: K,
-  options: BooleanSettingOptions<S>,
-): SettingDef<K, boolean, S> {
+export function defineBooleanSetting<
+  K extends string,
+  const S extends boolean = false,
+  const A extends string | undefined = undefined,
+>(key: K, options: BooleanSettingOptions<S, A>): SettingDef<K, boolean, S, A> {
   return defineSetting({
     key,
     kind: "boolean",
     defaultValue: options.defaultValue,
     server: options.server ?? (false as S),
     modelOverride: options.modelOverride ?? false,
-    action: options.action,
+    action: options.action as A,
     group: options.group,
     uiStateReason: options.uiStateReason,
     min: undefined,
@@ -286,21 +308,28 @@ export function defineBooleanSetting<K extends string, const S extends boolean =
 }
 
 /** 整数/百分比字段声明的选项；见 `defineSetting` 的输入/输出/预期。 */
-export interface NumericSettingOptions<S extends boolean = false> {
+export interface NumericSettingOptions<
+  S extends boolean = false,
+  A extends string | undefined = undefined,
+> {
   readonly defaultValue: number
   readonly min: number
   readonly max: number
   readonly server?: S
   readonly modelOverride?: boolean
-  readonly action?: string
-  readonly group?: string
+  readonly action?: A
+  readonly group?: SettingsGroup
   readonly uiStateReason?: string
   readonly allowZero?: boolean
   readonly rawRangeCheck?: boolean
 }
 
 /** 整数值声明的结果形状：上下限收窄为必有数字，供默认值模块直接引用。 */
-export type NumericSettingDef<K extends string, S extends boolean> = SettingDef<K, number, S> & {
+export type NumericSettingDef<
+  K extends string,
+  S extends boolean,
+  A extends string | undefined = undefined,
+> = SettingDef<K, number, S, A> & {
   readonly min: number
   readonly max: number
 }
@@ -310,17 +339,18 @@ export type NumericSettingDef<K extends string, S extends boolean> = SettingDef<
  * 输出：整数 `SettingDef`（向下取整到整数）。
  * 预期：宽容归一化先取整再查范围；`rawRangeCheck` 的字段先查原始范围再取整。
  */
-export function defineIntSetting<K extends string, const S extends boolean = false>(
-  key: K,
-  options: NumericSettingOptions<S>,
-): NumericSettingDef<K, S> {
+export function defineIntSetting<
+  K extends string,
+  const S extends boolean = false,
+  const A extends string | undefined = undefined,
+>(key: K, options: NumericSettingOptions<S, A>): NumericSettingDef<K, S, A> {
   return defineSetting({
     key,
     kind: "int",
     defaultValue: options.defaultValue,
     server: options.server ?? (false as S),
     modelOverride: options.modelOverride ?? false,
-    action: options.action,
+    action: options.action as A,
     group: options.group,
     uiStateReason: options.uiStateReason,
     min: options.min,
@@ -330,7 +360,7 @@ export function defineIntSetting<K extends string, const S extends boolean = fal
     rounding: "round",
     values: undefined,
     migrate: undefined,
-  }) as NumericSettingDef<K, S>
+  }) as NumericSettingDef<K, S, A>
 }
 
 /**
@@ -338,17 +368,18 @@ export function defineIntSetting<K extends string, const S extends boolean = fal
  * 输出：百分比 `SettingDef`（保留一位小数）。
  * 预期：宽容归一化先按一位小数取整再查范围；严格解析先查原始范围再取整。
  */
-export function definePercentSetting<K extends string, const S extends boolean = false>(
-  key: K,
-  options: NumericSettingOptions<S>,
-): NumericSettingDef<K, S> {
+export function definePercentSetting<
+  K extends string,
+  const S extends boolean = false,
+  const A extends string | undefined = undefined,
+>(key: K, options: NumericSettingOptions<S, A>): NumericSettingDef<K, S, A> {
   return defineSetting({
     key,
     kind: "percent",
     defaultValue: options.defaultValue,
     server: options.server ?? (false as S),
     modelOverride: options.modelOverride ?? false,
-    action: options.action,
+    action: options.action as A,
     group: options.group,
     uiStateReason: options.uiStateReason,
     min: options.min,
@@ -358,16 +389,19 @@ export function definePercentSetting<K extends string, const S extends boolean =
     rounding: "percent1",
     values: undefined,
     migrate: undefined,
-  }) as NumericSettingDef<K, S>
+  }) as NumericSettingDef<K, S, A>
 }
 
 /** 无界数字字段声明的选项（保留块数：不设上下限，宽容归一化原样保留，严格解析取整）。 */
-export interface UnboundedNumberOptions<S extends boolean = false> {
+export interface UnboundedNumberOptions<
+  S extends boolean = false,
+  A extends string | undefined = undefined,
+> {
   readonly defaultValue: number
   readonly server?: S
   readonly modelOverride?: boolean
-  readonly action?: string
-  readonly group?: string
+  readonly action?: A
+  readonly group?: SettingsGroup
 }
 
 /**
@@ -375,17 +409,18 @@ export interface UnboundedNumberOptions<S extends boolean = false> {
  * 输出：无界数字 `SettingDef`。
  * 预期：宽容归一化只接受有限数字并原样保留；严格解析接受有限数字并取整。
  */
-export function defineNumberSetting<K extends string, const S extends boolean = false>(
-  key: K,
-  options: UnboundedNumberOptions<S>,
-): SettingDef<K, number, S> {
+export function defineNumberSetting<
+  K extends string,
+  const S extends boolean = false,
+  const A extends string | undefined = undefined,
+>(key: K, options: UnboundedNumberOptions<S, A>): SettingDef<K, number, S, A> {
   return defineSetting({
     key,
     kind: "number",
     defaultValue: options.defaultValue,
     server: options.server ?? (false as S),
     modelOverride: options.modelOverride ?? false,
-    action: options.action,
+    action: options.action as A,
     group: options.group,
     uiStateReason: undefined,
     min: undefined,
@@ -399,38 +434,47 @@ export function defineNumberSetting<K extends string, const S extends boolean = 
 }
 
 /** 枚举字段声明的选项；见 `defineSetting` 的输入/输出/预期。 */
-export interface EnumSettingOptions<V extends readonly string[], S extends boolean = false> {
+export interface EnumSettingOptions<
+  V extends readonly string[],
+  S extends boolean = false,
+  A extends string | undefined = undefined,
+> {
   readonly defaultValue: V[number]
   readonly server?: S
   readonly modelOverride?: boolean
-  readonly action?: string
-  readonly group?: string
+  readonly action?: A
+  readonly group?: SettingsGroup
   readonly uiStateReason?: string
 }
 
 /** 枚举声明的结果形状：合法值集合收窄为声明的元组，供语言/格式枚举直接引用。 */
-export type EnumSettingDef<K extends string, V extends readonly string[], S extends boolean> =
-  SettingDef<K, V[number], S> & {
-    readonly values: V
-  }
+export type EnumSettingDef<
+  K extends string,
+  V extends readonly string[],
+  S extends boolean,
+  A extends string | undefined = undefined,
+> = SettingDef<K, V[number], S, A> & {
+  readonly values: V
+}
 
 /**
  * 输入：键 + 合法值元组 + 枚举选项。
  * 输出：枚举 `SettingDef`。
  * 预期：合法值集合与值类型都来自元组，声明之外的值一律拒绝/回退。
  */
-export function defineEnumSetting<K extends string, const V extends readonly string[], const S extends boolean = false>(
-  key: K,
-  values: V,
-  options: EnumSettingOptions<V, S>,
-): EnumSettingDef<K, V, S> {
+export function defineEnumSetting<
+  K extends string,
+  const V extends readonly string[],
+  const S extends boolean = false,
+  const A extends string | undefined = undefined,
+>(key: K, values: V, options: EnumSettingOptions<V, S, A>): EnumSettingDef<K, V, S, A> {
   return defineSetting({
     key,
     kind: "enum",
     defaultValue: options.defaultValue,
     server: options.server ?? (false as S),
     modelOverride: options.modelOverride ?? false,
-    action: options.action,
+    action: options.action as A,
     group: options.group,
     uiStateReason: options.uiStateReason,
     min: undefined,
@@ -440,7 +484,7 @@ export function defineEnumSetting<K extends string, const V extends readonly str
     rounding: "round",
     values,
     migrate: undefined,
-  }) as EnumSettingDef<K, V, S>
+  }) as EnumSettingDef<K, V, S, A>
 }
 
 /**
@@ -489,7 +533,7 @@ export const SETTINGS_SPEC = {
   enabled: defineBooleanSetting("enabled", {
     defaultValue: true,
     action: "show",
-    group: "interface",
+    group: "panel",
   }),
   expanded: defineBooleanSetting("expanded", {
     defaultValue: true,
@@ -498,7 +542,7 @@ export const SETTINGS_SPEC = {
   locale: defineEnumSetting("locale", ["auto", "zh", "en"] as const, {
     defaultValue: "auto",
     action: "language",
-    group: "interface",
+    group: "panel",
   }),
   triggerPercent: defineIntSetting("triggerPercent", {
     defaultValue: 80,
@@ -508,7 +552,7 @@ export const SETTINGS_SPEC = {
     modelOverride: true,
     rawRangeCheck: true,
     action: "threshold",
-    group: "defaults",
+    group: "compression",
   }),
   nudgeGrowthTokens: defineIntSetting("nudgeGrowthTokens", {
     defaultValue: 50_000,
@@ -518,7 +562,7 @@ export const SETTINGS_SPEC = {
     server: true,
     modelOverride: true,
     action: "nudge",
-    group: "defaults",
+    group: "compression",
   }),
   summaryBlockPercent: definePercentSetting("summaryBlockPercent", {
     defaultValue: 3,
@@ -527,7 +571,7 @@ export const SETTINGS_SPEC = {
     server: true,
     modelOverride: true,
     action: "blockPercent",
-    group: "defaults",
+    group: "summary",
   }),
   summaryTotalPercent: definePercentSetting("summaryTotalPercent", {
     defaultValue: 10,
@@ -536,14 +580,14 @@ export const SETTINGS_SPEC = {
     server: true,
     modelOverride: true,
     action: "totalPercent",
-    group: "defaults",
+    group: "summary",
   }),
   recentT1Blocks: defineNumberSetting("recentT1Blocks", {
     defaultValue: 2,
     server: true,
     modelOverride: true,
     action: "recentT1Blocks",
-    group: "defaults",
+    group: "compression",
   }),
   summaryLanguage: defineEnumSetting("summaryLanguage", ["auto", "zh", "en"] as const, {
     defaultValue: "auto",
@@ -561,25 +605,25 @@ export const SETTINGS_SPEC = {
     defaultValue: true,
     server: true,
     action: "autoCompress",
-    group: "switches",
+    group: "compression",
   }),
   enableCompressTool: defineBooleanSetting("enableCompressTool", {
     defaultValue: true,
     server: true,
     action: "enableCompressTool",
-    group: "switches",
+    group: "compression",
   }),
   enableDecompressTool: defineBooleanSetting("enableDecompressTool", {
     defaultValue: true,
     server: true,
     action: "enableDecompressTool",
-    group: "switches",
+    group: "compression",
   }),
   enableCheckpointTreeTool: defineBooleanSetting("enableCheckpointTreeTool", {
     defaultValue: true,
     server: true,
     action: "enableCheckpointTreeTool",
-    group: "switches",
+    group: "compression",
   }),
   showTimeline: defineBooleanSetting("showTimeline", {
     defaultValue: false,
@@ -599,7 +643,7 @@ export const SETTINGS_SPEC = {
     max: 1_000_000,
     server: true,
     action: "decompressInlineMax",
-    group: "decompress",
+    group: "compression",
   }),
   decompressTempCap: defineIntSetting("decompressTempCap", {
     defaultValue: 50,
@@ -607,7 +651,7 @@ export const SETTINGS_SPEC = {
     max: 1_000,
     server: true,
     action: "decompressTempCap",
-    group: "decompress",
+    group: "compression",
   }),
   decompressTempMaxAgeHours: defineIntSetting("decompressTempMaxAgeHours", {
     defaultValue: 24,
@@ -615,19 +659,19 @@ export const SETTINGS_SPEC = {
     max: 720,
     server: true,
     action: "decompressTempMaxAgeHours",
-    group: "decompress",
+    group: "compression",
   }),
   decompressShowTokens: defineBooleanSetting("decompressShowTokens", {
     defaultValue: true,
     server: true,
     action: "decompressShowTokens",
-    group: "decompress",
+    group: "compression",
   }),
   cacheDropsEnabled: defineBooleanSetting("cacheDropsEnabled", {
     defaultValue: false,
     server: true,
     action: "cacheDropsEnabled",
-    group: "switches",
+    group: "panel",
   }),
   cacheDropsThreshold: defineIntSetting("cacheDropsThreshold", {
     defaultValue: 10,
@@ -635,7 +679,7 @@ export const SETTINGS_SPEC = {
     max: 100,
     server: true,
     action: "cacheDropsThreshold",
-    group: "defaults",
+    group: "panel",
   }),
   cacheDropsMaxRecords: defineIntSetting("cacheDropsMaxRecords", {
     defaultValue: 100,
@@ -643,13 +687,13 @@ export const SETTINGS_SPEC = {
     max: 1_000,
     server: true,
     action: "cacheDropsMaxRecords",
-    group: "defaults",
+    group: "panel",
   }),
   cacheDropsIgnoreAppend: defineBooleanSetting("cacheDropsIgnoreAppend", {
     defaultValue: false,
     server: true,
     action: "cacheDropsIgnoreAppend",
-    group: "switches",
+    group: "panel",
   }),
   cacheExpanded: defineBooleanSetting("cacheExpanded", {
     defaultValue: true,
@@ -658,7 +702,7 @@ export const SETTINGS_SPEC = {
   showCacheChart: defineBooleanSetting("showCacheChart", {
     defaultValue: true,
     action: "showCacheChart",
-    group: "interface",
+    group: "panel",
   }),
   cacheChartExpanded: defineBooleanSetting("cacheChartExpanded", {
     defaultValue: true,
@@ -667,7 +711,7 @@ export const SETTINGS_SPEC = {
   showCacheLog: defineBooleanSetting("showCacheLog", {
     defaultValue: false,
     action: "showCacheLog",
-    group: "interface",
+    group: "panel",
   }),
   cacheLogExpanded: defineBooleanSetting("cacheLogExpanded", {
     defaultValue: false,
@@ -676,7 +720,7 @@ export const SETTINGS_SPEC = {
   showSummaries: defineBooleanSetting("showSummaries", {
     defaultValue: true,
     action: "showSummaries",
-    group: "interface",
+    group: "panel",
   }),
   summariesExpanded: defineBooleanSetting("summariesExpanded", {
     defaultValue: true,
@@ -689,7 +733,7 @@ export const SETTINGS_SPEC = {
   showCacheDrops: defineBooleanSetting("showCacheDrops", {
     defaultValue: true,
     action: "showCacheDrops",
-    group: "interface",
+    group: "panel",
   }),
   nativeCompactionPromptDismissed: defineBooleanSetting("nativeCompactionPromptDismissed", {
     defaultValue: false,
