@@ -121,6 +121,15 @@ export function isCompactionLockOwner(sessionID: string, token: symbol): boolean
   return liveRunning(sessionID)?.token === token
 }
 
+/** 输入：sessionID + 令牌；输出：是否刷新成功；预期：长链路多级压缩每阶段续期，避免误触 30 分钟 TTL。 */
+export function refreshCompactionLock(sessionID: string, token: symbol): boolean {
+  const running = registry().running
+  const entry = liveRunning(sessionID)
+  if (entry?.token !== token) return false
+  running.set(sessionID, { ...entry, at: Date.now() })
+  return true
+}
+
 /** 输入：sessionID + 可选令牌；输出：无；预期：传令牌时仅当仍持有该令牌才释放，防止旧 run 误删新锁。 */
 export function endCompaction(sessionID: string, token?: symbol): void {
   const running = registry().running

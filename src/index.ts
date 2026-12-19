@@ -222,6 +222,12 @@ export default Plugin.define({
     const stopEvents = startSessionEvents(ctx, {
       onSessionIdle: clearSessionMemory,
       onSessionDeleted: forgetMemory,
+      onCompactionEnded: (sessionID) => {
+        // 压缩完成后立即失效进程内估算与已发布统计缓存，避免压缩前快照错配压缩后的 step.ended。
+        published.delete(sessionID)
+        pendingSamples.delete(sessionID)
+        forgetPromptTokens(ctx, sessionID)
+      },
       onStepEnded: ({ sessionID, messageID, tokens }) => {
         // 输入：本 step 的 usage 事件；输出：无（后台异步落账）。
         // 预期：同步取走并删除本请求的 pending 快照，再脱离事件队列异步处理，避免下一请求 context
@@ -349,7 +355,9 @@ export default Plugin.define({
       await ctx.session.hook("compaction", async (event) => {
         // 原生压缩请求走这里而非 context：同样的隐藏逻辑必须生效。
         await applyToolPolicy({ sessionID: event.sessionID, tools: event.tools })
-        // 压缩会改写真实上下文，旧的 step prompt 统计不再代表下一次请求；模型倍率不清理。
+        // 压缩会改写真实上下文，旧的 step prompt 统计、估算样本与已发布缓存不再代表下一次请求；模型倍率不清理。
+        published.delete(event.sessionID)
+        pendingSamples.delete(event.sessionID)
         forgetPromptTokens(ctx, event.sessionID)
         return handleCompaction(ctx, event)
       }),

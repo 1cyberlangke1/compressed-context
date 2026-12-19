@@ -3,11 +3,18 @@ import { PENDING_TIMEOUT_MS, type Block, type State } from "./types.ts"
 /** 同一合并阶段连续失败允许的最大重试次数；达到上限后自动清掉 phase 刹车，避免无限重试。 */
 export const MAX_RETRY_ATTEMPTS = 3
 
+/** 输入：已有块列表 + 新块；输出：按 id 去重后的块列表（同 id 原地替换，避免异常竞态产生重复块）。 */
+export function appendBlockUnique(blocks: readonly Block[], next: Block): readonly Block[] {
+  const index = blocks.findIndex((block) => block.id === next.id)
+  if (index < 0) return [...blocks, next]
+  return blocks.map((block, current) => (current === index ? next : block))
+}
+
 /** 输入：状态；输出：pending 转正后的新状态；预期：成功时清 lastError 与 attempts，保留下一层 phase。 */
 export function commitPending(state: State): State {
   if (!state.pending) return state
   return {
-    blocks: [...state.blocks, state.pending],
+    blocks: appendBlockUnique(state.blocks, state.pending),
     attempts: 0,
     ...(state.nudgeBaselineTokens === undefined ? {} : { nudgeBaselineTokens: state.nudgeBaselineTokens }),
     ...(state.nudgeAnchorTokens === undefined ? {} : { nudgeAnchorTokens: state.nudgeAnchorTokens }),

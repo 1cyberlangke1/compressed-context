@@ -6,7 +6,12 @@ import { renderActiveSummary } from "./active-summary-cache.ts"
 import { resolveLimit } from "./auto.ts"
 import { createT1Block } from "./block.ts"
 import { distillOnce, pickMergeGroup, planT1Phase } from "./distill.ts"
-import { acquireCompactionLock, endCompaction, isCompactionLockOwner } from "./inflight.ts"
+import {
+  acquireCompactionLock,
+  endCompaction,
+  isCompactionLockOwner,
+  refreshCompactionLock,
+} from "./inflight.ts"
 import { publishCompactionProgress } from "./progress.ts"
 import { activeBlocks } from "./render.ts"
 import { messageRange, olderMessages, type MessageLike } from "./select.ts"
@@ -270,6 +275,13 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
     // 阶段二：只要摘要仍超预算，就在本次 compaction 内连续多级合并（T1→T2→T3...），
     // 每成功一刀立刻断点落盘；遇到失败回收前序成果，遇到无进展立即刹车。
     while (chain.rounds < MAX_DISTILL_ROUNDS) {
+      if (event.signal?.aborted) {
+        partialError = "compaction aborted"
+        break
+      }
+      if (!refreshCompactionLock(event.sessionID, lockToken)) {
+        throw new Error("compaction lock lost")
+      }
       const currentSummary = renderChain(chain)
       const beforeTokens = summaryTokens(currentSummary)
       if (beforeTokens <= limits.budgetTokens) break

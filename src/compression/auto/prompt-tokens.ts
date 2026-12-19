@@ -48,10 +48,12 @@ export function cachedPromptTokens(ctx: Plugin.Context, sessionID: string): numb
   return promptTokenCache.get(ctx)?.get(sessionID)
 }
 
-/** 输入：会话消息列表；输出：最后一条带正 usage 的 assistant prompt token。 */
+/** 输入：会话消息列表；输出：最近一次 completed compaction 之后最后一条带正 usage 的 assistant prompt token。 */
 export function promptTokensFrom(messages: readonly ContextMessage[]): number | undefined {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]
+    // 已完成的 compaction 之前的 assistant usage 属于压缩前旧上下文，不能再当当前 prompt 规模。
+    if (message?.type === "compaction" && message.status === "completed") return undefined
     if (message?.type !== "assistant" || message.tokens === undefined) continue
     const total = promptTokens(message.tokens)
     if (total > 0) return total

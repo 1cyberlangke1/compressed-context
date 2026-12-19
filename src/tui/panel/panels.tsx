@@ -65,7 +65,11 @@ export function Panel(props: {
     for (let index = 0; index < list.length; index += 1) {
       const message = list[index]
       if (message?.type === "assistant") assistantIndex = index
-      else if (message?.type === "compaction") compactionIndex = index
+      else if (message?.type === "compaction") {
+        const status = (message as { readonly status?: unknown }).status
+        // 仅已完成的压缩才使旧 assistant usage 过期；失败/中断的压缩记录不隐藏真实用量。
+        if (status === undefined || status === "completed") compactionIndex = index
+      }
     }
     const message = assistantIndex >= 0 ? list[assistantIndex] : undefined
     return {

@@ -123,6 +123,7 @@ export function startSessionEvents(
         if (type === "ended") {
           const statsOptions = messages === undefined ? undefined : { messages }
           await recomputeSessionStats(ctx, data.sessionID, statsOptions)
+          options.onCompactionEnded?.(data.sessionID)
         }
         return
       }

@@ -1684,7 +1684,7 @@ describe("自动压缩", () => {
   it("刚压完还没有新的 user 消息时不再自动压一刀", async () => {
     const storage = memoryStorage({
       [SETTINGS_KEY]: {
-        models: { test: { contextLimit: 100_000 }, model: { contextLimit: 100_000 } },
+        models: { test: { contextLimit: 50_000 }, model: { contextLimit: 50_000 } },
         triggerPercent: 60,
       },
     })
@@ -1716,7 +1716,7 @@ describe("自动压缩", () => {
   it("压完之后有新的 user 消息时会继续自动压", async () => {
     const storage = memoryStorage({
       [SETTINGS_KEY]: {
-        models: { test: { contextLimit: 100_000 }, model: { contextLimit: 100_000 } },
+        models: { test: { contextLimit: 50_000 }, model: { contextLimit: 50_000 } },
         triggerPercent: 60,
       },
     })

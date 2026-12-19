@@ -1,5 +1,6 @@
 import { renderAll, type RenderOptions } from "./render.ts"
-import { sourceIdsOf, type State } from "./state.ts"
+import { sourceIdsOf, type Block, type State } from "./state.ts"
+import { summaryBody, summaryTitle } from "./summary.ts"
 
 interface Entry {
   readonly revision: string
@@ -9,11 +10,28 @@ interface Entry {
 const LIMIT = 32
 const cache = new Map<string, Entry>()
 
-/** 输入：状态 + 渲染选项；输出：只由块身份决定的轻量 revision 指纹，避免全量 JSON.stringify 分配。 */
+/** 输入：任意字符串；输出：32 位 FNV-1a 十六进制指纹，用于检测同 id 块正文变更。 */
+function hashText(text: string): string {
+  let hash = 0x811c9dc5
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index)
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return (hash >>> 0).toString(16)
+}
+
+/** 输入：单个块；输出：涵盖身份、拓扑与正文指纹的轻量签名。 */
+function blockFingerprint(block: Block): string {
+  const contentHash = hashText(`${summaryTitle(block.summary)}\u0000${summaryBody(block.summary)}`)
+  return `${block.id}:${block.tier.toString()}:${block.height.toString()}:${block.order.toString()}:${block.at.toString()}:${block.summaryTokens.toString()}:${sourceIdsOf(block).join(",")}:${contentHash}`
+}
+
+/** 输入：状态 + 渲染选项；输出：覆盖 blocks 与 pending 身份及正文的轻量 revision 指纹。 */
 function revisionOf(state: Pick<State, "blocks" | "pending">, options: RenderOptions): string {
-  let out = `${options.showTimeline ? "1" : "0"}${options.showBlockTokens ? "1" : "0"}|${state.pending?.id ?? ""}|`
+  const pendingPart = state.pending === undefined ? "" : blockFingerprint(state.pending)
+  let out = `${options.showTimeline ? "1" : "0"}${options.showBlockTokens ? "1" : "0"}|${pendingPart}|`
   for (const block of state.blocks) {
-    out += `${block.id}:${block.tier.toString()}:${block.order.toString()}:${block.at.toString()}:${sourceIdsOf(block).join(",")};`
+    out += `${blockFingerprint(block)};`
   }
   return out
 }

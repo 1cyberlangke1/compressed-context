@@ -69,6 +69,7 @@ export type EventSubscribeOptions = NonNullable<Parameters<Plugin.Context["event
 export interface SessionEventOptions {
   readonly onSessionIdle?: (sessionID: string) => void
   readonly onSessionDeleted?: (sessionID: string) => void
+  readonly onCompactionEnded?: (sessionID: string) => void
   readonly onStepEnded?: (input: {
     readonly sessionID: string
     readonly messageID: string

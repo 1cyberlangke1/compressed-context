@@ -8,7 +8,9 @@ import { afterEach, describe, expect, it } from "vitest"
 import { CONFIG_FILE } from "../src/shared/config-paths.ts"
 import { clearConfigCache } from "../src/compression/settings.ts"
 
+import { renderActiveSummary } from "../src/compression/active-summary-cache.ts"
 import { blockedByState, FAILURE_BASE_COOLDOWN_MS, FAILURE_MAX_COOLDOWN_MS, failureCooldownMs } from "../src/compression/auto/budget.ts"
+import { promptTokensFrom } from "../src/compression/auto/prompt-tokens.ts"
 import { handleCompaction, type CompactionEvent } from "../src/compression/compaction.ts"
 import { handleCompactionEvent } from "../src/compression/events.ts"
 import {
@@ -18,9 +20,14 @@ import {
   type CompactionProgress,
 } from "../src/compression/progress.ts"
 import type { MessageLike } from "../src/compression/select.ts"
-import { acquireCompactionLock, endCompaction, isCompactionInFlight } from "../src/compression/inflight.ts"
+import {
+  acquireCompactionLock,
+  endCompaction,
+  isCompactionInFlight,
+  refreshCompactionLock,
+} from "../src/compression/inflight.ts"
 import { loadState, MAX_DISTILL_ROUNDS, saveState, sourceIdsOf, type Block, type StorageLike } from "../src/compression/state.ts"
-import { MAX_RETRY_ATTEMPTS } from "../src/compression/state/transitions.ts"
+import { commitPending, MAX_RETRY_ATTEMPTS } from "../src/compression/state/transitions.ts"
 
 const tempDirs: string[] = []
 
@@ -902,5 +909,190 @@ describe("单次大压缩、断点回收与随机鹦鹉韧性测试", () => {
     const consumed = new Set(st.pending === undefined ? [] : sourceIdsOf(st.pending))
     const activeT1 = st.blocks.filter((b) => b.tier === 1 && !consumed.has(b.id))
     expect(activeT1.map((b) => b.id)).toEqual(["b3", "b4", "b5"])
+  })
+
+  it("连续压缩防陈旧缓存与去重：同 id 块改写/pending 替换不命中旧缓存，commitPending 不产生重复 id", () => {
+    const b1 = longBlock("b1", 1, 1, 300)
+    const p1 = longBlock("b2", 1, 2, 300)
+    const first = renderActiveSummary("ses_cache_fresh", { blocks: [b1], pending: p1 }, {})
+    expect(first).toContain("摘要 b2")
+
+    // 同 id pending 内容变化（例如重跑或编辑）必须刷新缓存
+    const p1Updated: Block = { ...p1, summary: makeSummary("b2-updated", 300) }
+    const second = renderActiveSummary("ses_cache_fresh", { blocks: [b1], pending: p1Updated }, {})
+    expect(second).toContain("摘要 b2-updated")
+    expect(second).not.toBe(first)
+
+    // 同 id 已落盘块正文被编辑（at 不变）也必须刷新缓存
+    const b1Edited: Block = { ...b1, summary: makeSummary("b1-edited", 300) }
+    const third = renderActiveSummary("ses_cache_fresh", { blocks: [b1Edited] }, {})
+    expect(third).toContain("摘要 b1-edited")
+
+    // commitPending 遇到同 id 已存在时原地替换，绝不制造重复块
+    const committed = commitPending({ blocks: [b1], pending: b1Edited, attempts: 1 })
+    expect(committed.blocks).toHaveLength(1)
+    expect(committed.blocks[0]?.summary.title).toBe("摘要 b1-edited")
+    expect(committed.pending).toBeUndefined()
+  })
+
+  it("长链路多级锁续期与压缩后 promptTokensFrom 边界：续期不丢锁，completed compaction 截断旧 usage", () => {
+    const realNow = Date.now
+    try {
+      let clock = 5_000_000
+      Date.now = () => clock
+      const token = acquireCompactionLock("ses_long_chain")
+      expect(token).toBeDefined()
+      if (token === undefined) return
+      // 模拟多级连续压缩每 20 分钟推进一阶段，总耗时 40 分钟超过 30 分钟 TTL
+      clock += 20 * 60_000
+      expect(refreshCompactionLock("ses_long_chain", token)).toBe(true)
+      clock += 20 * 60_000
+      expect(isCompactionInFlight("ses_long_chain")).toBe(true)
+      expect(acquireCompactionLock("ses_long_chain")).toBeUndefined()
+      endCompaction("ses_long_chain", token)
+      expect(isCompactionInFlight("ses_long_chain")).toBe(false)
+    } finally {
+      Date.now = realNow
+    }
+
+    // 压缩完成后，压缩前的旧 assistant usage 绝不能再被当成当前 prompt 规模
+    const afterCompaction = [
+      { type: "assistant", tokens: { input: 120_000, cache: { read: 0, write: 0 } } },
+      { type: "compaction", status: "completed", summary: "ok" },
+      { type: "user", text: "next" },
+    ] as unknown as Parameters<typeof promptTokensFrom>[0]
+    expect(promptTokensFrom(afterCompaction)).toBeUndefined()
+
+    // 压缩之后产生的新 assistant usage 正常返回
+    const withNewStep = [
+      ...afterCompaction,
+      { type: "assistant", tokens: { input: 8_000, cache: { read: 2_000, write: 500 } } },
+    ] as unknown as Parameters<typeof promptTokensFrom>[0]
+    expect(promptTokensFrom(withNewStep)).toBe(10_500)
+  })
+
+  it("连续 10 轮压缩长链路 + 重复事件对账：T1/T2/T3 稳定推进、无重复块 id、锁与缓存始终一致", async () => {
+    const storage = createMemoryStorage()
+    await storage.set("settings", {
+      models: { model: { contextLimit: 50_000 } },
+      summaryBlockPercent: 20,
+      summaryTotalPercent: 2, // 预算约 800 tokens，迫使持续触发多级合并
+      recentT1Blocks: 1,
+      summaryFormat: "json",
+    })
+
+    let roundIndex = 0
+    const ctx = makeFakeCtx(storage, ({ prompt }) => {
+      roundIndex += 1
+      const isMerge = prompt.includes("Merge a PREFIX")
+      return Promise.resolve({
+        text: JSON.stringify(
+          isMerge
+            ? { candidate: 2, ...makeSummary(`merge-${String(roundIndex)}`, 120) }
+            : makeSummary(`fold-${String(roundIndex)}`, 360),
+        ),
+      })
+    })
+
+    let maxTierSeen = 0
+    for (let round = 1; round <= 10; round += 1) {
+      const event: CompactionEvent = {
+        sessionID: "ses_10_rounds",
+        model: { providerID: "fake", id: "model" },
+        messages: makeMessages(`r${String(round)}`, 14_000),
+      }
+      await handleCompaction(ctx, event)
+      expect(isCompactionInFlight("ses_10_rounds")).toBe(false)
+      expect(event.result?.summary).toBeDefined()
+      const producedSummary = event.result?.summary ?? ""
+
+      const afterHook = await loadState(storage, "ses_10_rounds")
+      expect(afterHook.lastError).toBeUndefined()
+      if (afterHook.pending !== undefined) {
+        maxTierSeen = Math.max(maxTierSeen, afterHook.pending.tier)
+      }
+
+      // 连续派发两次 completed 事件，验证幂等转正与绝不产生重复块 ID
+      const committedCtx = {
+        ...ctx,
+        session: {
+          ...ctx.session,
+          context: () => Promise.resolve([{ type: "compaction", status: "completed", summary: producedSummary }]),
+        },
+      } as unknown as Plugin.Context
+      await handleCompactionEvent(committedCtx, "ended", "ses_10_rounds")
+      await handleCompactionEvent(committedCtx, "ended", "ses_10_rounds")
+
+      const settled = await loadState(storage, "ses_10_rounds")
+      expect(settled.pending).toBeUndefined()
+      const ids = settled.blocks.map((b) => b.id)
+      expect(new Set(ids).size).toBe(ids.length)
+      expect(renderActiveSummary("ses_10_rounds", settled, {})).toBe(producedSummary)
+    }
+
+    const finalState = await loadState(storage, "ses_10_rounds")
+    expect(finalState.blocks.length).toBeGreaterThan(0)
+    expect(maxTierSeen).toBeGreaterThanOrEqual(2)
+  })
+
+  it("多级连续压缩中途被 AbortSignal 打断：立即停在已完成阶段不浪费后续调用，恢复后无缝续跑合并", async () => {
+    const storage = createMemoryStorage()
+    await storage.set("settings", {
+      models: { model: { contextLimit: 50_000 } },
+      summaryBlockPercent: 20,
+      summaryTotalPercent: 1, // 极紧预算，T1 完成后原本会立刻继续合并
+      recentT1Blocks: 0,
+      summaryFormat: "json",
+    })
+    await saveState(storage, "ses_abort_mid_chain", {
+      blocks: [longBlock("b1", 1, 1, 3000), longBlock("b2", 1, 2, 3000)],
+      attempts: 0,
+    })
+
+    const controller = new AbortController()
+    let calls = 0
+    const origSet = storage.set.bind(storage)
+    storage.set = async (key, value) => {
+      await origSet(key, value)
+      // 阶段 1 刚把 T1 pending 落盘完，立刻触发中止信号：阶段 2 合并绝不能再发请求
+      if (calls === 1 && key.includes("ses_abort_mid_chain")) {
+        controller.abort()
+      }
+    }
+    const ctx = makeFakeCtx(storage, () => {
+      calls += 1
+      if (calls === 1) {
+        return Promise.resolve({ text: JSON.stringify(makeSummary("t1-aborted-after", 260)) })
+      }
+      return Promise.resolve({ text: JSON.stringify({ candidate: 3, ...makeSummary("t2-resumed", 140) }) })
+    })
+
+    const firstEvent: CompactionEvent = {
+      sessionID: "ses_abort_mid_chain",
+      model: { providerID: "fake", id: "model" },
+      messages: makeMessages("abort-pass", 18_000),
+      signal: controller.signal,
+    }
+    await handleCompaction(ctx, firstEvent)
+    expect(calls).toBe(1)
+    expect(isCompactionInFlight("ses_abort_mid_chain")).toBe(false)
+
+    const afterAbort = await loadState(storage, "ses_abort_mid_chain")
+    expect(afterAbort.pending?.tier).toBe(1)
+    expect(afterAbort.phase).toBe(2)
+
+    // 恢复后再次触发压缩：无缝接续 phase=2 合并，不重复产块
+    const resumeEvent: CompactionEvent = {
+      sessionID: "ses_abort_mid_chain",
+      model: { providerID: "fake", id: "model" },
+      messages: [],
+    }
+    await handleCompaction(ctx, resumeEvent)
+    expect(calls).toBe(2)
+    const afterResume = await loadState(storage, "ses_abort_mid_chain")
+    expect(afterResume.pending?.tier).toBe(2)
+    expect(afterResume.phase).toBeUndefined()
+    const ids = [...afterResume.blocks.map((b) => b.id), ...(afterResume.pending ? [afterResume.pending.id] : [])]
+    expect(new Set(ids).size).toBe(ids.length)
   })
 })

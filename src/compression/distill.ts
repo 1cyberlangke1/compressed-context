@@ -13,6 +13,7 @@ import {
   type State,
   type Tier,
 } from "./state.ts"
+import { appendBlockUnique } from "./state/transitions.ts"
 import { summaryBody, summaryGoal, summaryTitle } from "./summary.ts"
 import {
   buildMergeInstruction,
@@ -271,8 +272,11 @@ export async function distillOnce(input: DistillOnceInput): Promise<DistillOnceR
     return unchanged("merge range is empty")
   }
 
-  // 上一层 pending 先转成已落盘块，新合并块保持 pending，交给 compaction 事件转正。
-  const working = input.pending === undefined ? [...input.state.blocks] : [...input.state.blocks, input.pending]
+  // 上一层 pending 先转成已落盘块（按 id 去重），新合并块保持 pending，交给 compaction 事件转正。
+  const working =
+    input.pending === undefined
+      ? [...input.state.blocks]
+      : [...appendBlockUnique(input.state.blocks, input.pending)]
   const merged: Block = {
     id: nextBlockId(working),
     tier: chosen.tier,
