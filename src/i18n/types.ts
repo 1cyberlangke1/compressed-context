@@ -260,5 +260,13 @@ export interface Messages {
     readonly zh: string
     readonly en: string
   }
+  readonly dialog: {
+    readonly selectHint: string
+    readonly promptHint: string
+    readonly confirmHint: string
+    readonly alertHint: string
+    readonly ok: string
+    readonly cancel: string
+    readonly emptySearch: string
+  }
 }
-

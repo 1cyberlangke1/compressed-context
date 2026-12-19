@@ -253,7 +253,13 @@ export const zh: Messages = {
     zh: "中文",
     en: "English",
   },
+  dialog: {
+    selectHint: "↑↓ 选择 · Enter 确认 · Esc 返回",
+    promptHint: "Enter 保存 · Esc 取消",
+    confirmHint: "←→ 切换 · Enter 确认 · Esc 取消",
+    alertHint: "Enter / Esc 关闭",
+    ok: "确定",
+    cancel: "取消",
+    emptySearch: "无匹配结果",
+  },
 }
-
-
-

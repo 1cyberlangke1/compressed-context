@@ -10,6 +10,7 @@ import type { Context } from "@opencode/plugin/tui/context"
 import type { TextareaRenderable } from "@opentui/core"
 import { createMemo, createSignal, For, Show } from "solid-js"
 
+import { resolveMessages } from "../../i18n/index.ts"
 import { displayWidth, fitSingleLine } from "./ui-kit.tsx"
 
 export interface UnifiedSelectOption<V extends string = string> {
@@ -25,6 +26,7 @@ export interface UnifiedSelectOptions<V extends string = string> {
   readonly options: readonly UnifiedSelectOption<V>[]
   readonly current?: V
   readonly description?: string
+  readonly emptyText?: string
   readonly hint?: string
   readonly placeholder?: string
 }
@@ -258,33 +260,60 @@ export function showUnifiedSelect<V extends string>(
           <Show when={searchable}>
             <box
               flexDirection="row"
+              alignItems="center"
               width="100%"
               height={1}
-              paddingLeft={1}
               paddingRight={1}
+              gap={1}
               backgroundColor={theme().background.raised.high}
             >
-              <textarea
-                ref={(node: TextareaRenderable) => {
-                  searchRef = node
-                  setTimeout(() => {
-                    if (!node.isDestroyed) node.focus()
-                  }, 1)
-                }}
-                height={1}
-                flexGrow={1}
+              <text
+                flexShrink={0}
+                fg={
+                  query().length > 0
+                    ? theme().text.feedback.info.base
+                    : theme().text.muted
+                }
                 wrapMode="none"
-                initialValue={query()}
-                placeholder={options.placeholder ?? ""}
-                placeholderColor={theme().text.muted}
-                textColor={theme().text.formfield.base}
-                focusedTextColor={theme().text.formfield.base}
-                cursorColor={theme().text.base}
-                onContentChange={() => {
-                  setQuery(searchRef?.plainText ?? "")
-                  setCursor(0)
-                }}
-              />
+                selectable={false}
+              >
+                {"▍ ⌕"}
+              </text>
+              <box flexGrow={1} height={1}>
+                <textarea
+                  ref={(node: TextareaRenderable) => {
+                    searchRef = node
+                    setTimeout(() => {
+                      if (!node.isDestroyed) node.focus()
+                    }, 1)
+                  }}
+                  height={1}
+                  flexGrow={1}
+                  wrapMode="none"
+                  initialValue={query()}
+                  placeholder={options.placeholder ?? ""}
+                  placeholderColor={theme().text.muted}
+                  textColor={theme().text.formfield.base}
+                  focusedTextColor={theme().text.formfield.base}
+                  cursorColor={theme().text.base}
+                  onContentChange={() => {
+                    setQuery(searchRef?.plainText ?? "")
+                    setCursor(0)
+                  }}
+                />
+              </box>
+              <text
+                flexShrink={0}
+                fg={
+                  filtered().length === 0
+                    ? theme().text.feedback.warning.base
+                    : theme().text.muted
+                }
+                wrapMode="none"
+                selectable={false}
+              >
+                {`${String(filtered().length)}/${String(options.options.length)}`}
+              </text>
             </box>
           </Show>
           <scrollbox height={listHeight()} width="100%" flexShrink={1}>
@@ -293,7 +322,7 @@ export function showUnifiedSelect<V extends string>(
               fallback={
                 <box width="100%" height={1} paddingLeft={1} paddingRight={1} backgroundColor={theme().background.base}>
                   <text fg={theme().text.muted} wrapMode="none" selectable={false}>
-                    {"  —"}
+                    {`  ${options.emptyText ?? resolveMessages(undefined).dialog.emptySearch}`}
                   </text>
                 </box>
               }
@@ -376,7 +405,7 @@ export function showUnifiedSelect<V extends string>(
           </scrollbox>
           <DialogFooter
             context={context}
-            text={options.hint ?? "↑↓ select · Enter confirm · Esc back"}
+            text={options.hint ?? resolveMessages(undefined).dialog.selectHint}
           />
         </box>
       )
@@ -479,7 +508,7 @@ export function showUnifiedPrompt(
           </box>
           <DialogFooter
             context={context}
-            text={options.hint ?? "Enter save · Esc cancel"}
+            text={options.hint ?? resolveMessages(undefined).dialog.promptHint}
           />
         </box>
       )
@@ -558,8 +587,9 @@ export function showUnifiedConfirm(
         ],
       }))
 
-      const confirmLabel = options.confirmLabel ?? "OK"
-      const cancelLabel = options.cancelLabel ?? "Cancel"
+      const dialogCopy = resolveMessages(undefined).dialog
+      const confirmLabel = options.confirmLabel ?? dialogCopy.ok
+      const cancelLabel = options.cancelLabel ?? dialogCopy.cancel
       const confirmAccent = () =>
         options.danger === true
           ? theme().text.feedback.error.base
@@ -646,7 +676,7 @@ export function showUnifiedConfirm(
           </box>
           <DialogFooter
             context={context}
-            text={options.hint ?? "Enter confirm · Esc cancel"}
+            text={options.hint ?? resolveMessages(undefined).dialog.confirmHint}
           />
         </box>
       )
@@ -714,11 +744,11 @@ export function showUnifiedAlert(
                 wrapMode="none"
                 selectable={false}
               >
-                {`[ ${options.okLabel ?? "OK"} ]`}
+                {`[ ${options.okLabel ?? resolveMessages(undefined).dialog.ok} ]`}
               </text>
             </box>
           </box>
-          <DialogFooter context={context} text={options.hint ?? "Enter / Esc close"} />
+          <DialogFooter context={context} text={options.hint ?? resolveMessages(undefined).dialog.alertHint} />
         </box>
       )
     })

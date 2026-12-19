@@ -239,6 +239,29 @@ async function runScenario({ locale, version, status, updateAvailable }) {
         ),
         "update confirmation did not open",
       )
+      // 统一确认框默认焦点在「取消」以防误触；先按左方向键并等确认按钮实际获得高亮底色后再回车，避免魔法 sleep。
+      const buttonLabel = `[ ${copy.update.updateNow} ]`
+      const buttonFocused = () => {
+        const buffer = terminalScreen.buffer.active
+        for (let row = 0; row < terminalScreen.rows; row += 1) {
+          const line = buffer.getLine(row)
+          if (line === undefined) continue
+          const text = line.translateToString(true)
+          const col = text.indexOf(buttonLabel)
+          if (col < 0) continue
+          const cell = line.getCell(col)
+          if (cell === undefined) continue
+          const bg = cell.getBgColor()
+          // 选中态底色会从纯黑/默认底色提亮为 raised.high（非默认且非纯黑）。
+          if (!cell.isBgDefault() && bg !== 0) return true
+        }
+        return false
+      }
+      proc.terminal?.write("\u001b[D")
+      assert.ok(
+        await waitFor(() => buttonFocused(), () => "", 4_000),
+        "confirm button did not gain focus after left arrow",
+      )
       proc.terminal?.write("\r")
       assert.ok(
         await waitFor((text) => hasText(text, "Downloading package..."), plain, 8_000),
