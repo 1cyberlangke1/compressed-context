@@ -233,7 +233,7 @@ try {
   const nudged = secondTurn.filter((body) => nudgeOf(body) !== undefined)
   assert.ok(nudged.length > 0, "second turn must carry a context-reminder")
   const reminder = nudgeOf(nudged[0])
-  assert.ok(reminder?.includes("compress once the work has reached a conclusion"), "reminder must give a checkable compression criterion")
+  assert.ok(reminder?.includes("If the current task is settled, call `compress`"), "reminder must give a checkable compression criterion")
   console.log("nudge:", reminder)
 
   const systemBefore = requests[0]?.messages?.[0]?.content

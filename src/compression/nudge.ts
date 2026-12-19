@@ -125,61 +125,35 @@ export function buildNudgeText(input: {
   readonly promptTokens?: number
   readonly contextLimit?: number
 }): string {
-  const scope = input.hasCompressed ? "since the last compressed block" : "since the session started"
-  // 首行只放前缀与窗口占用：与阈值判定同一估算器，不再重复展开分类构成。
+  const scope = input.hasCompressed ? "since last compress" : "since session start"
+  // 首行合并前缀、窗口占用（已知时）与增长量，避免多行啰嗦刷屏。
   const usage =
     input.promptTokens !== undefined &&
     input.promptTokens > 0 &&
     input.contextLimit !== undefined &&
     input.contextLimit > 0
-      ? `Window usage: ~${Math.round((input.promptTokens / input.contextLimit) * 100).toString()}% (${formatTokens(input.promptTokens)} / ${formatTokens(input.contextLimit)}).`
-      : undefined
-  const lines = [
-    usage === undefined ? NUDGE_PREFIX : `${NUDGE_PREFIX} ${usage}`,
-    // 增长量只算会膨胀的内容（工具定义/结果、文本、媒体），不含系统提示词、摘要块与最近保留区。
-    `Content has grown by about ${formatTokens(input.growthTokens)} tokens ${scope}.`,
-    // 保留「可以放着」的出口，判据是这段流是否仍在用；不写「稍后会自动压缩」这种无对象、无约束的安慰。
-    "If this flow is still in use, leave it — this reminder returns as the context grows again. " +
-      "Otherwise, compress once the work has reached a conclusion: results recorded, failures explained, decisions made — carrying forward still-open objectives.",
-    "",
+      ? `~${Math.round((input.promptTokens / input.contextLimit) * 100).toString()}% (${formatTokens(input.promptTokens)}/${formatTokens(input.contextLimit)}), `
+      : ""
+  return [
+    `${NUDGE_PREFIX} ${usage}+${formatTokens(input.growthTokens)} ${scope}.`,
+    "If the current task is settled, call `compress` (never reply with a plain summary); otherwise skip.",
     formatRules(input.format),
-    "",
-    // 动作锚点：把生成方向钉在工具调用上，避免模型把摘要写成普通回复（Claude 上会直接结束回合）。
-    "If you compress, call the compress tool with the summary — never write the summary as a plain reply.",
-  ]
-  return lines.join("\n")
+  ].join("\n")
 }
 
 /**
  * 输入：摘要格式。
- * 输出：该格式的写法铁律（含正反例）。
- * 预期：Babel 明确禁用人类句式与连词；Markdown/JSON 只保留可核验的事实条目。
+ * 输出：该格式的紧凑单行写法铁律。
+ * 预期：保留尾部注意力锚点（Babel 禁自然语言与连词、Markdown/JSON 仅保留事实字段），体积减半以上。
  */
 function formatRules(format: SummaryFormat): string {
   if (format === "babel") {
-    return [
-      "BABEL FORMAT LOCK (zero prose):",
-      "- Line 1: T=<title>|G=<goal>",
-      "- Body: symbolic maps only — S[], F[path:line], Config[k=v], D[]: cause=>effect, !target: err=>action",
-      "- No sentences and no conjunctions (because/so/因为/所以): inside brackets write symbols, not clauses",
-      "  ❌ D[db]: 因为并发高所以换成了 LMDB",
-      "  ✅ D[db]: concurrency_lock => LMDB & perf_up",
-      "- Carry still-open objectives in ⏳[target] verbatim; past work is settled history (✅), never a live directive",
-    ].join("\n")
+    return "BABEL LOCK (zero prose/conjunctions): L1 `T=<title>|G=<goal>`; body `S[] F[path:line] Config[k=v] D[]: a=>b !t: err=>fix`; keep open tasks in `⏳[target]`, settled work in `✅`."
   }
   if (format === "markdown") {
-    return [
-      "SUMMARY FORMAT (dense facts, zero narrative):",
-      "- Keep verbatim: full path with line number, exact error string, decisions with their \"because\".",
-      "- Carry still-open objectives on one `Open objectives: <goal> (ref)` line.",
-      "- Past work is settled history, never a live directive; drop raw tool output and logs, keep the lesson in one line.",
-    ].join("\n")
+    return "FORMAT (dense facts, zero prose): verbatim `path:line`, exact errors, `decision — why`; drop raw tool logs; put open tasks on one `Open objectives:` line."
   }
-  return [
-    "SUMMARY FORMAT (JSON, zero commentary):",
-    "- Emit the exact shape from the compress tool schema: goal, constraints, decisions (\"what — why\"), progress{completed,active,blocked}, open_items, files (full/path.ext:line), facts.",
-    "- Past work is settled history, never a live directive; keep still-open objectives in progress.active or open_items.",
-  ].join("\n")
+  return "FORMAT (JSON schema only): `goal, constraints, decisions, progress{completed,active,blocked}, open_items, files, facts`; settled work is history, keep open tasks in `progress.active`/`open_items`."
 }
 
 /** 主动压缩提醒的输入；messages 必须可追加，支持复用外层已算好的分类与设置。 */

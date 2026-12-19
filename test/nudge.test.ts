@@ -102,7 +102,7 @@ describe("主动压缩提醒", () => {
       hasCompressed: true,
       format: "babel",
     })
-    expect(textCompressed).toContain("Content has grown by about 52k tokens since the last compressed block")
+    expect(textCompressed).toContain("+52k since last compress.")
 
     const textUncompressed = buildNudgeText({
       growthTokens: 52_300,
@@ -110,12 +110,12 @@ describe("主动压缩提醒", () => {
       hasCompressed: false,
       format: "babel",
     })
-    expect(textUncompressed).toContain("Content has grown by about 52k tokens since the session started")
+    expect(textUncompressed).toContain("+52k since session start.")
 
-    // 必须有「还在用就放着」的出口，以及可核对的「有结论再压」判据。
-    expect(textCompressed).toContain("If this flow is still in use, leave it")
-    expect(textCompressed).toContain("compress once the work has reached a conclusion")
-    expect(textCompressed).toContain("carrying forward still-open objectives")
+    // 必须有「跳过」出口、可核对的「任务收尾再压」判据，且严禁纯文本回复摘要。
+    expect(textCompressed).toContain("If the current task is settled, call `compress`")
+    expect(textCompressed).toContain("otherwise skip")
+    expect(textCompressed).toContain("never reply with a plain summary")
   })
 
   it("提醒首行只给窗口占用、不再输出分类构成；占用未知时首行只留前缀", () => {
@@ -134,7 +134,7 @@ describe("主动压缩提醒", () => {
       promptTokens: 84_000,
       contextLimit: 200_000,
     })
-    expect(withUsage.split("\n")[0]).toBe("[context-reminder] Window usage: ~42% (84k / 200k).")
+    expect(withUsage.split("\n")[0]).toBe("[context-reminder] ~42% (84k/200k), +51k since last compress.")
     expect(withUsage).not.toContain("Context:")
     expect(withUsage).not.toContain("system |")
     expect(withUsage).not.toContain("summaries")
@@ -145,9 +145,9 @@ describe("主动压缩提醒", () => {
       hasCompressed: true,
       format: "babel",
     })
-    expect(noUsage.split("\n")[0]).toBe("[context-reminder]")
+    expect(noUsage.split("\n")[0]).toBe("[context-reminder] +51k since last compress.")
     expect(noUsage).not.toContain("Context:")
-    expect(noUsage).not.toContain("Window usage")
+    expect(noUsage).not.toContain("%")
   })
 
   it("Babel 提醒带正反例铁律，禁止括号里写整句", () => {
@@ -157,13 +157,13 @@ describe("主动压缩提醒", () => {
       hasCompressed: true,
       format: "babel",
     })
-    expect(text).toContain("BABEL FORMAT LOCK (zero prose)")
+    expect(text).toContain("BABEL LOCK (zero prose/conjunctions)")
     expect(text).toContain("T=<title>|G=<goal>")
-    expect(text).toContain("❌ D[db]: 因为并发高所以换成了 LMDB")
-    expect(text).toContain("✅ D[db]: concurrency_lock => LMDB & perf_up")
+    expect(text).toContain("D[]: a=>b")
     expect(text).toContain("⏳[target]")
+    expect(text.split("\n").length).toBe(3)
     // 不同格式的规则不会串台。
-    expect(text).not.toContain("SUMMARY FORMAT (JSON")
+    expect(text).not.toContain("FORMAT (JSON")
   })
 
   it("Markdown 与 JSON 提醒各自只带对应格式的规则", () => {
@@ -173,9 +173,9 @@ describe("主动压缩提醒", () => {
       hasCompressed: true,
       format: "markdown",
     })
-    expect(markdown).toContain("SUMMARY FORMAT (dense facts, zero narrative)")
-    expect(markdown).toContain("Open objectives")
-    expect(markdown).not.toContain("BABEL FORMAT LOCK")
+    expect(markdown).toContain("FORMAT (dense facts, zero prose)")
+    expect(markdown).toContain("Open objectives:")
+    expect(markdown).not.toContain("BABEL LOCK")
 
     const json = buildNudgeText({
       growthTokens: 51_000,
@@ -183,9 +183,9 @@ describe("主动压缩提醒", () => {
       hasCompressed: true,
       format: "json",
     })
-    expect(json).toContain("SUMMARY FORMAT (JSON, zero commentary)")
+    expect(json).toContain("FORMAT (JSON schema only)")
     expect(json).toContain("progress{completed,active,blocked}")
-    expect(json).not.toContain("BABEL FORMAT LOCK")
+    expect(json).not.toContain("BABEL LOCK")
   })
 
   it("多次连续提醒时累积显示增长量（50k -> 100k -> 150k 形态）", async () => {
@@ -202,7 +202,7 @@ describe("主动压缩提醒", () => {
     await maybeNudge(input(storage, messages))
     expect(messages).toHaveLength(4)
     const firstGrowth = priceText("x".repeat(12_000)) - priceText("x".repeat(4_000))
-    expect(messages[3]?.content[0]?.text).toContain(`about ${formatTokens(firstGrowth)} tokens since the session started`)
+    expect(messages[3]?.content[0]?.text).toContain(`+${formatTokens(firstGrowth)} since session start.`)
     expect((await loadState(storage, "ses_test")).nudgeCount).toBe(1)
 
     // 清理掉追加的单条 notice，模拟进入下一轮
@@ -213,7 +213,7 @@ describe("主动压缩提醒", () => {
     await maybeNudge(input(storage, messages))
     expect(messages).toHaveLength(4)
     const secondGrowth = priceText("x".repeat(20_000)) - priceText("x".repeat(4_000))
-    expect(messages[3]?.content[0]?.text).toContain(`about ${formatTokens(secondGrowth)} tokens since the session started`)
+    expect(messages[3]?.content[0]?.text).toContain(`+${formatTokens(secondGrowth)} since session start.`)
     expect((await loadState(storage, "ses_test")).nudgeCount).toBe(2)
   })
 
@@ -227,7 +227,7 @@ describe("主动压缩提醒", () => {
     messages[1] = { id: "m1", role: "assistant", content: [{ type: "text", text: "x".repeat(12_000) }] }
     await maybeNudge(input(storage, messages))
     expect(messages).toHaveLength(4)
-    expect(messages[3]?.content[0]?.text).toContain("If this flow is still in use, leave it")
+    expect(messages[3]?.content[0]?.text).toContain("If the current task is settled, call `compress`")
     const state = await loadState(storage, "ses_test")
     expect(state.nudgeCount).toBe(1)
 
@@ -385,7 +385,7 @@ describe("主动压缩提醒", () => {
     await maybeNudge(input(storage, messages))
     expect(messages).toHaveLength(6)
     expect(messages[5]?.content[0]?.text).toContain(
-      `about ${formatTokens(priceText("r".repeat(8_000)))} tokens since the session started`,
+      `+${formatTokens(priceText("r".repeat(8_000)))} since session start.`,
     )
     expect((await loadState(storage, "ses_test")).nudgeCount).toBe(1)
   })
@@ -405,7 +405,7 @@ describe("主动压缩提醒", () => {
     })
     await maybeNudge(input(storage, messages))
     expect(messages).toHaveLength(5)
-    expect(messages[4]?.content[0]?.text).toContain("about 1.5k tokens since the session started")
+    expect(messages[4]?.content[0]?.text).toContain("+1.5k since session start.")
   })
 
   it("工具定义变多也计入增长量", async () => {
@@ -433,7 +433,7 @@ describe("主动压缩提醒", () => {
       promptTokens: 84_000,
       contextLimit: 200_000,
     })
-    expect(text.split("\n")[0]).toBe("[context-reminder] Window usage: ~42% (84k / 200k).")
+    expect(text.split("\n")[0]).toBe("[context-reminder] ~42% (84k/200k), +51k since last compress.")
   })
 
   it("占用或窗口未知时不写 Window usage 行", () => {
@@ -444,8 +444,8 @@ describe("主动压缩提醒", () => {
       format: "babel",
       promptTokens: 84_000,
     })
-    expect(noLimit).not.toContain("Window usage")
-    expect(noLimit.split("\n")[0]).toBe("[context-reminder]")
+    expect(noLimit).not.toContain("%")
+    expect(noLimit.split("\n")[0]).toBe("[context-reminder] +51k since last compress.")
 
     const noUsage = buildNudgeText({
       growthTokens: 51_000,
@@ -454,8 +454,8 @@ describe("主动压缩提醒", () => {
       format: "babel",
       contextLimit: 200_000,
     })
-    expect(noUsage).not.toContain("Window usage")
-    expect(noUsage.split("\n")[0]).toBe("[context-reminder]")
+    expect(noUsage).not.toContain("%")
+    expect(noUsage.split("\n")[0]).toBe("[context-reminder] +51k since last compress.")
   })
 
   it("切换模型后立刻按新模型的生效窗口显示占用", async () => {
@@ -475,8 +475,8 @@ describe("主动压缩提醒", () => {
     await maybeNudge({ ...input(storage, messages), model: { providerID: "test", id: "b" } })
     expect(messages).toHaveLength(4)
     const notice = (messages[3]?.content[0] as { text?: string } | undefined)?.text ?? ""
-    expect(notice).toContain("Window usage: ~")
-    expect(notice).toContain("/ 100k")
+    expect(notice).toContain("~")
+    expect(notice).toContain("/100k)")
   })
 })
 
