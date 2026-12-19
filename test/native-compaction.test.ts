@@ -2,7 +2,15 @@ import type { Context } from "@opencode/plugin/tui/context"
 import { access, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
+
+const dialogMock = vi.hoisted(() => ({
+  picked: undefined as "disable" | "keep" | "dismiss" | undefined,
+}))
+
+vi.mock("../src/tui/settings/sub-dialogs.tsx", () => ({
+  showUnifiedSelect: () => Promise.resolve(dialogMock.picked),
+}))
 
 import { DEFAULT_SETTINGS, type Settings } from "../src/shared/settings.ts"
 import { disableNativeCompaction } from "../src/compression/native-compaction.ts"
@@ -31,6 +39,7 @@ function promptContext(
   picked: "disable" | "keep" | "dismiss",
   toasts: { message: string; variant?: string }[],
 ): Context {
+  dialogMock.picked = picked
   return {
     client: {
       config: {

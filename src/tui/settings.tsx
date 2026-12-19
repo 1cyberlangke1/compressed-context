@@ -142,6 +142,7 @@ export function SettingsCommand(props: {
     })
     const pickedKey = await showUnifiedSelect<string>(props.context, {
       title: copy().settings.modelPicker,
+      placeholder: copy().settings.modelPickerHint,
       options: pickerOptions.map((option) => ({
         title: option.title,
         value: option.value.key,
