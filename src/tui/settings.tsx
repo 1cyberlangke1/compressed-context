@@ -235,6 +235,13 @@ export function SettingsCommand(props: {
         onCycleScope={cycleScope}
         onAddScope={pickModelScope}
         updateBadge={updateBadge}
+        uiCopy={() => ({
+          footerHint: copy().settings.footerHint,
+          footerHintEditing: copy().settings.footerHintEditing,
+          footerHintPicker: copy().settings.footerHintPicker,
+          searchPlaceholder: copy().settings.searchPlaceholder,
+          invalidInput: copy().settings.invalidInput,
+        })}
       />
     ))
     props.context.ui.dialog.set({ size: "large", centered: true })
