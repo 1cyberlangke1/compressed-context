@@ -133,13 +133,18 @@ export function extractMessagePlainText(message: StoredMessage): string {
   return parts.join("\n")
 }
 
-/** 输入：纯文本 + 关键词；输出：带命中上下文的紧凑片段（用于 LIKE 回退或短词查询）。 */
-function buildSnippet(text: string, query: string, maxChars = 220): string {
+/** 输入：纯文本 + 查询词列表；输出：带最早命中上下文的紧凑片段。 */
+function buildSnippet(text: string, terms: readonly string[], maxChars = 220): string {
   const clean = text.replace(/\s+/g, " ").trim()
   if (clean.length <= maxChars) return clean
   const lower = clean.toLowerCase()
-  const needle = query.trim().toLowerCase()
-  const idx = needle.length > 0 ? lower.indexOf(needle) : -1
+  let idx = -1
+  for (const term of terms) {
+    const needle = term.trim().toLowerCase()
+    if (needle.length === 0) continue
+    const hit = lower.indexOf(needle)
+    if (hit >= 0 && (idx < 0 || hit < idx)) idx = hit
+  }
   if (idx < 0) return `${clean.slice(0, maxChars)}…`
   const start = Math.max(0, idx - 60)
   const end = Math.min(clean.length, start + maxChars)
@@ -158,18 +163,32 @@ function sanitizeQuery(raw: string): string {
   return chars.length > MAX_QUERY_CODEPOINTS ? chars.slice(0, MAX_QUERY_CODEPOINTS).join("") : cleaned
 }
 
-/** 输入：已清理的用户查询词；输出：安全的 FTS5 查询表达式（支持多词非连续命中并免疫所有操作符注入）。 */
-function escapeFts5Query(clean: string): string {
-  const tokens = clean.split(/\s+/).filter((token) => token.length > 0)
-  if (tokens.length > 1 && tokens.every((token) => Array.from(token).length >= 3)) {
-    return tokens.map((token) => `"${token.replaceAll('"', '""')}"`).join(" ")
-  }
-  return `"${clean.replaceAll('"', '""')}"`
+/** 输入：已清理的用户查询词；输出：按空白拆分后的非空词列表。 */
+function splitQueryTerms(clean: string): string[] {
+  return clean.split(/\s+/).filter((token) => token.length > 0)
+}
+
+/** 输入：查询词列表；输出：每个词独立引号转义的 FTS5 AND 表达式（免疫操作符注入）。 */
+function buildFts5Query(terms: readonly string[]): string {
+  return terms.map((token) => `"${token.replaceAll('"', '""')}"`).join(" ")
+}
+
+/** 输入：查询词列表；输出：是否每个词都满足 FTS5 trigram 至少 3 个码点的要求。 */
+function canUseFts5Trigram(terms: readonly string[]): boolean {
+  return terms.length > 0 && terms.every((token) => Array.from(token).length >= 3)
 }
 
 /** 输入：用户输入查询词；输出：转义后的 LIKE 模糊匹配模式。 */
 function escapeLikePattern(raw: string): string {
   return `%${raw.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_")}%`
+}
+
+/** 输入：查询词列表与可选 block 过滤；输出：按词 AND 拼接的 LIKE WHERE 子句列表。 */
+function buildLikeClauses(terms: readonly string[], blockKey: string | undefined): readonly string[] {
+  const clauses = ["session_id = ?"]
+  if (blockKey !== undefined) clauses.push("block_id = ?")
+  clauses.push(...terms.map(() => "plain_text LIKE ? ESCAPE '\\'"))
+  return clauses
 }
 
 function sqliteErrorText(error: unknown): string {
@@ -362,10 +381,6 @@ export async function openTranscriptSearchDb(dbPath: string): Promise<Transcript
     searchFtsBlockRel,
     countFtsSession,
     countFtsBlock,
-    searchLikeSession,
-    searchLikeBlock,
-    countLikeSession,
-    countLikeBlock,
   } = statements
   const onFatalError = (error: unknown): void => {
     if (isFatalSqliteError(error)) {
@@ -389,10 +404,6 @@ export async function openTranscriptSearchDb(dbPath: string): Promise<Transcript
     searchFtsBlockRel,
     countFtsSession,
     countFtsBlock,
-    searchLikeSession,
-    searchLikeBlock,
-    countLikeSession,
-    countLikeBlock,
   }, onFatalError)
 }
 
@@ -498,31 +509,6 @@ function prepareStatements(db: SqliteDatabase) {
       `)
     : undefined
 
-  const searchLikeSession = db.prepare(`
-    SELECT session_id, block_id, msg_index, msg_id, role, plain_text
-    FROM transcript_messages
-    WHERE session_id = ? AND plain_text LIKE ? ESCAPE '\\'
-    ORDER BY id DESC
-    LIMIT ? OFFSET ?
-  `)
-  const searchLikeBlock = db.prepare(`
-    SELECT session_id, block_id, msg_index, msg_id, role, plain_text
-    FROM transcript_messages
-    WHERE session_id = ? AND block_id = ? AND plain_text LIKE ? ESCAPE '\\'
-    ORDER BY id DESC
-    LIMIT ? OFFSET ?
-  `)
-  const countLikeSession = db.prepare(`
-    SELECT COUNT(*) AS cnt
-    FROM transcript_messages
-    WHERE session_id = ? AND plain_text LIKE ? ESCAPE '\\'
-  `)
-  const countLikeBlock = db.prepare(`
-    SELECT COUNT(*) AS cnt
-    FROM transcript_messages
-    WHERE session_id = ? AND block_id = ? AND plain_text LIKE ? ESCAPE '\\'
-  `)
-
   return {
     upsertBlock,
     deleteBlockMessages,
@@ -539,10 +525,6 @@ function prepareStatements(db: SqliteDatabase) {
     searchFtsBlockRel,
     countFtsSession,
     countFtsBlock,
-    searchLikeSession,
-    searchLikeBlock,
-    countLikeSession,
-    countLikeBlock,
   }
 }
 
@@ -568,10 +550,6 @@ function buildTranscriptDbFacade(
     searchFtsBlockRel,
     countFtsSession,
     countFtsBlock,
-    searchLikeSession,
-    searchLikeBlock,
-    countLikeSession,
-    countLikeBlock,
   } = stmts
 
   return {
@@ -676,22 +654,24 @@ function buildTranscriptDbFacade(
       const offset = clampFiniteInt(options?.offset, 0, 0, Number.MAX_SAFE_INTEGER)
       const sort = options?.sort === "relevance" ? "relevance" : "newest"
       const blockID = options?.blockID?.trim()
+      const blockKey = blockID !== undefined && blockID.length > 0 ? blockID : undefined
+      const terms = splitQueryTerms(trimmed)
 
-      // FTS5 trigram 需要至少 3 个字符；短于 3 个字符（如 "缓存"、"AI"）自动走 LIKE 精确子串匹配！
+      // FTS5 trigram 每个词至少 3 个码点；含短词或多个词时逐词 AND 匹配，避免整句短语命中 0 条喵
       const ftsSessionStmt = sort === "relevance" ? searchFtsSessionRel : searchFtsSessionNewest
       const ftsBlockStmt = sort === "relevance" ? searchFtsBlockRel : searchFtsBlockNewest
-      const canUseTrigram =
+      const useFts =
         db.supportsFts5Trigram &&
         ftsSessionStmt !== undefined &&
         ftsBlockStmt !== undefined &&
-        Array.from(trimmed).length >= 3
+        canUseFts5Trigram(terms)
 
-      if (canUseTrigram) {
+      if (useFts) {
         try {
-          const matchExpr = escapeFts5Query(trimmed)
+          const matchExpr = buildFts5Query(terms)
           const rows = (
-            blockID !== undefined && blockID.length > 0
-              ? ftsBlockStmt.all(matchExpr, sessionID, blockID, limit, offset)
+            blockKey !== undefined
+              ? ftsBlockStmt.all(matchExpr, sessionID, blockKey, limit, offset)
               : ftsSessionStmt.all(matchExpr, sessionID, limit, offset)
           ) as unknown as readonly {
             readonly session_id: string
@@ -718,12 +698,20 @@ function buildTranscriptDbFacade(
       }
 
       try {
-        const pattern = escapeLikePattern(trimmed)
-        const rows = (
-          blockID !== undefined && blockID.length > 0
-            ? searchLikeBlock.all(sessionID, blockID, pattern, limit, offset)
-            : searchLikeSession.all(sessionID, pattern, limit, offset)
-        ) as unknown as readonly {
+        const clauses = buildLikeClauses(terms, blockKey)
+        const stmt = db.prepare(`
+          SELECT session_id, block_id, msg_index, msg_id, role, plain_text
+          FROM transcript_messages
+          WHERE ${clauses.join(" AND ")}
+          ORDER BY id DESC
+          LIMIT ? OFFSET ?
+        `)
+        const patterns = terms.map((term) => escapeLikePattern(term))
+        const params: unknown[] =
+          blockKey !== undefined
+            ? [sessionID, blockKey, ...patterns, limit, offset]
+            : [sessionID, ...patterns, limit, offset]
+        const rows = stmt.all(...params) as unknown as readonly {
           readonly session_id: string
           readonly block_id: string
           readonly msg_index: number
@@ -737,7 +725,7 @@ function buildTranscriptDbFacade(
           msgIndex: row.msg_index,
           ...(typeof row.msg_id === "string" && row.msg_id.length > 0 ? { msgID: row.msg_id } : {}),
           role: row.role,
-          snippet: buildSnippet(row.plain_text, trimmed),
+          snippet: buildSnippet(row.plain_text, terms),
           score: 0,
         }))
       } catch (error) {
@@ -749,17 +737,19 @@ function buildTranscriptDbFacade(
       const trimmed = sanitizeQuery(query)
       if (trimmed.length === 0) return 0
       const blockID = options?.blockID?.trim()
-      const canUseTrigram =
+      const blockKey = blockID !== undefined && blockID.length > 0 ? blockID : undefined
+      const terms = splitQueryTerms(trimmed)
+      const useFts =
         db.supportsFts5Trigram &&
         countFtsSession !== undefined &&
         countFtsBlock !== undefined &&
-        Array.from(trimmed).length >= 3
-      if (canUseTrigram) {
+        canUseFts5Trigram(terms)
+      if (useFts) {
         try {
-          const matchExpr = escapeFts5Query(trimmed)
+          const matchExpr = buildFts5Query(terms)
           const row =
-            blockID !== undefined && blockID.length > 0
-              ? countFtsBlock.get(matchExpr, sessionID, blockID)
+            blockKey !== undefined
+              ? countFtsBlock.get(matchExpr, sessionID, blockKey)
               : countFtsSession.get(matchExpr, sessionID)
           const cnt = row?.["cnt"]
           return typeof cnt === "number" ? cnt : 0
@@ -768,11 +758,15 @@ function buildTranscriptDbFacade(
         }
       }
       try {
-        const pattern = escapeLikePattern(trimmed)
-        const row =
-          blockID !== undefined && blockID.length > 0
-            ? countLikeBlock.get(sessionID, blockID, pattern)
-            : countLikeSession.get(sessionID, pattern)
+        const clauses = buildLikeClauses(terms, blockKey)
+        const stmt = db.prepare(`
+          SELECT COUNT(*) AS cnt
+          FROM transcript_messages
+          WHERE ${clauses.join(" AND ")}
+        `)
+        const patterns = terms.map((term) => escapeLikePattern(term))
+        const params: unknown[] = blockKey !== undefined ? [sessionID, blockKey, ...patterns] : [sessionID, ...patterns]
+        const row = stmt.get(...params)
         const cnt = row?.["cnt"]
         return typeof cnt === "number" ? cnt : 0
       } catch (error) {

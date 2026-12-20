@@ -118,6 +118,31 @@ describe("独立低内存 SQLite FTS5 搜索库、后台迁移与 search_context
     expect(db.search("ses_b", "秘密配置")).toHaveLength(1)
   })
 
+  it("多词查询含短词时逐词 AND 匹配，不再被当成整句连续短语", async () => {
+    const db = await createTempDb()
+    db.saveBlock("ses_mixed", { id: "b1", fromId: "m0", toId: "m2" }, [
+      {
+        id: "m0",
+        role: "user",
+        content: [{ type: "text", text: "制作封面视频时用 moss-video 渲染和 ffmpeg 处理字幕与配音" }],
+      },
+      { id: "m1", role: "assistant", content: [{ type: "text", text: "另一条只提到 ffmpeg 和字幕" }] },
+      { id: "m2", role: "user", content: [{ type: "text", text: "完全无关的消息" }] },
+    ])
+
+    const mixedQuery = "moss-video 视频 ffmpeg 字幕 封面 渲染"
+    expect(db.search("ses_mixed", mixedQuery).map((hit) => hit.msgIndex)).toEqual([0])
+    expect(db.countSearch("ses_mixed", mixedQuery)).toBe(1)
+
+    // 短词与全词都必须命中同一条消息，但词序可以打散
+    expect(db.search("ses_mixed", "字幕 ffmpeg").map((hit) => hit.msgIndex).sort()).toEqual([0, 1])
+    expect(db.countSearch("ses_mixed", "字幕 ffmpeg")).toBe(2)
+    expect(db.search("ses_mixed", "视频 字幕").map((hit) => hit.msgIndex)).toEqual([0])
+    expect(db.countSearch("ses_mixed", "视频 字幕")).toBe(1)
+    expect(db.search("ses_mixed", "视频 不存在的词")).toHaveLength(0)
+    expect(db.countSearch("ses_mixed", "视频 不存在的词")).toBe(0)
+  })
+
   it("后台分批迁移：迁入 14 个正常旧 KV 块并删除旧 KV，1 个损坏块记 failed 不拖垮整体，实时推送进度", async () => {
     const storage = createScanMemoryStorage()
     const db = await createTempDb()
