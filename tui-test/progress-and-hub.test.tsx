@@ -109,7 +109,17 @@ describe("炫彩渐近安慰进度条、迁移弹窗与跨插件侧栏交织渲�
     expect(formatCompactionTransition(stage2, "原文")).toBe("[T1]×3→[T2]")
     expect(rainbowColorAt(0)).toMatch(/^#[0-9a-f]{6}$/i)
     expect(rainbowColorAt(0.5)).toMatch(/^#[0-9a-f]{6}$/i)
-    expect(rainbowColorAt(1)).toMatch(/^#[0-9a-f]{6}$/i)
+    expect(rainbowColorAt(1)).toBe(rainbowColorAt(0))
+
+    // 单阶段长任务：20 秒时不应直接冲到 90% 卡死，30s → 120s 仍持续可见推进
+    const single: CompactionProgressPayload = { ...base, estimatedStages: 1 }
+    const s20 = comfortProgressRatio(single, 21_000)
+    const s60 = comfortProgressRatio(single, 61_000)
+    const s120 = comfortProgressRatio(single, 121_000)
+    expect(s20).toBeLessThan(0.55)
+    expect(s60).toBeGreaterThan(s20 + 0.15)
+    expect(s120).toBeGreaterThan(s60 + 0.08)
+    expect(s120).toBeLessThan(0.9)
   })
 
   test("宽屏 (90列) 与手机 Termux 窄屏 (38列) 视觉渲染检查：交织顺序正确、不溢出不折行成一大坨", async () => {

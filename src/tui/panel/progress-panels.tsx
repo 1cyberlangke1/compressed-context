@@ -16,14 +16,25 @@ import { contextRpc, rpcLocation } from "../../shared/rpc.ts"
 import { localeArgument, type Settings } from "../../shared/settings.ts"
 import { mix, toHex, type Rgb } from "../chart/color.ts"
 
-/** 炫彩彩虹渐变色带：青 → 蓝 → 紫 → 粉 → 金。 */
+/** 炫彩彩虹闭合渐变色带：青 → 蓝 → 紫 → 粉 → 橙 → 金 → 碧绿 → 青（首尾同色，循环流动无硬切缝）。 */
 const RAINBOW_STOPS: readonly Rgb[] = [
   [0x22, 0xd3, 0xee], // cyan
   [0x60, 0xa5, 0xfa], // sky-blue
   [0xa7, 0x8b, 0xfa], // violet
   [0xf4, 0x72, 0xb6], // pink
+  [0xfb, 0x92, 0x3c], // coral-orange
   [0xfb, 0xbf, 0x24], // amber-gold
+  [0x34, 0xd3, 0x99], // emerald-mint
+  [0x22, 0xd3, 0xee], // cyan (closed loop)
 ]
+
+/** 1/8 格亚字符填充块：让进度前沿平滑推进，避免整格跳变。 */
+const PARTIAL_BLOCKS = [" ", "▏", "▎", "▍", "▌", "▋", "▊", "▉"] as const
+
+/** 将任意相位归一化到 [0, 1)，支持向左或向右平滑循环流动。 */
+function wrapUnit(value: number): number {
+  return ((value % 1) + 1) % 1
+}
 
 /**
  * 输入：0..1 的归一化位置。
@@ -53,9 +64,9 @@ export function comfortProgressRatio(progress: CompactionProgressPayload, nowMs:
   const completed = Math.min(total - 1, Math.max(0, progress.completedStages))
   const stageSpan = 1 / total
   const elapsedSec = Math.max(0, (nowMs - progress.stageStartedAt) / 1000)
-  // 先快后慢：前 2 秒快速冲出约 25%，6 秒约 57%，渐近上限 90%。
-  const intra = 0.9 * (1 - Math.exp(-elapsedSec / 6))
-  return Math.min(0.98, Math.max(0.03, completed / total + stageSpan * intra))
+  // 双曲渐近（半程 25 秒）：前 10 秒约 29%，25 秒约 49%，60 秒约 67%，120 秒约 79%，持续变慢但长任务仍在推进、永不到 100%。
+  const intra = 0.96 * (elapsedSec / (elapsedSec + 25))
+  return Math.min(0.98, 0.03 + 0.95 * (completed / total + stageSpan * intra))
 }
 
 /**
@@ -127,26 +138,36 @@ export function RainbowBarView(props: {
 }): JSX.Element {
   const clamped = createMemo(() => Math.min(1, Math.max(0, props.ratio)))
   const percentText = createMemo(() => `${Math.round(clamped() * 100).toString().padStart(3, " ")}%`)
-  const filledCount = createMemo(() => Math.round(clamped() * props.cells))
-  const indices = createMemo(() => Array.from({ length: Math.max(4, props.cells) }, (_, i) => i))
+  const cellCount = createMemo(() => Math.max(4, props.cells))
+  const exactFilled = createMemo(() => clamped() * cellCount())
+  const fullCells = createMemo(() => Math.floor(exactFilled()))
+  const partialIndex = createMemo(() => Math.floor((exactFilled() - fullCells()) * 8))
+  const indices = createMemo(() => Array.from({ length: cellCount() }, (_, i) => i))
+  const headerPadRight = createMemo(() => (cellCount() >= 10 ? 2 : 0))
   const displayTitle = createMemo(() => {
     if (props.maxHeaderWidth === undefined || props.maxHeaderWidth <= 0) return props.title
     const badgeWidth = visualWidth(props.badge)
-    const available = Math.max(4, props.maxHeaderWidth - badgeWidth - 1)
+    const available = Math.max(4, props.maxHeaderWidth - badgeWidth - headerPadRight() - 1)
     return truncateVisual(props.title, available)
   })
   const titleChars = createMemo(() => Array.from(displayTitle()))
 
   return (
     <box width="100%" flexDirection="column">
-      <box width="100%" flexDirection="row" justifyContent="space-between" height={1}>
+      <box
+        width="100%"
+        flexDirection="row"
+        justifyContent="space-between"
+        paddingRight={headerPadRight()}
+        height={1}
+      >
         <text fg={props.titleColor}>
           <For each={titleChars()}>
             {(ch, idx) => {
               const pos = () => {
                 const denom = Math.max(1, titleChars().length - 1)
                 const shift = props.phaseOffset ?? 0
-                return (idx() / denom + shift) % 1
+                return wrapUnit(idx() / denom - shift)
               }
               return (
                 <span style={{ fg: rainbowColorAt(pos()) }}>
@@ -156,22 +177,27 @@ export function RainbowBarView(props: {
             }}
           </For>
         </text>
-        <text fg={rainbowColorAt(((props.phaseOffset ?? 0) + 0.85) % 1)}>{props.badge}</text>
+        <text fg={rainbowColorAt(wrapUnit(0.85 - (props.phaseOffset ?? 0)))}>{props.badge}</text>
       </box>
       <box width="100%" flexDirection="row" gap={1} height={1}>
         <text>
           <For each={indices()}>
             {(idx) => {
-              const filled = () => idx < filledCount()
+              const glyph = () => {
+                if (idx < fullCells()) return "█"
+                if (idx === fullCells() && partialIndex() > 0) return PARTIAL_BLOCKS[partialIndex()] ?? "█"
+                return "░"
+              }
+              const activeCell = () => idx < fullCells() || (idx === fullCells() && partialIndex() > 0)
               const pos = () => {
                 const denom = Math.max(1, indices().length - 1)
                 const base = idx / denom
                 const shift = props.phaseOffset ?? 0
-                return (base + shift) % 1
+                return wrapUnit(base - shift)
               }
               return (
-                <span style={{ fg: filled() ? rainbowColorAt(pos()) : props.mutedColor }}>
-                  {filled() ? "█" : "░"}
+                <span style={{ fg: activeCell() ? rainbowColorAt(pos()) : props.mutedColor }}>
+                  {glyph()}
                 </span>
               )
             }}
@@ -237,7 +263,7 @@ export function CompactionProgressPanel(props: {
     props.overrideProgress !== undefined ? props.overrideProgress() : liveProgress(),
   )
 
-  // 仅在压缩活跃且开关开启时才启动 250ms 动画帧，平时零定时器开销；若后端失联超时自动隐藏并停表！
+  // 仅在压缩活跃且开关开启时才启动 80ms (~12.5fps) 丝滑动画帧，平时零定时器开销；若后端失联超时自动隐藏并停表！
   createEffect(() => {
     const active = props.settings.enabled && props.settings.showCompactionProgress && progress()?.active === true
     if (!active) return
@@ -251,7 +277,7 @@ export function CompactionProgressPanel(props: {
           setLiveProgress(undefined)
         }
       }
-    }, 250)
+    }, 80)
     onCleanup(() => {
       clearInterval(timer)
     })
@@ -264,7 +290,7 @@ export function CompactionProgressPanel(props: {
     const current = progress()
     return current === undefined ? 0 : comfortProgressRatio(current, now())
   })
-  const phaseShift = createMemo(() => ((now() / 1800) % 1))
+  const phaseShift = createMemo(() => (now() / 2400) % 1)
   const cells = createMemo(() => computeBarCells(props.context.renderer.width))
 
   return (
