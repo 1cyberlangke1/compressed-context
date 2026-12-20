@@ -44,6 +44,8 @@ import {
 import { checkLatestVersion } from "../src/shared/update.ts"
 import { diffLines } from "../src/shared/line-diff.ts"
 import { accumulateBuckets, emptyBuckets } from "../src/shared/tokens-buckets.ts"
+import { collectBuckets } from "../src/shared/tokens-collect.ts"
+import { openTranscriptSearchDb } from "../src/compression/transcript-db.ts"
 import { renderBrailleChart } from "../src/tui/chart/cache-chart.ts"
 
 function percentile(sorted: readonly number[], p: number): number {
@@ -914,6 +916,77 @@ async function runMicroBench(): Promise<boolean> {
   })
   results["estimate-context-30turns"] = { avgMs: round(estimateAvgMs, 3) }
   check("estimate-context.budget", estimateAvgMs < 300, `avg ${estimateAvgMs.toFixed(3)}ms >= 300ms`)
+
+  // 5. Batch 10 热路径：1000 条消息长对话热缓存 collectBuckets。
+  const longConv = buildConversation(500)
+  collectBuckets({ system: longConv.system, tools: longConv.tools, messages: longConv.messages })
+  const collectWarmAvgMs = timeAvgMs(30, () => {
+    collectBuckets({ system: longConv.system, tools: longConv.tools, messages: longConv.messages })
+  })
+  results["tokens-collect-1000msg-warm"] = { avgMs: round(collectWarmAvgMs, 3), messages: longConv.messages.length }
+  check("tokens-collect-1000msg-warm.budget", collectWarmAvgMs < 5, `avg ${collectWarmAvgMs.toFixed(3)}ms >= 5ms`)
+
+  // 6. Batch 10 热路径：CJK 密集文本（~260KB）冷扫描。
+  const cjkText = "压缩上下文索引检索与分段缓存策略校验，包含中文标点、数字12345与代码符号。".repeat(6500)
+  const cjkAvgMs = timeAvgMs(20, () => {
+    const target = emptyBuckets()
+    accumulateBuckets(cjkText, target)
+  })
+  results["tokens-buckets-cjk-260kb"] = { avgMs: round(cjkAvgMs, 3), chars: cjkText.length }
+  check("tokens-buckets-cjk-260kb.budget", cjkAvgMs < 20, `avg ${cjkAvgMs.toFixed(3)}ms >= 20ms`)
+
+  // 7. Batch 10 热路径：SQLite FTS5 宽查询（2000 条消息，newest + relevance）。
+  const ftsDir = mkdtempSync(join(tmpdir(), "cc-micro-fts-"))
+  try {
+    const db = await openTranscriptSearchDb(join(ftsDir, "transcripts.sqlite"))
+    try {
+      for (let b = 0; b < 50; b += 1) {
+        const msgs = Array.from({ length: 40 }, (_, i) => ({
+          role: i % 2 === 0 ? "user" : "assistant",
+          content: [{ type: "text", text: `Block ${b} Msg ${i}: workspace compaction index search benchmark 关键检索词 ${i % 7 === 0 ? "needle_hit" : "common_term"}` }],
+        }))
+        db.saveBlock("s-bench", { id: `b-${b.toString()}`, fromId: `m-${(b * 40).toString()}`, toId: `m-${(b * 40 + 39).toString()}` }, msgs)
+      }
+      const newestHits = db.search("s-bench", "workspace", { limit: 12, sort: "newest" })
+      check("sqlite-fts5-broad-newest.hits", newestHits.length === 12, `expected 12 hits, got ${newestHits.length}`)
+      const ftsNewestAvgMs = timeAvgMs(20, () => {
+        db.search("s-bench", "workspace", { limit: 12, sort: "newest" })
+      })
+      results["sqlite-fts5-broad-newest"] = { avgMs: round(ftsNewestAvgMs, 3) }
+      check("sqlite-fts5-broad-newest.budget", ftsNewestAvgMs < 30, `avg ${ftsNewestAvgMs.toFixed(3)}ms >= 30ms`)
+
+      const relHits = db.search("s-bench", "workspace", { limit: 12, sort: "relevance" })
+      check("sqlite-fts5-broad-relevance.hits", relHits.length === 12, `expected 12 hits, got ${relHits.length}`)
+      const ftsRelAvgMs = timeAvgMs(20, () => {
+        db.search("s-bench", "workspace", { limit: 12, sort: "relevance" })
+      })
+      results["sqlite-fts5-broad-relevance"] = { avgMs: round(ftsRelAvgMs, 3) }
+      check("sqlite-fts5-broad-relevance.budget", ftsRelAvgMs < 40, `avg ${ftsRelAvgMs.toFixed(3)}ms >= 40ms`)
+    } finally {
+      db.close()
+    }
+  } finally {
+    rmSync(ftsDir, { recursive: true, force: true })
+  }
+
+  // 8. cache-drops-diff：~240KB 请求报文差异对比。
+  const bigMsgs = Array.from({ length: 80 }, (_, i) => ({
+    role: i % 2 === 0 ? "user" : "assistant",
+    content: `Msg ${i}: ` + "The quick brown fox jumps over the lazy dog. 中文测试。".repeat(35),
+  }))
+  const prevReq = JSON.stringify({ model: "claude-sonnet-4", system: "sys".repeat(200), messages: bigMsgs })
+  const nextReq = JSON.stringify({
+    model: "claude-sonnet-4",
+    system: "sys".repeat(200),
+    messages: bigMsgs.map((m, i) => (i === 75 ? { ...m, content: `${m.content} MUTATED` } : m)),
+  })
+  const dropProbe = diffRequests(prevReq, nextReq)
+  check("cache-drops-diff-240kb.cause", dropProbe.cause === "history", `expected history, got ${dropProbe.cause}`)
+  const dropAvgMs = timeAvgMs(15, () => {
+    diffRequests(prevReq, nextReq)
+  })
+  results["cache-drops-diff-240kb"] = { avgMs: round(dropAvgMs, 3), bytes: prevReq.length }
+  check("cache-drops-diff-240kb.budget", dropAvgMs < 30, `avg ${dropAvgMs.toFixed(3)}ms >= 30ms`)
 
   const ok = failures.length === 0
   console.log(JSON.stringify({ ok, failures, micro: results }, null, 2))
