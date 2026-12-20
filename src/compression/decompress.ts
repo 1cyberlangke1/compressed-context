@@ -157,15 +157,17 @@ async function appendStoredTranscript(
   cap: number,
   append: (text: string) => Promise<void>,
 ): Promise<void> {
+  const renderAndAppend = async (message: StoredMessage, index: number): Promise<void> => {
+    const text = await renderStoredMessage(message, sessionID, block.id, index, tempFiles, cap)
+    if (text.length > 0) await append(text)
+  }
   try {
     const db = await getSharedTranscriptDb()
     if (db.hasBlock(sessionID, block.id)) {
       const messages = db.loadBlockMessages(sessionID, block.id)
       for (let index = 0; index < messages.length; index += 1) {
         const message = messages[index]
-        if (message === undefined) continue
-        const text = await renderStoredMessage(message, sessionID, block.id, index, tempFiles, cap)
-        if (text.length > 0) await append(text)
+        if (message !== undefined) await renderAndAppend(message, index)
       }
       return
     }
@@ -183,8 +185,7 @@ async function appendStoredTranscript(
       await append(`[missing transcript message ${index.toString()} for ${block.id}]`)
       continue
     }
-    const text = await renderStoredMessage(message, sessionID, block.id, index, tempFiles, cap)
-    if (text.length > 0) await append(text)
+    await renderAndAppend(message, index)
   }
 }
 
@@ -331,5 +332,3 @@ export async function resolveDecompress(
   }
   return { status: "ok", inline: `${header}\n${chunks.join("")}`, tokens }
 }
-
-

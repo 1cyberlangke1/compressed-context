@@ -189,25 +189,19 @@ export async function registerCompressTool(ctx: Plugin.Context): Promise<Compres
             // legacy 替身路径没有原始消息列表，用 eligible（空）自身报告。
             const report = eligibilityReport(messages ?? eligible)
             const funnel = `${report.eligible.toString()} eligible of ${report.total.toString()} total (${report.checkpoints.toString()} checkpoint blocks, ${report.afterLastUser.toString()} at or after the last user message)`
-            return report.hasCompletedTurn
-              ? failure(
-                  "NOTHING_TO_COMPRESS",
-                  `nothing to compress: ${report.total.toString()} messages in context, all ${report.checkpoints.toString()} earlier messages already folded into compressed blocks`,
-                  {
-                    expected: "at least one compressible message before the last user turn",
-                    got: funnel,
-                    fix: "keep working; call compress again after new non-checkpoint conversation accumulates",
-                  },
-                )
-              : failure(
-                  "NOTHING_TO_COMPRESS",
-                  `nothing to compress yet: ${report.total.toString()} messages in context, no completed turn to fold — too little conversation has accumulated`,
-                  {
-                    expected: "at least one compressible message before the last user turn",
-                    got: funnel,
-                    fix: "keep working; call compress again after more conversation accumulates",
-                  },
-                )
+            return failure(
+              "NOTHING_TO_COMPRESS",
+              report.hasCompletedTurn
+                ? `nothing to compress: ${report.total.toString()} messages in context, all ${report.checkpoints.toString()} earlier messages already folded into compressed blocks`
+                : `nothing to compress yet: ${report.total.toString()} messages in context, no completed turn to fold — too little conversation has accumulated`,
+              {
+                expected: "at least one compressible message before the last user turn",
+                got: funnel,
+                fix: report.hasCompletedTurn
+                  ? "keep working; call compress again after new non-checkpoint conversation accumulates"
+                  : "keep working; call compress again after more conversation accumulates",
+              },
+            )
           }
           if (sourceChars < MIN_SOURCE_CHARS) {
             return failure(
@@ -247,11 +241,12 @@ export async function registerCompressTool(ctx: Plugin.Context): Promise<Compres
           }
           const validation = validateSummary(summary, sourceChars, undefined, limits.blockChars)
           if (!validation.ok) {
+            const flagged = validation.fields.join(", ") || "summary"
             return failure("VALIDATION_FAILED", validation.message, {
-              at: validation.fields.join(", ") || "summary",
+              at: flagged,
               expected: `non-empty fields and length within [${MIN_SOURCE_CHARS.toString()}, ${limits.blockChars.toString()}]`,
               got: validation.message,
-              fix: `fix the flagged fields (${validation.fields.join(", ") || "summary"}) and call compress again`,
+              fix: `fix the flagged fields (${flagged}) and call compress again`,
             })
           }
 

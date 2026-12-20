@@ -31,6 +31,16 @@ export function createStats(categories: TokenCategories, now: number): ContextSt
   return { ...categories, estimatedTotal: totalCategories(categories), at: now }
 }
 
+const ZERO_CATEGORIES: TokenCategories = {
+  system: 0,
+  tools: 0,
+  tool: 0,
+  text: 0,
+  recent: 0,
+  summaries: 0,
+  media: 0,
+}
+
 /** 输入：现有统计（可能没有）+ 最近请求估算与真实值；输出：附加了最新请求对比字段的统计。 */
 export function withLastRequest(
   stats: ContextStats | undefined,
@@ -38,13 +48,7 @@ export function withLastRequest(
   lastReal: number,
   now: number,
 ): ContextStats {
-  const base =
-    stats ??
-    createStats(
-      { system: 0, tools: 0, tool: 0, text: 0, recent: 0, summaries: 0, media: 0 },
-      now,
-    )
-  return { ...base, lastEstimate, lastReal }
+  return { ...(stats ?? createStats(ZERO_CATEGORIES, now)), lastEstimate, lastReal }
 }
 
 /** 输入：任意 metadata 值；输出：合法数字或 undefined。 */
@@ -60,39 +64,20 @@ function readNumber(value: unknown): number | undefined {
 export function parseStats(value: unknown): ContextStats | undefined {
   if (typeof value !== "object" || value === null) return undefined
   const record = value as Record<string, unknown>
-  const system = readNumber(record["system"])
-  const tools = readNumber(record["tools"])
-  const tool = readNumber(record["tool"])
-  const text = readNumber(record["text"])
-  // 旧版本没有 recent 字段；缺省按 0 处理，避免统计整块失效。
-  const recent = record["recent"] === undefined ? 0 : readNumber(record["recent"])
-  const summaries = readNumber(record["summaries"])
-  const media = readNumber(record["media"])
+  const categories = {} as Record<CategoryKey, number>
+  for (const key of CATEGORY_KEYS) {
+    // 旧版本没有 recent 字段；缺省按 0 处理，避免统计整块失效。
+    const parsed = key === "recent" && record[key] === undefined ? 0 : readNumber(record[key])
+    if (parsed === undefined) return undefined
+    categories[key] = parsed
+  }
   const estimatedTotal = readNumber(record["estimatedTotal"])
   const at = readNumber(record["at"])
+  if (estimatedTotal === undefined || at === undefined) return undefined
   const lastEstimate = record["lastEstimate"] === undefined ? undefined : readNumber(record["lastEstimate"])
   const lastReal = record["lastReal"] === undefined ? undefined : readNumber(record["lastReal"])
-  if (
-    system === undefined ||
-    tools === undefined ||
-    tool === undefined ||
-    text === undefined ||
-    recent === undefined ||
-    summaries === undefined ||
-    media === undefined ||
-    estimatedTotal === undefined ||
-    at === undefined
-  ) {
-    return undefined
-  }
   return {
-    system,
-    tools,
-    tool,
-    text,
-    recent,
-    summaries,
-    media,
+    ...categories,
     estimatedTotal,
     at,
     ...(lastEstimate !== undefined && lastReal !== undefined && lastReal > 0
@@ -127,23 +112,13 @@ export function mergeMetadata(
   // 发布新一轮上下文估算时保留上一条请求的真实对比，直到下一次 step.ended 覆盖。
   const lastEstimate = stats.lastEstimate ?? previous?.lastEstimate
   const lastReal = stats.lastReal ?? previous?.lastReal
-  return {
-    ...(metadata ?? {}),
-    [STATS_KEY]: {
-      system: stats.system,
-      tools: stats.tools,
-      tool: stats.tool,
-      text: stats.text,
-      recent: stats.recent,
-      summaries: stats.summaries,
-      media: stats.media,
-      estimatedTotal: stats.estimatedTotal,
-      at: stats.at,
-      ...(lastEstimate !== undefined && lastReal !== undefined
-        ? { lastEstimate, lastReal }
-        : {}),
-    },
+  const entry: Record<string, JsonValue> = {
+    estimatedTotal: stats.estimatedTotal,
+    at: stats.at,
+    ...(lastEstimate !== undefined && lastReal !== undefined ? { lastEstimate, lastReal } : {}),
   }
+  for (const key of CATEGORY_KEYS) entry[key] = stats[key]
+  return { ...(metadata ?? {}), [STATS_KEY]: entry }
 }
 
 /** 缩放倍率允许范围：与社区 TokenScope 一致，超出后不采用该倍率。 */
@@ -177,36 +152,22 @@ export function scaleTokenCategories(
     sanitized[key] = Number.isFinite(raw) && raw > 0 ? raw : 0
   }
   const localTotal = totalCategories(sanitized)
-  if (!Number.isFinite(targetTotal) || targetTotal <= 0 || localTotal <= 0) {
-    return {
-      system: sanitized.system,
-      tools: sanitized.tools,
-      tool: sanitized.tool,
-      text: sanitized.text,
-      recent: sanitized.recent,
-      summaries: sanitized.summaries,
-      media: sanitized.media,
-    }
-  }
+  if (!Number.isFinite(targetTotal) || targetTotal <= 0 || localTotal <= 0) return sanitized
   const ratio = targetTotal / localTotal
   if (!Number.isFinite(ratio) || ratio <= 0) return sanitized
   if (options?.force !== true && scaleFactorOf(targetTotal, localTotal) === undefined) return sanitized
   const goal = Math.round(targetTotal)
-  if (!Number.isFinite(goal) || goal <= 0) {
-    return { system: 0, tools: 0, tool: 0, text: 0, recent: 0, summaries: 0, media: 0 }
-  }
+  if (!Number.isFinite(goal) || goal <= 0) return { ...ZERO_CATEGORIES }
   const rounded = {} as Record<CategoryKey, number>
   const remainders: { key: CategoryKey; rem: number; index: number }[] = []
   let sum = 0
-  for (let index = 0; index < CATEGORY_KEYS.length; index += 1) {
-    const key = CATEGORY_KEYS[index]
-    if (key === undefined) continue
+  CATEGORY_KEYS.forEach((key, index) => {
     const exact = sanitized[key] * ratio
     const value = Number.isFinite(exact) && exact > 0 ? Math.floor(exact) : 0
     rounded[key] = value
     sum += value
     remainders.push({ key, rem: Number.isFinite(exact) ? exact - value : 0, index })
-  }
+  })
   let diff = goal - sum
   if (diff > 0) {
     remainders.sort((a, b) => b.rem - a.rem || a.index - b.index)
@@ -229,15 +190,7 @@ export function scaleTokenCategories(
       if (!reduced) break
     }
   }
-  return {
-    system: rounded.system,
-    tools: rounded.tools,
-    tool: rounded.tool,
-    text: rounded.text,
-    recent: rounded.recent,
-    summaries: rounded.summaries,
-    media: rounded.media,
-  }
+  return rounded
 }
 
 export interface ScaledCategory {

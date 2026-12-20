@@ -1,12 +1,4 @@
-import {
-  FALLBACK_ERROR,
-  FALLBACK_SUCCESS,
-  FALLBACK_WARNING,
-  mix,
-  toHex,
-  toRgb,
-  type Rgb,
-} from "./color.ts"
+import { FALLBACK_ERROR, FALLBACK_SUCCESS, FALLBACK_WARNING, mix, toHex, toRgb, type Rgb } from "./color.ts"
 
 /** 侧栏里折线图的默认尺寸：28 列 × 10 行（点阵 56 × 40）。 */
 export const CHART_WIDTH = 28
@@ -54,11 +46,7 @@ function toPositiveInt(value: number, fallback: number): number {
   return Number.isFinite(value) ? Math.max(1, Math.floor(value)) : fallback
 }
 
-/**
- * 输入：图表高度（行）+ 标签步长（默认 10%）+ 网格步长（默认 20%）。
- * 输出：100/90/…/10 的刻度行号与文本，以及 80/60/40/20 的网格行。
- * 预期：10 行时 10% 正好一行；行不够时同行的低刻度会被丢弃，避免标签重叠。
- */
+/** 生成 y 轴刻度（默认 10% 步长）与网格行号（默认 20% 步长）；同行低刻度丢弃避免重叠。 */
 export function chartAxis(
   height: number,
   labelStep = 10,
@@ -70,17 +58,19 @@ export function chartAxis(
   const rows = toPositiveInt(height, 1)
   const safeLabel = toPositiveInt(labelStep, 10)
   const safeGrid = toPositiveInt(gridStep, 20)
+  const rowOf = (value: number): number =>
+    Math.min(rows - 1, Math.max(0, Math.round(((100 - value) / 100) * rows)))
   const seen = new Set<number>()
   const labels: ChartAxisLabel[] = []
   for (let value = 100; value > 0; value -= safeLabel) {
-    const row = Math.min(rows - 1, Math.max(0, Math.round(((100 - value) / 100) * rows)))
+    const row = rowOf(value)
     if (seen.has(row)) continue
     seen.add(row)
     labels.push({ row, text: `${value.toString().padStart(3, " ")}%` })
   }
   const gridRows: number[] = []
   for (let value = 100 - safeGrid; value > 0; value -= safeGrid) {
-    const row = Math.min(rows - 1, Math.max(0, Math.round(((100 - value) / 100) * rows)))
+    const row = rowOf(value)
     if (!gridRows.includes(row)) gridRows.push(row)
   }
   return { labels, gridRows }
@@ -180,11 +170,7 @@ function valueAtColumn(column: number, width: number, values: readonly number[])
   return a + (b - a) * fraction
 }
 
-/**
- * 输入：命中率序列（旧 → 新）、宽、高、逐列颜色函数。
- * 输出：按行排列的 Braille 折线；空 cell 是 NBSP。
- * 预期：0% 在底行，100% 在顶行；单点画水平线；空数组返回空。
- */
+/** 渲染 Braille 折线图（旧 → 新，0% 底行，100% 顶行，空 cell 为 NBSP）。 */
 export function renderBrailleChart(
   values: readonly number[],
   width: number = CHART_WIDTH,
@@ -203,27 +189,16 @@ export function renderBrailleChart(
   const top = 1
   const bottom = Math.max(top, dotHeight - 2)
   const yOf = (value: number): number =>
-    Math.min(
-      bottom,
-      Math.max(top, Math.round(top + (1 - clampPercent(value) / 100) * (bottom - top))),
-    )
+    Math.min(bottom, Math.max(top, Math.round(top + (1 - clampPercent(value) / 100) * (bottom - top))))
 
   if (values.length === 1) {
-    const value = values[0] ?? 0
-    line(points, dotWidth, dotHeight, 0, yOf(value), dotWidth - 1, yOf(value))
+    const y = yOf(values[0] ?? 0)
+    line(points, dotWidth, dotHeight, 0, y, dotWidth - 1, y)
   } else {
     for (let index = 0; index < values.length - 1; index += 1) {
       const x0 = Math.round((index * (dotWidth - 1)) / (values.length - 1))
       const x1 = Math.round(((index + 1) * (dotWidth - 1)) / (values.length - 1))
-      line(
-        points,
-        dotWidth,
-        dotHeight,
-        x0,
-        yOf(values[index] ?? 0),
-        x1,
-        yOf(values[index + 1] ?? 0),
-      )
+      line(points, dotWidth, dotHeight, x0, yOf(values[index] ?? 0), x1, yOf(values[index + 1] ?? 0))
     }
   }
 

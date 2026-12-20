@@ -95,19 +95,14 @@ function subtreeLines(block: Block, path: string, all: Map<string, Block>, visit
     cursor = next
     chain.push(cursor)
   }
-  const lines: TreeLine[] = []
-  if (chain.length >= 3) {
-    const tokens = chain.reduce((sum, item) => sum + item.summaryTokens, 0)
-    const foldedPath = `${path}-${chain.length.toString()}`
-    lines.push({ path: foldedPath, block: cursor, tokens, title: summaryTitleOf(chain) })
-    childrenOf(cursor, all).forEach((child, index) => {
-      lines.push(...subtreeLines(child, `${foldedPath}.${(index + 1).toString()}`, all, visited))
-    })
-    return lines
-  }
-  lines.push({ path, block, tokens: block.summaryTokens, title: summaryTitleOf([block]) })
-  childrenOf(block, all).forEach((child, index) => {
-    lines.push(...subtreeLines(child, `${path}.${(index + 1).toString()}`, all, visited))
+  const folded = chain.length >= 3
+  const headPath = folded ? `${path}-${chain.length.toString()}` : path
+  const headBlock = folded ? cursor : block
+  const tokens = folded ? chain.reduce((sum, item) => sum + item.summaryTokens, 0) : block.summaryTokens
+  const title = summaryTitleOf(folded ? chain : [block])
+  const lines: TreeLine[] = [{ path: headPath, block: headBlock, tokens, title }]
+  childrenOf(headBlock, all).forEach((child, index) => {
+    lines.push(...subtreeLines(child, `${headPath}.${(index + 1).toString()}`, all, visited))
   })
   return lines
 }
@@ -377,7 +372,7 @@ export async function executeSearchContext(
 
     const nextOffset = offset + returned < total ? offset + returned : undefined
     if (nextOffset !== undefined) {
-      lines.push(`next: offset=${nextOffset.toString()} (${(offset + returned).toString()}/${total.toString()})`)
+      lines.push(`next: offset=${nextOffset.toString()} (${nextOffset.toString()}/${total.toString()})`)
     }
 
     return deliverPaginatedText({
@@ -425,7 +420,7 @@ export async function executeSearchContext(
             ? [`${block}: no messages in range (total ${total.toString()})`]
             : [header, "", formatStoredMessages(block, slice, offset)]
         if (nextOffset !== undefined) {
-          bodyParts.push("", `next: offset=${nextOffset.toString()} (${(offset + slice.length).toString()}/${total.toString()})`)
+          bodyParts.push("", `next: offset=${nextOffset.toString()} (${nextOffset.toString()}/${total.toString()})`)
         }
         return await deliverPaginatedText({
           body: bodyParts.join("\n"),

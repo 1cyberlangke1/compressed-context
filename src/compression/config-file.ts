@@ -187,41 +187,22 @@ export function diffRemovedPaths(
   return removed
 }
 
-/** 输入：目标文件路径 + 要删除的键路径；输出：成功或错误。预期：保留注释与格式，单次读盘后原子写入。 */
-export async function removeConfigValues(
+/** 输入：配置文件路径 + jsonc 变更清单；输出：成功或错误。预期：保留注释与格式，单次读盘后原子写入。 */
+async function editConfigFile(
   path: string,
-  paths: readonly (readonly string[])[],
+  edits: readonly { readonly path: readonly string[]; readonly value: unknown }[],
+  missingAsEmpty: boolean,
 ): Promise<ConfigWriteResult> {
-  if (paths.length === 0) return { ok: true }
+  if (edits.length === 0) return { ok: true }
   const read = await readConfigFile(path)
   if (read.error !== undefined) return { ok: false, error: read.error.message }
-  if (read.value === undefined) return { ok: true }
-
-  let text = read.text ?? "{}"
-  for (const keyPath of paths) {
-    text = applyEdits(text, modify(text, [...keyPath], undefined, { formattingOptions: { insertSpaces: true, tabSize: 2 } }))
-  }
-  const validated = parseConfig(text, path)
-  if (validated.error !== undefined) return { ok: false, error: validated.error.message }
-  return writeTextAtomic(path, text)
-}
-
-/**
- * 输入：配置文件路径 + 只含变化键的补丁。
- * 输出：成功或错误。
- * 预期：保留注释与格式；解析失败绝不覆盖；单次读盘后先写临时文件再替换。
- */
-export async function writeConfigValues(path: string, patch: ConfigValues): Promise<ConfigWriteResult> {
-  if (Object.keys(patch).length === 0) return { ok: true }
-
-  const read = await readConfigFile(path)
-  if (read.error !== undefined) return { ok: false, error: read.error.message }
+  if (read.value === undefined && !missingAsEmpty) return { ok: true }
 
   let text = read.value === undefined ? "{}" : (read.text ?? "{}")
-  for (const leaf of flattenPatch(patch)) {
+  for (const edit of edits) {
     text = applyEdits(
       text,
-      modify(text, leaf.path, leaf.value, {
+      modify(text, [...edit.path], edit.value, {
         formattingOptions: { insertSpaces: true, tabSize: 2 },
       }),
     )
@@ -229,6 +210,27 @@ export async function writeConfigValues(path: string, patch: ConfigValues): Prom
   const validated = parseConfig(text, path)
   if (validated.error !== undefined) return { ok: false, error: validated.error.message }
   return writeTextAtomic(path, text)
+}
+
+/** 输入：目标文件路径 + 要删除的键路径；输出：成功或错误。预期：保留注释与格式，单次读盘后原子写入。 */
+export function removeConfigValues(
+  path: string,
+  paths: readonly (readonly string[])[],
+): Promise<ConfigWriteResult> {
+  return editConfigFile(
+    path,
+    paths.map((keyPath) => ({ path: keyPath, value: undefined })),
+    false,
+  )
+}
+
+/**
+ * 输入：配置文件路径 + 只含变化键的补丁。
+ * 输出：成功或错误。
+ * 预期：保留注释与格式；解析失败绝不覆盖；单次读盘后先写临时文件再替换。
+ */
+export function writeConfigValues(path: string, patch: ConfigValues): Promise<ConfigWriteResult> {
+  return editConfigFile(path, flattenPatch(patch), true)
 }
 
 /**

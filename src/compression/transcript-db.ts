@@ -169,12 +169,6 @@ function safeJsonSnippet(value: unknown, maxLen: number): string {
   }
 }
 
-/** 输入：MessageLike 或 StoredMessage；输出：归一化后的 StoredMessage。 */
-function normalizeStoredMessage(msg: MessageLike | StoredMessage): StoredMessage {
-  // 统一走 toStoredMessage 以保证 bytes 转 base64 安全。
-  return toStoredMessage(msg as MessageLike)
-}
-
 /** 输入：StoredMessage；输出：用于 FTS5 建索引的纯文本。 */
 export function extractMessagePlainText(message: StoredMessage): string {
   const parts: string[] = []
@@ -373,17 +367,21 @@ function initSchema(db: SqliteDatabase): void {
  * 输入：数据库路径（支持 `:memory:` 或磁盘路径）。
  * 输出：已初始化表结构与 FTS5 索引的 `TranscriptSearchDb`。
  */
+function closeQuietly(db: SqliteDatabase): void {
+  try {
+    db.close()
+  } catch {
+    // ignore
+  }
+}
+
 async function openInitializedSqlite(dbPath: string): Promise<SqliteDatabase> {
   const db = await openSqlite(dbPath)
   try {
     initSchema(db)
     return db
   } catch (error) {
-    try {
-      db.close()
-    } catch {
-      // ignore
-    }
+    closeQuietly(db)
     throw error
   }
 }
@@ -405,11 +403,7 @@ export async function openTranscriptSearchDb(dbPath: string): Promise<Transcript
   try {
     statements = prepareStatements(db)
   } catch (error) {
-    try {
-      db.close()
-    } catch {
-      // ignore
-    }
+    closeQuietly(db)
     throw error
   }
   const onFatalError = (error: unknown): void => {
@@ -539,46 +533,85 @@ function buildTranscriptDbFacade(
     return prepared
   }
 
+  const runImmediateTx = (work: () => void): void => {
+    try {
+      withBusyRetry(() => {
+        db.exec("BEGIN IMMEDIATE")
+        try {
+          work()
+          db.exec("COMMIT")
+        } catch (error) {
+          try {
+            db.exec("ROLLBACK")
+          } catch {
+            // ignore
+          }
+          throw error
+        }
+      })
+    } catch (error) {
+      onFatalError(error)
+      throw error
+    }
+  }
+
+  const parseSearchScope = (
+    query: string,
+    blockID?: string,
+  ): { readonly terms: string[]; readonly blockKey: string | undefined } | undefined => {
+    const trimmed = sanitizeQuery(query)
+    if (trimmed.length === 0) return undefined
+    const rawBlock = blockID?.trim()
+    return {
+      terms: splitQueryTerms(trimmed),
+      blockKey: rawBlock !== undefined && rawBlock.length > 0 ? rawBlock : undefined,
+    }
+  }
+
+  const toSearchHit = (
+    row: {
+      readonly session_id: string
+      readonly block_id: string
+      readonly msg_index: number
+      readonly msg_id: string | null
+      readonly role: string
+    },
+    snippet: string,
+    score: number,
+  ): TranscriptSearchHit => ({
+    sessionID: row.session_id,
+    blockID: row.block_id,
+    msgIndex: row.msg_index,
+    ...(typeof row.msg_id === "string" && row.msg_id.length > 0 ? { msgID: row.msg_id } : {}),
+    role: row.role,
+    snippet,
+    score,
+  })
+
   return {
     driver: db.driver,
     supportsFts5Trigram: db.supportsFts5Trigram,
     saveBlock(sessionID, block, messages) {
       if (isSessionDeleted(sessionID)) return
-      try {
-        withBusyRetry(() => {
-          db.exec("BEGIN IMMEDIATE")
-          try {
-            upsertBlock.run(sessionID, block.id, block.fromId, block.toId, messages.length, Date.now())
-            deleteBlockMessages.run(sessionID, block.id)
-            for (let index = 0; index < messages.length; index += 1) {
-              const msg = messages[index]
-              if (msg === undefined) continue
-              const stored = normalizeStoredMessage(msg)
-              const plain = extractMessagePlainText(stored)
-              insertMessage.run(
-                sessionID,
-                block.id,
-                index,
-                stored.id ?? null,
-                stored.role,
-                JSON.stringify(stored),
-                plain,
-              )
-            }
-            db.exec("COMMIT")
-          } catch (error) {
-            try {
-              db.exec("ROLLBACK")
-            } catch {
-              // ignore
-            }
-            throw error
-          }
-        })
-      } catch (error) {
-        onFatalError(error)
-        throw error
-      }
+      runImmediateTx(() => {
+        upsertBlock.run(sessionID, block.id, block.fromId, block.toId, messages.length, Date.now())
+        deleteBlockMessages.run(sessionID, block.id)
+        for (let index = 0; index < messages.length; index += 1) {
+          const msg = messages[index]
+          if (msg === undefined) continue
+          const stored = toStoredMessage(msg as MessageLike)
+          const plain = extractMessagePlainText(stored)
+          insertMessage.run(
+            sessionID,
+            block.id,
+            index,
+            stored.id ?? null,
+            stored.role,
+            JSON.stringify(stored),
+            plain,
+          )
+        }
+      })
     },
     hasBlock(sessionID, blockID) {
       try {
@@ -635,14 +668,12 @@ function buildTranscriptDbFacade(
       return out
     },
     search(sessionID, query, options) {
-      const trimmed = sanitizeQuery(query)
-      if (trimmed.length === 0) return []
+      const scope = parseSearchScope(query, options?.blockID)
+      if (scope === undefined) return []
+      const { terms, blockKey } = scope
       const limit = clampFiniteInt(options?.limit, 12, 1, 50)
       const offset = clampFiniteInt(options?.offset, 0, 0, Number.MAX_SAFE_INTEGER)
       const sort = options?.sort === "relevance" ? "relevance" : "newest"
-      const blockID = options?.blockID?.trim()
-      const blockKey = blockID !== undefined && blockID.length > 0 ? blockID : undefined
-      const terms = splitQueryTerms(trimmed)
 
       // FTS5 trigram 每个词至少 3 个码点；含短词或多个词时逐词 AND 匹配，避免整句短语命中 0 条喵
       const ftsSessionStmt = sort === "relevance" ? searchFtsSessionRel : searchFtsSessionNewest
@@ -669,15 +700,13 @@ function buildTranscriptDbFacade(
             readonly snippet: string
             readonly score: number
           }[]
-          return rows.map((row) => ({
-            sessionID: row.session_id,
-            blockID: row.block_id,
-            msgIndex: row.msg_index,
-            ...(typeof row.msg_id === "string" && row.msg_id.length > 0 ? { msgID: row.msg_id } : {}),
-            role: row.role,
-            snippet: typeof row.snippet === "string" ? row.snippet : "",
-            score: typeof row.score === "number" ? row.score : 0,
-          }))
+          return rows.map((row) =>
+            toSearchHit(
+              row,
+              typeof row.snippet === "string" ? row.snippet : "",
+              typeof row.score === "number" ? row.score : 0,
+            ),
+          )
         } catch (error) {
           onFatalError(error)
           // FTS 查询偶发失败时自动回退 LIKE
@@ -706,26 +735,16 @@ function buildTranscriptDbFacade(
           readonly role: string
           readonly plain_text: string
         }[]
-        return rows.map((row) => ({
-          sessionID: row.session_id,
-          blockID: row.block_id,
-          msgIndex: row.msg_index,
-          ...(typeof row.msg_id === "string" && row.msg_id.length > 0 ? { msgID: row.msg_id } : {}),
-          role: row.role,
-          snippet: buildSnippet(row.plain_text, terms),
-          score: 0,
-        }))
+        return rows.map((row) => toSearchHit(row, buildSnippet(row.plain_text, terms), 0))
       } catch (error) {
         onFatalError(error)
         return []
       }
     },
     countSearch(sessionID, query, options) {
-      const trimmed = sanitizeQuery(query)
-      if (trimmed.length === 0) return 0
-      const blockID = options?.blockID?.trim()
-      const blockKey = blockID !== undefined && blockID.length > 0 ? blockID : undefined
-      const terms = splitQueryTerms(trimmed)
+      const scope = parseSearchScope(query, options?.blockID)
+      if (scope === undefined) return 0
+      const { terms, blockKey } = scope
       const useFts =
         db.supportsFts5Trigram &&
         countFtsSession !== undefined &&
@@ -762,26 +781,10 @@ function buildTranscriptDbFacade(
       }
     },
     deleteSession(sessionID) {
-      try {
-        withBusyRetry(() => {
-          db.exec("BEGIN IMMEDIATE")
-          try {
-            deleteSessionMsgs.run(sessionID)
-            deleteSessionBlocks.run(sessionID)
-            db.exec("COMMIT")
-          } catch (error) {
-            try {
-              db.exec("ROLLBACK")
-            } catch {
-              // ignore
-            }
-            throw error
-          }
-        })
-      } catch (error) {
-        onFatalError(error)
-        throw error
-      }
+      runImmediateTx(() => {
+        deleteSessionMsgs.run(sessionID)
+        deleteSessionBlocks.run(sessionID)
+      })
       try {
         db.exec("PRAGMA incremental_vacuum(64);")
       } catch {

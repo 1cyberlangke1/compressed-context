@@ -153,40 +153,26 @@ export function buildFieldRows(input: {
   const scoped = resolveScoped(settings, key)
   const limit = effectiveWindow(scoped, window)
   const threshold = triggerTokens(scoped, limit)
-  const labels: Record<ModelOverrideField, string> = {
-    contextLimit: copy.settings.limit,
-    triggerPercent: copy.settings.threshold,
-    nudgeGrowthTokens: copy.settings.nudgeGrowth,
-    summaryBlockPercent: copy.settings.summaryBlockPercent,
-    summaryTotalPercent: copy.settings.summaryTotalPercent,
-    recentT1Blocks: copy.settings.recentT1Blocks,
-  }
-  return (
-    [
-      "contextLimit",
-      "triggerPercent",
-      "nudgeGrowthTokens",
-      "summaryBlockPercent",
-      "summaryTotalPercent",
-      "recentT1Blocks",
-    ] as const
-  ).map((field) => {
-    const overridden = override[field] !== undefined
-    const raw = scoped[field]
-    return {
-      field,
-      label: labels[field],
-      overridden,
-      value: formatFieldValue(field, raw, copy),
-      preview: formatPreview(field, limit, threshold, scoped, window, copy),
-    }
-  })
+  const fields: readonly (readonly [ModelOverrideField, string])[] = [
+    ["contextLimit", copy.settings.limit],
+    ["triggerPercent", copy.settings.threshold],
+    ["nudgeGrowthTokens", copy.settings.nudgeGrowth],
+    ["summaryBlockPercent", copy.settings.summaryBlockPercent],
+    ["summaryTotalPercent", copy.settings.summaryTotalPercent],
+    ["recentT1Blocks", copy.settings.recentT1Blocks],
+  ]
+  return fields.map(([field, label]) => ({
+    field,
+    label,
+    overridden: override[field] !== undefined,
+    value: formatFieldValue(field, scoped[field], copy),
+    preview: formatPreview(field, limit, threshold, scoped, window, copy),
+  }))
 }
 
 /** 输入：字段 + 值 + 文案；输出：展示文本。 */
 function formatFieldValue(field: ModelOverrideField, value: unknown, copy: Messages): string {
   if (field === "contextLimit") {
-    if (value === "auto") return copy.settings.limitAuto
     return typeof value === "number" ? formatTokens(value) : copy.settings.limitAuto
   }
   if (field === "nudgeGrowthTokens") {
@@ -213,14 +199,15 @@ function formatPreview(
     return copy.modelPanel.windowNative(formatTokens(native))
   }
   if (field === "triggerPercent") return threshold === undefined ? "" : formatTokens(threshold)
-  if (field === "nudgeGrowthTokens") return ""
-  if (field === "recentT1Blocks") return ""
-  if (limit === undefined) return ""
-  const chars =
-    field === "summaryBlockPercent"
-      ? Math.round((limit * settings.summaryBlockPercent) / 100)
-      : Math.round((limit * settings.summaryTotalPercent) / 100)
-  return `≈ ${formatTokens(chars)}`
+  if (field === "nudgeGrowthTokens" || field === "recentT1Blocks" || limit === undefined) return ""
+  const pct =
+    field === "summaryBlockPercent" ? settings.summaryBlockPercent : settings.summaryTotalPercent
+  return `≈ ${formatTokens(Math.round((limit * pct) / 100))}`
+}
+
+function splitExactKey(key: string): readonly [string, string] | undefined {
+  const slash = key.indexOf("/")
+  return slash >= 0 ? [key.slice(0, slash), key.slice(slash + 1)] : undefined
 }
 
 /**
@@ -229,11 +216,10 @@ function formatPreview(
  * 预期：精确键按 provider 拆分；模型名键用空 provider 只命中名称级。
  */
 export function resolveScoped(settings: Settings, key: string): ScopedSettings {
-  if (isExactKey(key)) {
-    const slash = key.indexOf("/")
-    return resolveForModel(settings, { providerID: key.slice(0, slash), id: key.slice(slash + 1) })
-  }
-  return resolveForModel(settings, { providerID: "", id: key })
+  const exact = splitExactKey(key)
+  return exact !== undefined
+    ? resolveForModel(settings, { providerID: exact[0], id: exact[1] })
+    : resolveForModel(settings, { providerID: "", id: key })
 }
 
 /**
@@ -272,11 +258,9 @@ export function currentKeyOf(
 
 /** 输入：模型名；输出：该名字下的第一个原生窗口；找不到时 undefined。 */
 export function windowOf(entries: readonly ModelEntry[], key: string): number | undefined {
-  if (isExactKey(key)) {
-    const slash = key.indexOf("/")
-    const providerID = key.slice(0, slash)
-    const id = key.slice(slash + 1)
-    return entries.find((entry) => entry.providerID === providerID && entry.id === id)?.limit
+  const exact = splitExactKey(key)
+  if (exact !== undefined) {
+    return entries.find((entry) => entry.providerID === exact[0] && entry.id === exact[1])?.limit
   }
   return entriesByName(entries, key)[0]?.limit
 }

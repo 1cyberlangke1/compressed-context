@@ -90,58 +90,76 @@ export interface DistillOnceResult {
  *       所以保留区吃光候选时会一路让位到能合两个块为止。
  */
 export function pickMergeGroup(blocks: readonly Block[], recentT1Blocks: number): MergeGroup | undefined {
-  const t1Count = blocks.reduce((sum, block) => (block.tier === 1 ? sum + 1 : sum), 0)
+  const t1Indices: number[] = []
+  for (let i = 0; i < blocks.length; i += 1) {
+    if (blocks[i]?.tier === 1) t1Indices.push(i)
+  }
   const safeRecent = Number.isFinite(recentT1Blocks) ? Math.max(0, Math.round(recentT1Blocks)) : 0
-  const maxKeep = Math.min(safeRecent, t1Count)
+  const maxKeep = Math.min(safeRecent, t1Indices.length)
   let fallback: MergeGroup | undefined
   // 从「保留最多」的档位往下试：第一个能真合两个块以上的档位胜出，
   // 这样保留区只在它把候选吃光时才让位，不会因为"少留几块占用更大"被绕过。
   for (let keep = maxKeep; keep >= 0; keep -= 1) {
-    const found = heaviestTierGroup(withoutRecentT1(blocks, keep))
+    const cutIndex = keep <= 0 ? blocks.length : (t1Indices[t1Indices.length - keep] ?? blocks.length)
+    const found = heaviestTierGroup(blocks, cutIndex)
     if (found === undefined) continue
-    const group: MergeGroup = { tier: found.tier, blocks: found.blocks }
-    if (found.blocks.length >= 2) return group
-    fallback ??= group
+    if (found.blocks.length >= 2) return found
+    fallback ??= found
   }
   return fallback
 }
 
-/** 输入：active 链 + 要保留的 T1 块数；输出：剔除最新那几个 T1 之后的链。 */
-function withoutRecentT1(blocks: readonly Block[], keep: number): readonly Block[] {
-  if (keep <= 0) return blocks
-  const protectedIds = new Set<string>()
-  for (let index = blocks.length - 1; index >= 0 && protectedIds.size < keep; index -= 1) {
-    const block = blocks[index]
-    if (block?.tier === 1) protectedIds.add(block.id)
-  }
-  return blocks.filter((block) => !protectedIds.has(block.id))
-}
-
 /**
- * 输入：链（tier 单调不增）。
- * 输出：摘要 token 占用最大的同层段；链为空时 undefined。
+ * 输入：链（tier 单调不增）+ T1 保护起始下标。
+ * 输出：摘要 token 占用最大的同层段（跳过下标 ≥ cutIndex 的 T1 块）；链为空时 undefined。
  * 预期：同一层一定连续，所以「选层」等于「选段」。平票取更靠左（更老）的段，
  *       保证同一份状态永远得到同一个选择。
  */
-function heaviestTierGroup(blocks: readonly Block[]): MergeGroup | undefined {
-  let best: { tier: Tier; blocks: Block[]; mass: number } | undefined
+function heaviestTierGroup(blocks: readonly Block[], cutIndex: number): MergeGroup | undefined {
+  let bestTier: Tier | undefined
+  let bestStart = 0
+  let bestEnd = 0
+  let bestMass = -1
   let index = 0
-  while (index < blocks.length) {
+  const len = blocks.length
+  while (index < len) {
     const first = blocks[index]
     if (first === undefined) break
-    const run: Block[] = [first]
+    if (index >= cutIndex && first.tier === 1) {
+      index += 1
+      continue
+    }
+    const tier = first.tier
+    let mass = first.summaryTokens
+    const start = index
     let cursor = index + 1
-    while (cursor < blocks.length) {
+    while (cursor < len) {
       const next = blocks[cursor]
-      if (next?.tier !== first.tier) break
-      run.push(next)
+      if (next === undefined) break
+      if (cursor >= cutIndex && next.tier === 1) {
+        cursor += 1
+        continue
+      }
+      if (next.tier !== tier) break
+      mass += next.summaryTokens
       cursor += 1
     }
-    const mass = run.reduce((sum, block) => sum + block.summaryTokens, 0)
-    if (best === undefined || mass > best.mass) best = { tier: first.tier, blocks: run, mass }
+    if (bestTier === undefined || mass > bestMass) {
+      bestTier = tier
+      bestStart = start
+      bestEnd = cursor
+      bestMass = mass
+    }
     index = cursor
   }
-  return best === undefined ? undefined : { tier: best.tier, blocks: best.blocks }
+  if (bestTier === undefined) return undefined
+  const run: Block[] = []
+  for (let i = bestStart; i < bestEnd; i += 1) {
+    const block = blocks[i]
+    if (block === undefined || (i >= cutIndex && block.tier === 1)) continue
+    run.push(block)
+  }
+  return { tier: bestTier, blocks: run }
 }
 
 /**

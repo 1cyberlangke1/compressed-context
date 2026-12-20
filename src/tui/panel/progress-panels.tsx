@@ -106,6 +106,57 @@ function computeBarCells(terminalWidth: number | undefined): number {
   return 18
 }
 
+function maxHeaderWidth(terminalWidth: number | undefined): number {
+  return Math.max(16, (terminalWidth !== undefined && terminalWidth > 0 ? terminalWidth : 32) - 2)
+}
+
+function useLiveProgress<T extends { readonly active: boolean }>(params: {
+  readonly context: Context
+  readonly disabled: boolean
+  readonly load: (rpc: ReturnType<typeof contextRpc>, loc: ReturnType<typeof rpcLocation>) => Promise<{ readonly progress?: T | undefined }>
+  readonly subscribe: (rpc: ReturnType<typeof contextRpc>, onData: (data: T) => void) => () => void
+  readonly onActive?: (data: T) => void
+  readonly onInactive?: () => void
+  readonly deps?: () => unknown
+}) {
+  const [live, setLive] = createSignal<T | undefined>(undefined)
+
+  createEffect(() => {
+    if (params.disabled) return
+    params.deps?.()
+    const rpc = contextRpc(params.context.client)
+    const loc = rpcLocation(params.context)
+    let cancelled = false
+    let eventReceived = false
+
+    const apply = (data: T | undefined): void => {
+      if (data?.active) {
+        setLive(() => data)
+        params.onActive?.(data)
+      } else {
+        setLive(undefined)
+        params.onInactive?.()
+      }
+    }
+
+    void params.load(rpc, loc)
+      .then((res) => { if (!cancelled && !eventReceived) apply(res.progress) })
+      .catch(() => undefined)
+
+    const off = params.subscribe(rpc, (data) => {
+      eventReceived = true
+      apply(data)
+    })
+
+    onCleanup(() => {
+      cancelled = true
+      off()
+    })
+  })
+
+  return [live, setLive] as const
+}
+
 /** 渲染一行炫彩渐变进度条 + 百分比（纯视图组件，便于测试与复查）。 */
 export function RainbowBarView(props: {
   readonly title: string
@@ -118,44 +169,27 @@ export function RainbowBarView(props: {
   readonly maxHeaderWidth?: number
 }): JSX.Element {
   const clamped = createMemo(() => Math.min(1, Math.max(0, props.ratio)))
-  const percentText = createMemo(() => `${Math.round(clamped() * 100).toString().padStart(3, " ")}%`)
   const cellCount = createMemo(() => Math.max(4, props.cells))
   const exactFilled = createMemo(() => clamped() * cellCount())
   const fullCells = createMemo(() => Math.floor(exactFilled()))
   const partialIndex = createMemo(() => Math.floor((exactFilled() - fullCells()) * 8))
   const indices = createMemo(() => Array.from({ length: cellCount() }, (_, i) => i))
   const headerPadRight = createMemo(() => (cellCount() >= 10 ? 2 : 0))
-  const displayTitle = createMemo(() => {
-    if (props.maxHeaderWidth === undefined || props.maxHeaderWidth <= 0) return props.title
-    const badgeWidth = visualWidth(props.badge)
-    const available = Math.max(4, props.maxHeaderWidth - badgeWidth - headerPadRight() - 1)
-    return truncateVisual(props.title, available)
+  const titleChars = createMemo(() => {
+    const title = props.maxHeaderWidth === undefined || props.maxHeaderWidth <= 0
+      ? props.title
+      : truncateVisual(props.title, Math.max(4, props.maxHeaderWidth - visualWidth(props.badge) - headerPadRight() - 1))
+    return Array.from(title)
   })
-  const titleChars = createMemo(() => Array.from(displayTitle()))
+  const colorAt = (idx: number, length: number): string =>
+    rainbowColorAt(wrapUnit(idx / Math.max(1, length - 1) - (props.phaseOffset ?? 0)))
 
   return (
     <box width="100%" flexDirection="column">
-      <box
-        width="100%"
-        flexDirection="row"
-        justifyContent="space-between"
-        paddingRight={headerPadRight()}
-        height={1}
-      >
+      <box width="100%" flexDirection="row" justifyContent="space-between" paddingRight={headerPadRight()} height={1}>
         <text fg={props.titleColor}>
           <For each={titleChars()}>
-            {(ch, idx) => {
-              const pos = () => {
-                const denom = Math.max(1, titleChars().length - 1)
-                const shift = props.phaseOffset ?? 0
-                return wrapUnit(idx() / denom - shift)
-              }
-              return (
-                <span style={{ fg: rainbowColorAt(pos()) }}>
-                  <b>{ch}</b>
-                </span>
-              )
-            }}
+            {(ch, idx) => <span style={{ fg: colorAt(idx(), titleChars().length) }}><b>{ch}</b></span>}
           </For>
         </text>
         <text fg={rainbowColorAt(wrapUnit(0.85 - (props.phaseOffset ?? 0)))}>{props.badge}</text>
@@ -164,27 +198,22 @@ export function RainbowBarView(props: {
         <text>
           <For each={indices()}>
             {(idx) => {
-              const glyph = () => {
-                if (idx < fullCells()) return "█"
-                if (idx === fullCells() && partialIndex() > 0) return PARTIAL_BLOCKS[partialIndex()] ?? "█"
-                return "░"
-              }
               const activeCell = () => idx < fullCells() || (idx === fullCells() && partialIndex() > 0)
-              const pos = () => {
-                const denom = Math.max(1, indices().length - 1)
-                const base = idx / denom
-                const shift = props.phaseOffset ?? 0
-                return wrapUnit(base - shift)
-              }
+              const glyph = () =>
+                idx < fullCells()
+                  ? "█"
+                  : idx === fullCells() && partialIndex() > 0
+                    ? (PARTIAL_BLOCKS[partialIndex()] ?? "█")
+                    : "░"
               return (
-                <span style={{ fg: activeCell() ? rainbowColorAt(pos()) : props.mutedColor }}>
+                <span style={{ fg: activeCell() ? colorAt(idx, indices().length) : props.mutedColor }}>
                   {glyph()}
                 </span>
               )
             }}
           </For>
         </text>
-        <text fg={rainbowColorAt(clamped())}>{percentText()}</text>
+        <text fg={rainbowColorAt(clamped())}>{`${Math.round(clamped() * 100).toString().padStart(3, " ")}%`}</text>
       </box>
     </box>
   )
@@ -200,73 +229,46 @@ export function CompactionProgressPanel(props: {
 }): JSX.Element {
   const theme = props.context.theme
   const copy = createMemo(() => resolveMessages(localeArgument(props.settings.locale)))
-  const [liveProgress, setLiveProgress] = createSignal<CompactionProgressPayload | undefined>(undefined)
-  const [lastReceivedAt, setLastReceivedAt] = createSignal<number>(0)
+  const [lastReceivedAt, setLastReceivedAt] = createSignal(0)
   const [now, setNow] = createSignal(Date.now())
 
-  createEffect(() => {
-    if (props.overrideProgress !== undefined) return
-    const sid = props.sessionID
-    const rpc = contextRpc(props.context.client)
-    const loc = rpcLocation(props.context)
-    let cancelled = false
-    let eventReceived = false
-
-    void rpc
-      .compactionProgressGet({ sessionID: sid }, loc)
-      .then((res) => {
-        if (cancelled || eventReceived) return
-        if (res.progress?.active) {
-          setLiveProgress(res.progress)
-          setLastReceivedAt(Date.now())
-        } else {
-          setLiveProgress(undefined)
-        }
-      })
-      .catch(() => undefined)
-
-    const off = rpc.events.on("compactionProgress", (event) => {
-      // 严格按 sessionID 隔离，绝不串会话！
-      if (event.data.sessionID !== sid) return
-      eventReceived = true
-      setLiveProgress(event.data.active ? event.data : undefined)
-      setLastReceivedAt(Date.now())
-      setNow(Date.now())
-    })
-
-    onCleanup(() => {
-      cancelled = true
-      off()
-    })
+  const [liveProgress, setLiveProgress] = useLiveProgress<CompactionProgressPayload>({
+    context: props.context,
+    disabled: props.overrideProgress !== undefined,
+    deps: () => props.sessionID,
+    load: (rpc, loc) => rpc.compactionProgressGet({ sessionID: props.sessionID }, loc),
+    subscribe: (rpc, onData) =>
+      rpc.events.on("compactionProgress", (event) => {
+        // 严格按 sessionID 隔离，绝不串会话！
+        if (event.data.sessionID !== props.sessionID) return
+        onData(event.data)
+        setNow(Date.now())
+      }),
+    onActive: () => { setLastReceivedAt(Date.now()) },
   })
 
   const progress = createMemo(() =>
     props.overrideProgress !== undefined ? props.overrideProgress() : liveProgress(),
   )
+  const visible = createMemo(
+    () => props.settings.enabled && props.settings.showCompactionProgress && progress()?.active === true,
+  )
 
   // 仅在压缩活跃且开关开启时才启动 80ms (~12.5fps) 丝滑动画帧，平时零定时器开销；若后端失联超时自动隐藏并停表！
   createEffect(() => {
-    const active = props.settings.enabled && props.settings.showCompactionProgress && progress()?.active === true
-    if (!active) return
+    if (!visible()) return
     setNow(Date.now())
     const timer = setInterval(() => {
       const currentNow = Date.now()
       setNow(currentNow)
       if (props.overrideProgress === undefined) {
         const updated = lastReceivedAt()
-        if (updated > 0 && currentNow - updated > COMPACTION_STALE_TTL_MS) {
-          setLiveProgress(undefined)
-        }
+        if (updated > 0 && currentNow - updated > COMPACTION_STALE_TTL_MS) setLiveProgress(undefined)
       }
     }, 80)
-    onCleanup(() => {
-      clearInterval(timer)
-    })
+    onCleanup(() => { clearInterval(timer) })
   })
 
-  const visible = createMemo(
-    () => props.settings.enabled && props.settings.showCompactionProgress && progress()?.active === true,
-  )
   const ratio = createMemo(() => {
     const current = progress()
     return current === undefined ? 0 : comfortProgressRatio(current, now())
@@ -276,23 +278,18 @@ export function CompactionProgressPanel(props: {
 
   return (
     <Show when={visible() ? progress() : undefined}>
-      {(current) => {
-        const transition = () => formatCompactionTransition(current(), copy().progress.rawSource)
-        const title = () => `${copy().progress.compacting} ${transition()}`
-        const badge = () => `${current().stageIndex.toString()}/${Math.max(current().stageIndex, current().estimatedStages).toString()}`
-        return (
-          <RainbowBarView
-            title={title()}
-            badge={badge()}
-            ratio={ratio()}
-            cells={cells()}
-            mutedColor={theme.text.muted}
-            titleColor={theme.text.base}
-            phaseOffset={phaseShift()}
-            maxHeaderWidth={Math.max(16, (props.context.renderer.width || 32) - 2)}
-          />
-        )
-      }}
+      {(current) => (
+        <RainbowBarView
+          title={`${copy().progress.compacting} ${formatCompactionTransition(current(), copy().progress.rawSource)}`}
+          badge={`${current().stageIndex.toString()}/${Math.max(current().stageIndex, current().estimatedStages).toString()}`}
+          ratio={ratio()}
+          cells={cells()}
+          mutedColor={theme.text.muted}
+          titleColor={theme.text.base}
+          phaseOffset={phaseShift()}
+          maxHeaderWidth={maxHeaderWidth(props.context.renderer.width)}
+        />
+      )}
     </Show>
   )
 }
@@ -306,53 +303,23 @@ export function MigrationProgressPanel(props: {
 }): JSX.Element {
   const theme = props.context.theme
   const copy = createMemo(() => resolveMessages(localeArgument(props.settings.locale)))
-  const [liveMigration, setLiveMigration] = createSignal<MigrationProgressPayload | undefined>(undefined)
+  let staleTimer: ReturnType<typeof setTimeout> | undefined
+  const clearStale = (): void => {
+    if (staleTimer !== undefined) clearTimeout(staleTimer)
+    staleTimer = undefined
+  }
+  onCleanup(clearStale)
 
-  createEffect(() => {
-    if (props.overrideProgress !== undefined) return
-    const rpc = contextRpc(props.context.client)
-    const loc = rpcLocation(props.context)
-    let cancelled = false
-    let eventReceived = false
-    let staleTimer: ReturnType<typeof setTimeout> | undefined
-
-    const armStaleTimer = (): void => {
-      if (staleTimer !== undefined) clearTimeout(staleTimer)
-      staleTimer = setTimeout(() => {
-        if (!cancelled) setLiveMigration(undefined)
-      }, MIGRATION_STALE_TTL_MS)
-    }
-
-    void rpc
-      .migrationProgressGet({}, loc)
-      .then((res) => {
-        if (cancelled || eventReceived) return
-        if (res.progress?.active) {
-          setLiveMigration(res.progress)
-          armStaleTimer()
-        } else {
-          setLiveMigration(undefined)
-        }
-      })
-      .catch(() => undefined)
-
-    const off = rpc.events.on("migrationProgress", (event) => {
-      eventReceived = true
-      if (event.data.active) {
-        setLiveMigration(event.data)
-        armStaleTimer()
-      } else {
-        if (staleTimer !== undefined) clearTimeout(staleTimer)
-        staleTimer = undefined
-        setLiveMigration(undefined)
-      }
-    })
-
-    onCleanup(() => {
-      cancelled = true
-      if (staleTimer !== undefined) clearTimeout(staleTimer)
-      off()
-    })
+  const [liveMigration, setLiveMigration] = useLiveProgress<MigrationProgressPayload>({
+    context: props.context,
+    disabled: props.overrideProgress !== undefined,
+    load: (rpc, loc) => rpc.migrationProgressGet({}, loc),
+    subscribe: (rpc, onData) => rpc.events.on("migrationProgress", (event) => { onData(event.data) }),
+    onActive: () => {
+      clearStale()
+      staleTimer = setTimeout(() => { setLiveMigration(undefined) }, MIGRATION_STALE_TTL_MS)
+    },
+    onInactive: clearStale,
   })
 
   const migration = createMemo(() =>
@@ -363,19 +330,17 @@ export function MigrationProgressPanel(props: {
   return (
     <Show when={props.settings.enabled && migration()?.active === true ? migration() : undefined}>
       {(current) => {
-        const doneCount = () => current().migrated + current().failed
+        const done = () => current().migrated + current().failed
         const total = () => Math.max(1, current().total)
-        const ratio = () => Math.min(1, doneCount() / total())
-        const badge = () => `${doneCount().toString()}/${total().toString()}`
         return (
           <RainbowBarView
             title={copy().progress.migrating}
-            badge={badge()}
-            ratio={ratio()}
+            badge={`${done().toString()}/${total().toString()}`}
+            ratio={Math.min(1, done() / total())}
             cells={cells()}
             mutedColor={theme.text.muted}
             titleColor={theme.text.feedback.info.base}
-            maxHeaderWidth={Math.max(16, (props.context.renderer.width || 32) - 2)}
+            maxHeaderWidth={maxHeaderWidth(props.context.renderer.width)}
           />
         )
       }}

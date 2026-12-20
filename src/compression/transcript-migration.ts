@@ -131,6 +131,8 @@ async function removeLegacyBlockKv(
  * 预期：先扫描全部待迁移的旧 manifest 键；若为 0 条直接返回 skipped=true（不弹窗、不显示进度条）；
  *       若 >= 1 条则实时推送进度、逐块迁移并删除旧 KV，结束时广播 done=true。
  */
+const SKIPPED_MIGRATION: MigrationSummary = { total: 0, migrated: 0, failed: 0, skipped: true }
+
 export async function migrateLegacyTranscripts(
   storage: StorageLike,
   db: TranscriptSearchDb,
@@ -142,13 +144,9 @@ export async function migrateLegacyTranscripts(
   },
 ): Promise<MigrationSummary> {
   const scanStorage = storage as ScanStorageLike
-  if (scanStorage.scan === undefined) {
-    return { total: 0, migrated: 0, failed: 0, skipped: true }
-  }
+  if (scanStorage.scan === undefined) return SKIPPED_MIGRATION
   const releaseLock = acquireCrossProcessLock(options?.lockPath)
-  if (releaseLock === undefined) {
-    return { total: 0, migrated: 0, failed: 0, skipped: true }
-  }
+  if (releaseLock === undefined) return SKIPPED_MIGRATION
 
   const targets: { readonly key: string; readonly sessionID: string; readonly blockID: string }[] = []
   await forEachScannedEntry(scanStorage, TRANSCRIPT_PREFIX, (entry) => {
@@ -160,7 +158,7 @@ export async function migrateLegacyTranscripts(
 
   if (targets.length === 0) {
     releaseLock()
-    return { total: 0, migrated: 0, failed: 0, skipped: true }
+    return SKIPPED_MIGRATION
   }
 
   const startedAt = Date.now()
@@ -259,15 +257,13 @@ export function scheduleLegacyTranscriptMigration(
   const run = (async (): Promise<MigrationSummary> => {
     try {
       const db = await getDb()
-      if (options?.signal?.aborted) {
-        return { total: 0, migrated: 0, failed: 0, skipped: true }
-      }
+      if (options?.signal?.aborted) return SKIPPED_MIGRATION
       return await migrateLegacyTranscripts(storage, db, {
         ...(options?.signal === undefined ? {} : { signal: options.signal }),
         ...(options?.lockPath === undefined ? {} : { lockPath: options.lockPath }),
       })
     } catch {
-      return { total: 0, migrated: 0, failed: 0, skipped: true }
+      return SKIPPED_MIGRATION
     } finally {
       activeMigration = undefined
     }

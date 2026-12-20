@@ -38,10 +38,25 @@ export function parseJsonObject(body: string): Record<string, unknown> | undefin
 export function canonicalJson(value: unknown): string {
   if (value === undefined) return "null"
   if (value === null || typeof value !== "object") return JSON.stringify(value)
-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`
+  if (Array.isArray(value)) {
+    const n = value.length
+    if (n === 0) return "[]"
+    let out = `[${canonicalJson(value[0])}`
+    for (let i = 1; i < n; i += 1) out += `,${canonicalJson(value[i])}`
+    return `${out}]`
+  }
   const record = value as Record<string, unknown>
-  const keys = Object.keys(record).sort()
-  return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(",")}}`
+  const keys = Object.keys(record)
+  const n = keys.length
+  if (n === 0) return "{}"
+  if (n > 1) keys.sort()
+  let key = keys[0] ?? ""
+  let out = `{${JSON.stringify(key)}:${canonicalJson(record[key])}`
+  for (let i = 1; i < n; i += 1) {
+    key = keys[i] ?? ""
+    out += `,${JSON.stringify(key)}:${canonicalJson(record[key])}`
+  }
+  return `${out}}`
 }
 
 /**

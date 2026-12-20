@@ -172,16 +172,6 @@ const NativeCompactionDisableInputJson = {
   additionalProperties: false,
 } as const
 
-const NativeCompactionDisableOutputJson = {
-  type: "object",
-  properties: {
-    ok: { type: "boolean" },
-    error: { type: "string" },
-  },
-  required: ["ok"],
-  additionalProperties: false,
-} as const
-
 /**
  * TUI 与服务端共用的设置 / 面板 / 实时进度 RPC。
  */
@@ -199,7 +189,7 @@ export const ContextRpc: Rpc.PortableDefinition = {
     migrationProgressGet: { input: EmptyObjectJson, output: MigrationProgressGetOutputJson },
     nativeCompactionDisable: {
       input: NativeCompactionDisableInputJson,
-      output: NativeCompactionDisableOutputJson,
+      output: OkJson,
     },
   },
   events: {
@@ -214,23 +204,28 @@ export interface ContextSettingsResult extends Settings {
   readonly resolvedWindow?: number
 }
 
+interface RpcCallOptions {
+  readonly location?: { readonly directory: string }
+}
+interface OkResult {
+  readonly ok: boolean
+  readonly error?: string
+}
+
 /** TUI 侧对 ContextRpc 的类型化视图。 */
 export interface ContextRpcClient {
   settingsGet(
     input: { readonly sessionID?: string; readonly layers?: readonly string[] },
-    options?: { readonly location?: { readonly directory: string } },
+    options?: RpcCallOptions,
   ): Promise<ContextSettingsResult>
   settingsSet(
     input: Settings & { readonly layers?: readonly string[] },
-    options?: { readonly location?: { readonly directory: string } },
-  ): Promise<{ readonly ok: boolean; readonly error?: string }>
-  statsGet(
-    input: { readonly sessionID: string },
-    options?: { readonly location?: { readonly directory: string } },
-  ): Promise<{ readonly stats?: ContextStats }>
+    options?: RpcCallOptions,
+  ): Promise<OkResult>
+  statsGet(input: { readonly sessionID: string }, options?: RpcCallOptions): Promise<{ readonly stats?: ContextStats }>
   blocksGet(
     input: { readonly sessionID: string },
-    options?: { readonly location?: { readonly directory: string } },
+    options?: RpcCallOptions,
   ): Promise<{ readonly blocks: readonly SummaryBlock[] }>
   blockUpdate(
     input: {
@@ -239,11 +234,11 @@ export interface ContextRpcClient {
       readonly expectedAt: number
       readonly text: string
     },
-    options?: { readonly location?: { readonly directory: string } },
+    options?: RpcCallOptions,
   ): Promise<BlockUpdateResult>
   cacheHistoryGet(
     input: { readonly sessionID: string },
-    options?: { readonly location?: { readonly directory: string } },
+    options?: RpcCallOptions,
   ): Promise<{
     readonly samples: readonly CacheSample[]
     readonly drops: readonly CacheDrop[]
@@ -251,22 +246,17 @@ export interface ContextRpcClient {
   }>
   cacheDropBodiesGet(
     input: { readonly sessionID: string; readonly messageID: string },
-    options?: { readonly location?: { readonly directory: string } },
+    options?: RpcCallOptions,
   ): Promise<CacheDropBodies>
   compactionProgressGet(
     input: { readonly sessionID: string },
-    options?: { readonly location?: { readonly directory: string } },
+    options?: RpcCallOptions,
   ): Promise<{ readonly progress?: CompactionProgressPayload }>
   migrationProgressGet(
     input: Record<string, never>,
-    options?: { readonly location?: { readonly directory: string } },
+    options?: RpcCallOptions,
   ): Promise<{ readonly progress?: MigrationProgressPayload }>
-  nativeCompactionDisable(
-    input: {
-      readonly path: string
-    },
-    options?: { readonly location?: { readonly directory: string } },
-  ): Promise<{ readonly ok: boolean; readonly error?: string }>
+  nativeCompactionDisable(input: { readonly path: string }, options?: RpcCallOptions): Promise<OkResult>
   readonly events: {
     on(
       name: "settingsUpdated",

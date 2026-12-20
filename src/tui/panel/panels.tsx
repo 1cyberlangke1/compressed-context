@@ -179,17 +179,20 @@ export function Panel(props: {
   )
 }
 
+interface PanelSectionProps {
+  readonly context: Context
+  readonly sessionID: string
+  readonly settings: Settings
+  readonly updateSettings: UpdateSettings
+}
+
 /**
  * 输入：TUI 上下文 + 会话 + 设置 + 数据范围。
  * 输出：主题、文案、该范围的面板数据。
  * 预期：缓存与摘要分区共用同一套准备逻辑，只有 Section 组件不同。
  */
 function usePanelSection(
-  props: {
-    readonly context: Context
-    readonly sessionID: string
-    readonly settings: Settings
-  },
+  props: Omit<PanelSectionProps, "updateSettings">,
   scope: "cache" | "summaries",
 ) {
   const theme = props.context.theme
@@ -204,12 +207,7 @@ function usePanelSection(
 }
 
 /** 输入：TUI 上下文 + 设置；输出：当前模型设置分区。预期：独立 slot，常驻两行，不折叠。 */
-export function ModelPanel(props: {
-  readonly context: Context
-  readonly sessionID: string
-  readonly settings: Settings
-  readonly updateSettings: UpdateSettings
-}) {
+export function ModelPanel(props: PanelSectionProps) {
   return (
     <Show when={props.settings.enabled}>
       <ModelSection {...props} />
@@ -218,12 +216,7 @@ export function ModelPanel(props: {
 }
 
 /** 输入：TUI 上下文 + 设置；输出：缓存记录分区。预期：独立 slot，空行交给宿主 gap。 */
-export function CachePanel(props: {
-  readonly context: Context
-  readonly sessionID: string
-  readonly settings: Settings
-  readonly updateSettings: UpdateSettings
-}) {
+export function CachePanel(props: PanelSectionProps) {
   const { theme, copy, data } = usePanelSection(props, "cache")
   return (
     <Show when={props.settings.enabled}>
@@ -240,12 +233,7 @@ export function CachePanel(props: {
 }
 
 /** 输入：TUI 上下文 + 设置；输出：摘要块分区。预期：独立 slot，空行交给宿主 gap。 */
-export function SummaryPanel(props: {
-  readonly context: Context
-  readonly sessionID: string
-  readonly settings: Settings
-  readonly updateSettings: UpdateSettings
-}) {
+export function SummaryPanel(props: PanelSectionProps) {
   const { theme, copy, data } = usePanelSection(props, "summaries")
   return (
     <Show when={props.settings.enabled}>
@@ -257,9 +245,7 @@ export function SummaryPanel(props: {
         updateSettings={props.updateSettings}
         blocks={data.blocks()}
         sessionID={props.sessionID}
-        onSaved={() => {
-          void data.refreshBlocks()
-        }}
+        onSaved={() => { void data.refreshBlocks() }}
       />
     </Show>
   )

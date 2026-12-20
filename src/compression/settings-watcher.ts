@@ -45,9 +45,7 @@ export function fingerprintChanged(
   previous: string | undefined,
   current: string | undefined,
 ): boolean {
-  if (previous === current) return false
-  if (previous === undefined && current === undefined) return false
-  return true
+  return previous !== current
 }
 
 /**
@@ -113,6 +111,7 @@ function nearestExistingDir(dir: string): string | undefined {
 export function watchConfigFiles(options: SettingsWatcherOptions): SettingsWatcher {
   const debounceMs = options.debounceMs ?? DEFAULT_DEBOUNCE_MS
   const targetFiles = new Map<string, string>() // resolved path -> basename
+  const targetNames = new Set<string>()
   const targetDirs = new Set<string>()
   const watchDirs = new Set<string>()
   const selfSavedAt = new Map<string, number>()
@@ -124,6 +123,7 @@ export function watchConfigFiles(options: SettingsWatcherOptions): SettingsWatch
     const name = basename(fullPath)
     const dir = dirname(fullPath)
     targetFiles.set(fullPath, name)
+    targetNames.add(name.toLowerCase())
     targetDirs.add(dir)
     const existing = nearestExistingDir(dir)
     if (existing !== undefined) watchDirs.add(existing)
@@ -178,15 +178,21 @@ export function watchConfigFiles(options: SettingsWatcherOptions): SettingsWatch
    * 预期：本进程刚写过就更新基线指纹后丢弃；否则防抖合并后触发回调。
    */
   const scheduleIfExternal = (matchedPath: string): void => {
-    pruneSelfSaved(Date.now())
+    const now = Date.now()
+    pruneSelfSaved(now)
     const lastSaved = selfSavedAt.get(matchedPath)
-    if (lastSaved !== undefined && Date.now() - lastSaved < SELF_SAVED_TTL_MS) {
-      return
-    }
+    if (lastSaved !== undefined && now - lastSaved < SELF_SAVED_TTL_MS) return
     pendingFile = matchedPath
     if (timer !== undefined) clearTimeout(timer)
     timer = setTimeout(triggerChange, debounceMs)
     timer.unref()
+  }
+
+  const checkChangedFiles = (): void => {
+    void (async () => {
+      const changed = await collectChangedFiles([...targetFiles.keys()], fingerprints)
+      for (const filePath of changed) scheduleIfExternal(filePath)
+    })()
   }
 
   const attachWatchDir = (dir: string): void => {
@@ -199,10 +205,7 @@ export function watchConfigFiles(options: SettingsWatcherOptions): SettingsWatch
           // 平台未给出文件名时才兜底：补挂新出现的目标目录并异步核对指纹。
           for (const targetDir of targetDirs) attachWatchDir(targetDir)
           refreshPendingDirs()
-          void (async () => {
-            const changed = await collectChangedFiles([...targetFiles.keys()], fingerprints)
-            for (const filePath of changed) scheduleIfExternal(filePath)
-          })()
+          checkChangedFiles()
           return
         }
         if (name.length === 0) return
@@ -215,29 +218,13 @@ export function watchConfigFiles(options: SettingsWatcherOptions): SettingsWatch
             if (existing !== undefined) attachWatchDir(existing)
           }
           refreshPendingDirs()
-          void (async () => {
-            const changed = await collectChangedFiles([...targetFiles.keys()], fingerprints)
-            for (const filePath of changed) scheduleIfExternal(filePath)
-          })()
+          checkChangedFiles()
           return
         }
 
-        // 有具体文件名时先按 basename 排除无关文件（同目录其他写入直接放行）。
-        // 通过后核对全部目标的指纹：多个配置层可能共用同一 basename，
-        // 事件里的名字分不清是哪一层改的，只有指纹真变了的那层才触发。
-        let nameMatched = false
-        for (const fileName of targetFiles.values()) {
-          if (fileName.toLowerCase() === lower) {
-            nameMatched = true
-            break
-          }
-        }
-        if (!nameMatched) return
-
-        void (async () => {
-          const changed = await collectChangedFiles([...targetFiles.keys()], fingerprints)
-          for (const filePath of changed) scheduleIfExternal(filePath)
-        })()
+        // 有具体文件名时先按 basename 排除无关文件；通过后再核对指纹以区分同名配置层。
+        if (!targetNames.has(lower)) return
+        checkChangedFiles()
       })
       guardWatcherError(watcher)
       watchers.push(watcher)

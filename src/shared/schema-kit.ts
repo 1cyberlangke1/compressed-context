@@ -152,6 +152,18 @@ function normalizeNumber(def: SettingDefinition, value: unknown, strict: boolean
   return rounded
 }
 
+/** 输入：声明核心 + 任意值；输出：是否为落在闭区间内的有限数字（用于 contextLimit）。 */
+function isValidContextLimitNumber(def: SettingDefinition, value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    def.min !== undefined &&
+    def.max !== undefined &&
+    value >= def.min &&
+    value <= def.max
+  )
+}
+
 /** 输入：任意值 + 声明核心；输出：按种类判定原始形态是否合法（不取整、不迁移）。 */
 function checkValid(def: SettingDefinition, value: unknown): boolean {
   switch (def.kind) {
@@ -161,20 +173,10 @@ function checkValid(def: SettingDefinition, value: unknown): boolean {
     case "percent":
     case "number":
       return typeof value === "number" && Number.isFinite(value) && inDeclaredRange(def, value)
-    case "enum": {
-      const values = def.values ?? []
-      return typeof value === "string" && values.includes(value)
-    }
+    case "enum":
+      return typeof value === "string" && (def.values ?? []).includes(value)
     case "contextLimit":
-      if (value === "auto") return true
-      return (
-        typeof value === "number" &&
-        Number.isFinite(value) &&
-        def.min !== undefined &&
-        def.max !== undefined &&
-        value >= def.min &&
-        value <= def.max
-      )
+      return value === "auto" || isValidContextLimitNumber(def, value)
   }
 }
 
@@ -208,24 +210,10 @@ function normalizeByKind<T>(
       const normalized = normalizeNumber(definition, value, strict)
       return normalized === undefined ? undefined : (normalized as T)
     }
-    case "enum": {
-      const values = definition.values ?? []
-      return typeof value === "string" && values.includes(value as T) ? (value as T) : undefined
-    }
-    case "contextLimit": {
-      if (value === "auto") return "auto" as T
-      if (
-        typeof value === "number" &&
-        Number.isFinite(value) &&
-        definition.min !== undefined &&
-        definition.max !== undefined &&
-        value >= definition.min &&
-        value <= definition.max
-      ) {
-        return value as T
-      }
-      return undefined
-    }
+    case "enum":
+      return typeof value === "string" && (definition.values ?? []).includes(value as T) ? (value as T) : undefined
+    case "contextLimit":
+      return value === "auto" ? ("auto" as T) : isValidContextLimitNumber(definition, value) ? (value as T) : undefined
   }
 }
 
@@ -439,212 +427,108 @@ export function defineContextLimitSetting<K extends string>(
  */
 export const SETTINGS_SPEC = {
   enabled: defineBooleanSetting("enabled", {
-    defaultValue: true,
-    action: "show",
-    group: "panel",
+    defaultValue: true, action: "show", group: "panel",
   }),
   expanded: defineBooleanSetting("expanded", {
-    defaultValue: true,
-    uiStateReason: "面板折叠态，仅控制侧栏展开/收起，不进设置菜单",
+    defaultValue: true, uiStateReason: "面板折叠态，仅控制侧栏展开/收起，不进设置菜单",
   }),
   locale: defineEnumSetting("locale", ["auto", "zh", "en"] as const, {
-    defaultValue: "auto",
-    action: "language",
-    group: "panel",
+    defaultValue: "auto", action: "language", group: "panel",
   }),
   triggerPercent: defineIntSetting("triggerPercent", {
-    defaultValue: 80,
-    min: 60,
-    max: 95,
-    server: true,
-    modelOverride: true,
-    rawRangeCheck: true,
-    action: "threshold",
-    group: "compression",
+    defaultValue: 80, min: 60, max: 95, server: true, modelOverride: true, rawRangeCheck: true,
+    action: "threshold", group: "compression",
   }),
   nudgeGrowthTokens: defineIntSetting("nudgeGrowthTokens", {
-    defaultValue: 50_000,
-    min: 1_000,
-    max: 200_000,
-    allowZero: true,
-    server: true,
-    modelOverride: true,
-    action: "nudge",
-    group: "compression",
+    defaultValue: 50_000, min: 1_000, max: 200_000, allowZero: true, server: true, modelOverride: true,
+    action: "nudge", group: "compression",
   }),
   summaryBlockPercent: definePercentSetting("summaryBlockPercent", {
-    defaultValue: 3,
-    min: 1,
-    max: 90,
-    server: true,
-    modelOverride: true,
-    action: "blockPercent",
-    group: "summary",
+    defaultValue: 3, min: 1, max: 90, server: true, modelOverride: true, action: "blockPercent", group: "summary",
   }),
   summaryTotalPercent: definePercentSetting("summaryTotalPercent", {
-    defaultValue: 10,
-    min: 1,
-    max: 90,
-    server: true,
-    modelOverride: true,
-    action: "totalPercent",
-    group: "summary",
+    defaultValue: 10, min: 1, max: 90, server: true, modelOverride: true, action: "totalPercent", group: "summary",
   }),
   recentT1Blocks: defineNumberSetting("recentT1Blocks", {
-    defaultValue: 2,
-    server: true,
-    modelOverride: true,
-    action: "recentT1Blocks",
-    group: "compression",
+    defaultValue: 2, server: true, modelOverride: true, action: "recentT1Blocks", group: "compression",
   }),
   summaryLanguage: defineEnumSetting("summaryLanguage", ["auto", "zh", "en"] as const, {
-    defaultValue: "auto",
-    server: true,
-    action: "summaryLanguage",
-    group: "summary",
+    defaultValue: "auto", server: true, action: "summaryLanguage", group: "summary",
   }),
   summaryFormat: defineEnumSetting("summaryFormat", ["json", "markdown", "babel"] as const, {
-    defaultValue: "markdown",
-    server: true,
-    action: "summaryFormat",
-    group: "summary",
+    defaultValue: "markdown", server: true, action: "summaryFormat", group: "summary",
   }),
   autoCompress: defineBooleanSetting("autoCompress", {
-    defaultValue: true,
-    server: true,
-    action: "autoCompress",
-    group: "compression",
+    defaultValue: true, server: true, action: "autoCompress", group: "compression",
   }),
   enableCompressTool: defineBooleanSetting("enableCompressTool", {
-    defaultValue: true,
-    server: true,
-    action: "enableCompressTool",
-    group: "compression",
+    defaultValue: true, server: true, action: "enableCompressTool", group: "compression",
   }),
   enableSearchContextTool: defineBooleanSetting("enableSearchContextTool", {
-    defaultValue: true,
-    server: true,
-    action: "enableSearchContextTool",
-    group: "compression",
+    defaultValue: true, server: true, action: "enableSearchContextTool", group: "compression",
   }),
   showTimeline: defineBooleanSetting("showTimeline", {
-    defaultValue: false,
-    server: true,
-    action: "showTimeline",
-    group: "summary",
+    defaultValue: false, server: true, action: "showTimeline", group: "summary",
   }),
   showBlockTokens: defineBooleanSetting("showBlockTokens", {
-    defaultValue: false,
-    server: true,
-    action: "showBlockTokens",
-    group: "summary",
+    defaultValue: false, server: true, action: "showBlockTokens", group: "summary",
   }),
   decompressInlineMax: defineIntSetting("decompressInlineMax", {
-    defaultValue: 10_000,
-    min: 1_000,
-    max: 1_000_000,
-    server: true,
-    action: "decompressInlineMax",
-    group: "compression",
+    defaultValue: 10_000, min: 1_000, max: 1_000_000, server: true, action: "decompressInlineMax", group: "compression",
   }),
   decompressTempCap: defineIntSetting("decompressTempCap", {
-    defaultValue: 50,
-    min: 1,
-    max: 1_000,
-    server: true,
-    action: "decompressTempCap",
-    group: "compression",
+    defaultValue: 50, min: 1, max: 1_000, server: true, action: "decompressTempCap", group: "compression",
   }),
   decompressTempMaxAgeHours: defineIntSetting("decompressTempMaxAgeHours", {
-    defaultValue: 24,
-    min: 1,
-    max: 720,
-    server: true,
-    action: "decompressTempMaxAgeHours",
-    group: "compression",
+    defaultValue: 24, min: 1, max: 720, server: true, action: "decompressTempMaxAgeHours", group: "compression",
   }),
   decompressShowTokens: defineBooleanSetting("decompressShowTokens", {
-    defaultValue: true,
-    server: true,
-    action: "decompressShowTokens",
-    group: "compression",
+    defaultValue: true, server: true, action: "decompressShowTokens", group: "compression",
   }),
   cacheDropsEnabled: defineBooleanSetting("cacheDropsEnabled", {
-    defaultValue: false,
-    server: true,
-    action: "cacheDropsEnabled",
-    group: "panel",
+    defaultValue: false, server: true, action: "cacheDropsEnabled", group: "panel",
   }),
   cacheDropsThreshold: defineIntSetting("cacheDropsThreshold", {
-    defaultValue: 10,
-    min: 1,
-    max: 100,
-    server: true,
-    action: "cacheDropsThreshold",
-    group: "panel",
+    defaultValue: 10, min: 1, max: 100, server: true, action: "cacheDropsThreshold", group: "panel",
   }),
   cacheDropsMaxRecords: defineIntSetting("cacheDropsMaxRecords", {
-    defaultValue: 100,
-    min: 1,
-    max: 1_000,
-    server: true,
-    action: "cacheDropsMaxRecords",
-    group: "panel",
+    defaultValue: 100, min: 1, max: 1_000, server: true, action: "cacheDropsMaxRecords", group: "panel",
   }),
   cacheDropsIgnoreAppend: defineBooleanSetting("cacheDropsIgnoreAppend", {
-    defaultValue: false,
-    server: true,
-    action: "cacheDropsIgnoreAppend",
-    group: "panel",
+    defaultValue: false, server: true, action: "cacheDropsIgnoreAppend", group: "panel",
   }),
   cacheExpanded: defineBooleanSetting("cacheExpanded", {
-    defaultValue: true,
-    uiStateReason: "缓存记录区折叠态，仅控制侧栏该区展开/收起，不进设置菜单",
+    defaultValue: true, uiStateReason: "缓存记录区折叠态，仅控制侧栏该区展开/收起，不进设置菜单",
   }),
   showCacheChart: defineBooleanSetting("showCacheChart", {
-    defaultValue: true,
-    action: "showCacheChart",
-    group: "panel",
+    defaultValue: true, action: "showCacheChart", group: "panel",
   }),
   cacheChartExpanded: defineBooleanSetting("cacheChartExpanded", {
-    defaultValue: true,
-    uiStateReason: "缓存折线图折叠态，仅控制侧栏该区展开/收起，不进设置菜单",
+    defaultValue: true, uiStateReason: "缓存折线图折叠态，仅控制侧栏该区展开/收起，不进设置菜单",
   }),
   showCacheLog: defineBooleanSetting("showCacheLog", {
-    defaultValue: false,
-    action: "showCacheLog",
-    group: "panel",
+    defaultValue: false, action: "showCacheLog", group: "panel",
   }),
   cacheLogExpanded: defineBooleanSetting("cacheLogExpanded", {
-    defaultValue: false,
-    uiStateReason: "缓存日志折叠态，仅控制侧栏该区展开/收起，不进设置菜单",
+    defaultValue: false, uiStateReason: "缓存日志折叠态，仅控制侧栏该区展开/收起，不进设置菜单",
   }),
   showCompactionProgress: defineBooleanSetting("showCompactionProgress", {
-    defaultValue: true,
-    action: "showCompactionProgress",
-    group: "panel",
+    defaultValue: true, action: "showCompactionProgress", group: "panel",
   }),
   showSummaries: defineBooleanSetting("showSummaries", {
-    defaultValue: true,
-    action: "showSummaries",
-    group: "panel",
+    defaultValue: true, action: "showSummaries", group: "panel",
   }),
   summariesExpanded: defineBooleanSetting("summariesExpanded", {
-    defaultValue: true,
-    uiStateReason: "摘要区折叠态，仅控制侧栏该区展开/收起，不进设置菜单",
+    defaultValue: true, uiStateReason: "摘要区折叠态，仅控制侧栏该区展开/收起，不进设置菜单",
   }),
   cacheDropsExpanded: defineBooleanSetting("cacheDropsExpanded", {
-    defaultValue: true,
-    uiStateReason: "缓存突变区折叠态，仅控制侧栏该区展开/收起，不进设置菜单",
+    defaultValue: true, uiStateReason: "缓存突变区折叠态，仅控制侧栏该区展开/收起，不进设置菜单",
   }),
   showCacheDrops: defineBooleanSetting("showCacheDrops", {
-    defaultValue: true,
-    action: "showCacheDrops",
-    group: "panel",
+    defaultValue: true, action: "showCacheDrops", group: "panel",
   }),
   nativeCompactionPromptDismissed: defineBooleanSetting("nativeCompactionPromptDismissed", {
-    defaultValue: false,
-    uiStateReason: "已关闭原生压缩提醒的一次性本地状态，关闭后不再弹出提示，不进设置菜单",
+    defaultValue: false, uiStateReason: "已关闭原生压缩提醒的一次性本地状态，关闭后不再弹出提示，不进设置菜单",
   }),
 } as const
 

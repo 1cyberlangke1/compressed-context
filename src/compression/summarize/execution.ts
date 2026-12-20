@@ -44,9 +44,7 @@ async function withTimeoutAndAbort<T>(
             })
           }, timeoutMs)
         : undefined
-    if (timer !== undefined && typeof timer.unref === "function") {
-      timer.unref()
-    }
+    if (timer !== undefined && typeof timer.unref === "function") timer.unref()
     signal?.addEventListener("abort", onAbort, { once: true })
     Promise.resolve()
       .then(work)
@@ -65,6 +63,19 @@ async function withTimeoutAndAbort<T>(
   })
 }
 
+function extractResponseText(response: unknown, source: string): string {
+  if (
+    response === null ||
+    response === undefined ||
+    typeof response !== "object" ||
+    !("text" in response) ||
+    typeof (response as { text?: unknown }).text !== "string"
+  ) {
+    throw new Error(`${source} returned no text`)
+  }
+  return (response as { text: string }).text
+}
+
 /** 输入：session 生成入口 + sessionID + 可选超时/取消信号；输出：只追加指令、复用会话前缀的 GenerateLike。 */
 export function sessionGenerator(
   session: SessionGenerateLike,
@@ -74,23 +85,12 @@ export function sessionGenerator(
   const timeoutMs = options?.timeoutMs ?? DEFAULT_GENERATE_TIMEOUT_MS
   const signal = options?.signal
   return {
-    text: async ({ prompt }) => {
-      const response: unknown = await withTimeoutAndAbort(
-        () => session.generate({ sessionID, prompt }),
-        timeoutMs,
-        signal,
-      )
-      if (
-        response === null ||
-        response === undefined ||
-        typeof response !== "object" ||
-        !("text" in response) ||
-        typeof (response as { text?: unknown }).text !== "string"
-      ) {
-        throw new Error("session.generate returned no text")
-      }
-      return { text: (response as { text: string }).text }
-    },
+    text: async ({ prompt }) => ({
+      text: extractResponseText(
+        await withTimeoutAndAbort(() => session.generate({ sessionID, prompt }), timeoutMs, signal),
+        "session.generate",
+      ),
+    }),
   }
 }
 
@@ -106,17 +106,7 @@ async function generateText(
   onFailure: ((reason: string) => void) | undefined,
 ): Promise<string> {
   try {
-    const response: unknown = await generate.text(model ? { prompt, model } : { prompt })
-    if (
-      response === null ||
-      response === undefined ||
-      typeof response !== "object" ||
-      !("text" in response) ||
-      typeof (response as { text?: unknown }).text !== "string"
-    ) {
-      throw new Error("generate.text returned no text")
-    }
-    return (response as { text: string }).text
+    return extractResponseText(await generate.text(model ? { prompt, model } : { prompt }), "generate.text")
   } catch (error) {
     onFailure?.(`generate failed: ${error instanceof Error ? error.message : String(error)}`)
     throw error

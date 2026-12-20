@@ -1,14 +1,4 @@
-/**
- * 声明式 TUI 设置面板的防呆类型与纯导航工具。
- *
- * 输入：无（类型定义与纯函数）。
- * 输出：6 种控件行类型（toggle / segment / select / stepper / text / action）+ header、
- *       分页/作用域模型、导航与契约校验函数。
- * 预期：
- *   1. `segment` 选项在编译期锁定为 2~3 项固定元组，超过 3 项直接触发 TS 编译报错，
- *      防止语言等可扩展枚举撑爆单行布局；
- *   2. 纯函数无 JSX/宿主依赖，可直接被 Vitest 单测与架构契约测试调用。
- */
+/** 声明式 TUI 设置面板的防呆类型与纯导航工具（无 JSX/宿主依赖）。 */
 
 /** 固定短枚举项（仅用于 2~3 项封闭枚举）。 */
 export interface SegmentOption<V extends string = string> {
@@ -16,9 +6,7 @@ export interface SegmentOption<V extends string = string> {
   readonly label: string
 }
 
-/**
- * 2~3 项固定元组：编译期防呆，禁止把可扩展列表（如语言、提供商）塞进横向分段。
- */
+/** 2~3 项固定元组：编译期禁止把可扩展列表塞进横向分段。 */
 export type SegmentOptions<V extends string = string> =
   | readonly [SegmentOption<V>, SegmentOption<V>]
   | readonly [SegmentOption<V>, SegmentOption<V>, SegmentOption<V>]
@@ -153,20 +141,12 @@ export interface HeaderUpdateBadge {
 /** 单个 `segment` 选项总标签字符宽度上限，超宽说明应换用 `select`。 */
 export const MAX_SEGMENT_LABEL_CHARS = 24
 
-/**
- * 输入：设置行。
- * 输出：是否可获得光标聚焦。
- * 预期：仅 `header` 不可聚焦，其余 6 种控件行均可聚焦。
- */
+/** 仅 `header` 与 `note` 不可聚焦，其余 6 种控件行均可聚焦。 */
 export function isFocusableRow(row: SettingsRow): boolean {
   return row.kind !== "header" && row.kind !== "note"
 }
 
-/**
- * 输入：行列表 + 当前索引 + 移动方向（`-1` 上 / `1` 下）。
- * 输出：下一个可聚焦行的索引；若无任何可聚焦行则返回 `-1`。
- * 预期：自动跳过 `header`，到边界夹紧不越界。
- */
+/** 跳过不可聚焦行，返回下一个可聚焦行索引；无则返回 `-1`。 */
 export function nextFocusableIndex(
   rows: readonly SettingsRow[],
   current: number,
@@ -185,11 +165,7 @@ export function nextFocusableIndex(
   return rows.findIndex(isFocusableRow)
 }
 
-/**
- * 输入：选项数组 + 当前值 + 偏移方向。
- * 输出：循环切换后的新值；选项为空返回 undefined。
- * 预期：支持负向环绕；当前值不在列表中时从首项开始。
- */
+/** 循环切换选项值（支持负向环绕）；空数组返回 undefined。 */
 export function cycleValue<V extends string>(
   options: readonly { readonly value: V }[],
   current: V,
@@ -202,11 +178,7 @@ export function cycleValue<V extends string>(
   return options[next]?.value
 }
 
-/**
- * 输入：有序数字预设 + 当前值 + 方向。
- * 输出：相邻的预设值（夹紧在首尾）。
- * 预期：当前值落在两个预设之间时，`+1` 取上方最近预设，`-1` 取下方最近预设。
- */
+/** 在有序数字预设间按方向取相邻值（首尾夹紧）。 */
 export function stepInPresets(presets: readonly number[], current: number, delta: -1 | 1): number {
   if (presets.length === 0) return current
   if (delta > 0) {
@@ -222,10 +194,7 @@ export function stepInPresets(presets: readonly number[], current: number, delta
   return presets[0] ?? current
 }
 
-/**
- * 输入：当前值 + 方向 + 步长 + 闭区间上下限。
- * 输出：步进并夹紧后的整数。
- */
+/** 线性步进并夹紧在闭区间 `[min, max]`。 */
 export function stepLinear(
   current: number,
   delta: -1 | 1,
@@ -236,11 +205,7 @@ export function stepLinear(
   return Math.min(max, Math.max(min, current + delta * step))
 }
 
-/**
- * 输入：完整分页树。
- * 输出：契约违规列表（空数组表示全部合规）。
- * 预期：供架构契约测试调用，拦截重复行 ID、空标题、超宽 `segment` 与首字符 emoji。
- */
+/** 校验分页树契约：拦截重复 ID、空标题、超宽 `segment` 与首字符 emoji。 */
 export function auditSettingsTabs(tabs: readonly SettingsTab[]): readonly string[] {
   const errors: string[] = []
   const tabIds = new Set<string>()
@@ -253,13 +218,10 @@ export function auditSettingsTabs(tabs: readonly SettingsTab[]): readonly string
     for (const row of tab.rows) {
       if (row.kind === "note") {
         if (row.text.trim().length === 0) errors.push(`tab ${tab.id} note ${row.id}: empty text`)
-        if (rowIds.has(row.id)) errors.push(`tab ${tab.id}: duplicate row id ${row.id}`)
-        rowIds.add(row.id)
-        continue
-      }
-      if (row.label.trim().length === 0) errors.push(`tab ${tab.id} row ${row.id}: empty label`)
-      if (emojiStart.test(row.label.trim())) {
-        errors.push(`tab ${tab.id} row ${row.id}: leading emoji is disallowed`)
+      } else {
+        const label = row.label.trim()
+        if (label.length === 0) errors.push(`tab ${tab.id} row ${row.id}: empty label`)
+        if (emojiStart.test(label)) errors.push(`tab ${tab.id} row ${row.id}: leading emoji is disallowed`)
       }
       if (rowIds.has(row.id)) errors.push(`tab ${tab.id}: duplicate row id ${row.id}`)
       rowIds.add(row.id)

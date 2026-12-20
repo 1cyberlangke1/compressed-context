@@ -139,57 +139,61 @@ export function usePanelData(input: {
   const statsCache = scopedCache(statsRequests, input.context.client)
   const historyCache = scopedCache(cacheRequests, input.context.client)
   const blocksCache = scopedCache(blockRequests, input.context.client)
-  const statsKey = input.sessionID
-  const cacheKey = input.sessionID
-  const blocksKey = input.sessionID
+  const key = input.sessionID
   const lifecycle = { disposed: false }
   const isDisposed = (): boolean => lifecycle.disposed
   let cacheRetryTimer: ReturnType<typeof setTimeout> | undefined
   let cacheRetryCount = 0
 
-  /** 输入：无；输出：无；预期：从服务端拉取该会话持久化的缓存历史与突变记录。 */
-  const refreshCache = async (): Promise<void> => {
-    if (isDisposed() || !needCache) return
-    const got = await cachedRequest(historyCache, cacheKey, async () => {
+  const clearRetryTimer = (): void => {
+    if (cacheRetryTimer === undefined) return
+    clearTimeout(cacheRetryTimer)
+    cacheRetryTimer = undefined
+  }
+
+  const loadCached = <T,>(
+    cache: Map<string, CacheEntry<T>>,
+    load: () => Promise<T>,
+  ): Promise<T | undefined> =>
+    cachedRequest(cache, key, async () => {
       try {
-        return await rpc().cacheHistoryGet({ sessionID: input.sessionID }, rpcLocation(input.context))
+        return await load()
       } catch {
         return undefined
       }
     })
-    if (isDisposed()) return
-    if (got !== undefined) {
-      setCache(got.samples)
-      setDrops(got.drops)
-      // 旧 history 正在后台拆表：短暂重试几次，让完整历史自动出现，不需要用户重开面板。
-      if (
-        got.migrating === true &&
-        got.samples.length === 0 &&
-        cacheRetryCount < MIGRATION_RETRY_LIMIT
-      ) {
-        cacheRetryCount += 1
-        if (cacheRetryTimer !== undefined) clearTimeout(cacheRetryTimer)
-        cacheRetryTimer = setTimeout(() => {
-          invalidate(historyCache, cacheKey)
-          void refreshCache()
-        }, MIGRATION_RETRY_DELAY_MS)
-      } else if (got.migrating !== true) {
-        cacheRetryCount = 0
-        if (cacheRetryTimer !== undefined) {
-          clearTimeout(cacheRetryTimer)
-          cacheRetryTimer = undefined
-        }
-      }
+
+  /** 输入：无；输出：无；预期：从服务端拉取该会话持久化的缓存历史与突变记录。 */
+  const refreshCache = async (): Promise<void> => {
+    if (isDisposed() || !needCache) return
+    const got = await loadCached(historyCache, () =>
+      rpc().cacheHistoryGet({ sessionID: key }, rpcLocation(input.context)),
+    )
+    if (isDisposed() || got === undefined) return
+    setCache(got.samples)
+    setDrops(got.drops)
+    // 旧 history 正在后台拆表：短暂重试几次，让完整历史自动出现，不需要用户重开面板。
+    if (
+      got.migrating === true &&
+      got.samples.length === 0 &&
+      cacheRetryCount < MIGRATION_RETRY_LIMIT
+    ) {
+      cacheRetryCount += 1
+      clearRetryTimer()
+      cacheRetryTimer = setTimeout(() => {
+        invalidate(historyCache, key)
+        void refreshCache()
+      }, MIGRATION_RETRY_DELAY_MS)
+    } else if (got.migrating !== true) {
+      cacheRetryCount = 0
+      clearRetryTimer()
     }
   }
 
   /** 输入：突变 messageID；输出：该条完整报文；预期：按需请求，失败时返回 undefined。 */
   const loadDropBodies = async (messageID: string): Promise<CacheDropBodies | undefined> => {
     try {
-      return await rpc().cacheDropBodiesGet(
-        { sessionID: input.sessionID, messageID },
-        rpcLocation(input.context),
-      )
+      return await rpc().cacheDropBodiesGet({ sessionID: key, messageID }, rpcLocation(input.context))
     } catch {
       return undefined
     }
@@ -198,92 +202,76 @@ export function usePanelData(input: {
   /** 输入：无；输出：无；预期：从服务端拉取 active 摘要链。 */
   const refreshBlocks = async (): Promise<void> => {
     if (!needBlocks || !input.settings().showSummaries) return
-    const blocks = await cachedRequest(blocksCache, blocksKey, async () => {
-      try {
-        return (await rpc().blocksGet({ sessionID: input.sessionID }, rpcLocation(input.context))).blocks
-      } catch {
-        return undefined
-      }
-    })
-    if (blocks !== undefined) setBlocks(blocks)
+    const next = await loadCached(blocksCache, async () =>
+      (await rpc().blocksGet({ sessionID: key }, rpcLocation(input.context))).blocks,
+    )
+    if (next !== undefined) setBlocks(next)
   }
 
   /** 输入：无；输出：无；预期：优先通过服务端 RPC 重算最新统计，不可用时退回 session metadata。 */
   const refresh = async (): Promise<void> => {
     if (!needStats) return
-    const got = await cachedRequest(statsCache, statsKey, async () => {
-      try {
-        return (await rpc().statsGet({ sessionID: input.sessionID }, rpcLocation(input.context))).stats
-      } catch {
-        return undefined
-      }
-    })
+    const got = await loadCached(statsCache, async () =>
+      (await rpc().statsGet({ sessionID: key }, rpcLocation(input.context))).stats,
+    )
     if (got !== undefined) {
       setStats(got)
       return
     }
     try {
-      const info = await input.context.client.session.get({ sessionID: input.sessionID })
+      const info = await input.context.client.session.get({ sessionID: key })
       setStats(parseStats(info.metadata?.[STATS_KEY]))
     } catch {
       // 统计缺失不影响主界面，保持上一次的值
     }
   }
 
-  // 显示开关变化时重新拉取；首次挂载也会跑一次。
-  createEffect(() => {
-    if (input.settings().showCacheChart || input.settings().showCacheLog || input.settings().showCacheDrops) void refreshCache()
-  })
-  createEffect(() => {
-    if (input.settings().showSummaries) void refreshBlocks()
-  })
+  const wantsCache = (): boolean =>
+    input.settings().showCacheChart || input.settings().showCacheLog || input.settings().showCacheDrops
 
-  createEffect(() => {
-    void refresh()
-  })
+  // 显示开关变化时重新拉取；首次挂载也会跑一次。
+  createEffect(() => { if (wantsCache()) void refreshCache() })
+  createEffect(() => { if (input.settings().showSummaries) void refreshBlocks() })
+  createEffect(() => { void refresh() })
 
   onCleanup(
     input.context.data.on("session.usage.updated", (event) => {
-      if (event.data.sessionID !== input.sessionID) return
-      invalidate(statsCache, statsKey)
-      invalidate(historyCache, cacheKey)
+      if (event.data.sessionID !== key) return
+      invalidate(statsCache, key)
+      invalidate(historyCache, key)
       void refresh()
       // 缓存历史由服务端在 usage.updated 时补写；这里同步刷新面板。
-      if (input.settings().showCacheChart || input.settings().showCacheLog || input.settings().showCacheDrops) {
-        void refreshCache()
-      }
+      if (wantsCache()) void refreshCache()
     }),
   )
   // 四个“会话状态落定”事件的刷新动作完全相同，合并为一个处理器循环订阅，避免四份重复闭包。
   const onSessionSettled = (event: { readonly data: { readonly sessionID: string } }): void => {
-    if (event.data.sessionID !== input.sessionID) return
-    invalidate(statsCache, statsKey)
-    invalidate(historyCache, cacheKey)
-    invalidate(blocksCache, blocksKey)
+    if (event.data.sessionID !== key) return
+    invalidate(statsCache, key)
+    invalidate(historyCache, key)
+    invalidate(blocksCache, key)
     void refresh()
     void refreshCache()
     void refreshBlocks()
   }
-  const settledEvents = [
+  for (const type of [
     "session.compaction.ended",
     "session.idle",
     "session.execution.succeeded",
     "session.revert.committed",
-  ] as const
-  for (const type of settledEvents) {
+  ] as const) {
     onCleanup(input.context.data.on(type, onSessionSettled))
   }
   onCleanup(
     input.context.data.on("session.metadata.updated", (event) => {
-      if (event.data.sessionID !== input.sessionID) return
-      if (!needStats) return
+      if (event.data.sessionID !== key || !needStats) return
       const next = parseStats(event.data.metadata[STATS_KEY])
       if (next !== undefined) setStats(next)
     }),
   )
   onCleanup(() => {
     lifecycle.disposed = true
-    if (cacheRetryTimer !== undefined) clearTimeout(cacheRetryTimer)
+    clearRetryTimer()
   })
 
   return { stats, cache, drops, blocks, loadDropBodies, refreshBlocks }

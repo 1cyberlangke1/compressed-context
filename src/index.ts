@@ -81,6 +81,18 @@ export default Plugin.define({
       maxAgeMs: effectiveDecompressTempMaxAgeHours(initialSettings) * 60 * 60 * 1000,
     })
 
+    /** 输入：一组 Disposable；输出：无；预期：并发清理并吞掉单个 dispose 异常。 */
+    const disposeAll = async (items: readonly Disposable[]): Promise<void> => {
+      await Promise.all(items.map((item) => item.dispose().catch(() => undefined)))
+    }
+
+    /** 输入：sessionID；输出：无；预期：使进程内估算、待配对样本与 prompt token 缓存失效。 */
+    const invalidateSessionEstimate = (sessionID: string): void => {
+      published.delete(sessionID)
+      pendingSamples.delete(sessionID)
+      forgetPromptTokens(ctx, sessionID)
+    }
+
     /** 输入：sessionID；输出：无；预期：会话空闲时丢掉没等到 usage 的 pending，保留上一份报文。 */
     const clearSessionMemory = (sessionID: string): void => {
       published.delete(sessionID)
@@ -90,10 +102,8 @@ export default Plugin.define({
 
     /** 输入：sessionID；输出：无；预期：会话删除时清掉进程内状态与角色缓存。 */
     const forgetMemory = (sessionID: string): void => {
-      published.delete(sessionID)
-      pendingSamples.delete(sessionID)
+      invalidateSessionEstimate(sessionID)
       forgetSessionRole(ctx, sessionID)
-      forgetPromptTokens(ctx, sessionID)
       dropTracker().forget(sessionID)
     }
 
@@ -115,7 +125,7 @@ export default Plugin.define({
           const previous = httpHooks
           httpHooks = []
           httpHooksEnabled = false
-          await Promise.all(previous.map((item) => item.dispose().catch(() => undefined)))
+          await disposeAll(previous)
           return
         }
         const registered: Disposable[] = []
@@ -170,7 +180,7 @@ export default Plugin.define({
           }),
         )
         if (isDisposed()) {
-          await Promise.all(registered.map((item) => item.dispose().catch(() => undefined)))
+          await disposeAll(registered)
           return
         }
         httpHooks = registered
@@ -224,9 +234,7 @@ export default Plugin.define({
       onSessionDeleted: forgetMemory,
       onCompactionEnded: (sessionID) => {
         // 压缩完成后立即失效进程内估算与已发布统计缓存，避免压缩前快照错配压缩后的 step.ended。
-        published.delete(sessionID)
-        pendingSamples.delete(sessionID)
-        forgetPromptTokens(ctx, sessionID)
+        invalidateSessionEstimate(sessionID)
       },
       onStepEnded: ({ sessionID, messageID, tokens }) => {
         // 输入：本 step 的 usage 事件；输出：无（后台异步落账）。
@@ -356,9 +364,7 @@ export default Plugin.define({
         // 原生压缩请求走这里而非 context：同样的隐藏逻辑必须生效。
         await applyToolPolicy({ sessionID: event.sessionID, tools: event.tools })
         // 压缩会改写真实上下文，旧的 step prompt 统计、估算样本与已发布缓存不再代表下一次请求；模型倍率不清理。
-        published.delete(event.sessionID)
-        pendingSamples.delete(event.sessionID)
-        forgetPromptTokens(ctx, event.sessionID)
+        invalidateSessionEstimate(event.sessionID)
         return handleCompaction(ctx, event)
       }),
     )
@@ -388,7 +394,7 @@ export default Plugin.define({
       migrationAbort.abort()
       await migrationPromise.catch(() => undefined)
       await closeSharedTranscriptDb()
-      await Promise.all(all.map((disposable) => disposable.dispose().catch(() => undefined)))
+      await disposeAll(all)
     }
   },
 })

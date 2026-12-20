@@ -142,6 +142,23 @@ export function diffRequests(prevBody: string, nextBody: string): RequestDiff {
     windowShiftCache ??= isWindowShift(prevObj, nextObj)
     return windowShiftCache
   }
+  const edgeResult = (
+    key: string,
+    array: boolean,
+    shifted: boolean,
+    index: number,
+    before: string,
+    after: string,
+  ): RequestDiff => {
+    const segment = segmentName(key, array, index)
+    return {
+      cause: causeOf(key, array, shifted),
+      breakPoint: edgeBreak(segment, before, after),
+      outline,
+      tree,
+      request: requestOf(segment, after || before),
+    }
+  }
   let grown: { readonly key: string; readonly index: number } | undefined
 
   for (const key of Object.keys(nextObj)) {
@@ -150,15 +167,7 @@ export function diffRequests(prevBody: string, nextBody: string): RequestDiff {
     if (!Object.prototype.hasOwnProperty.call(prevObj, key)) {
       const first = itemAt(nextValue, 0)
       if (first === undefined) continue
-      const text = canonicalJson(first)
-      const segment = segmentName(key, nextArray, 0)
-      return {
-        cause: causeOf(key, nextArray, windowShift()),
-        breakPoint: edgeBreak(segment, "", text),
-        outline,
-        tree,
-        request: requestOf(segment, text),
-      }
+      return edgeResult(key, nextArray, windowShift(), 0, "", canonicalJson(first))
     }
     const prevValue = prevObj[key]
     const prevCount = itemCount(prevValue)
@@ -188,15 +197,7 @@ export function diffRequests(prevBody: string, nextBody: string): RequestDiff {
     const prevValue = prevObj[key]
     const removedRaw = itemAt(prevValue, 0)
     if (removedRaw === undefined) continue
-    const removed = canonicalJson(removedRaw)
-    const segment = segmentName(key, Array.isArray(prevValue), 0)
-    return {
-      cause: causeOf(key, Array.isArray(prevValue), false),
-      breakPoint: edgeBreak(segment, removed, ""),
-      outline,
-      tree,
-      request: requestOf(segment, removed),
-    }
+    return edgeResult(key, Array.isArray(prevValue), false, 0, canonicalJson(removedRaw), "")
   }
 
   // 同一字段尾部被截断。
@@ -208,15 +209,7 @@ export function diffRequests(prevBody: string, nextBody: string): RequestDiff {
     if (itemCount(prevValue) <= nextCount) continue
     const removedRaw = itemAt(prevValue, nextCount)
     if (removedRaw === undefined) continue
-    const removed = canonicalJson(removedRaw)
-    const segment = segmentName(key, Array.isArray(nextValue), nextCount)
-    return {
-      cause: causeOf(key, Array.isArray(nextValue), windowShift()),
-      breakPoint: edgeBreak(segment, removed, ""),
-      outline,
-      tree,
-      request: requestOf(segment, removed),
-    }
+    return edgeResult(key, Array.isArray(nextValue), windowShift(), nextCount, canonicalJson(removedRaw), "")
   }
 
   if (grown !== undefined) {

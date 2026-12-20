@@ -10,16 +10,22 @@ export function appendBlockUnique(blocks: readonly Block[], next: Block): readon
   return blocks.map((block, current) => (current === index ? next : block))
 }
 
+function carryCounters(state: State): Partial<State> {
+  return {
+    ...(state.nudgeBaselineTokens === undefined ? {} : { nudgeBaselineTokens: state.nudgeBaselineTokens }),
+    ...(state.nudgeAnchorTokens === undefined ? {} : { nudgeAnchorTokens: state.nudgeAnchorTokens }),
+    ...(state.nudgeCount === undefined ? {} : { nudgeCount: state.nudgeCount }),
+    ...(state.distillRounds === undefined ? {} : { distillRounds: state.distillRounds }),
+  }
+}
+
 /** 输入：状态；输出：pending 转正后的新状态；预期：成功时清 lastError 与 attempts，保留下一层 phase。 */
 export function commitPending(state: State): State {
   if (!state.pending) return state
   return {
     blocks: appendBlockUnique(state.blocks, state.pending),
     attempts: 0,
-    ...(state.nudgeBaselineTokens === undefined ? {} : { nudgeBaselineTokens: state.nudgeBaselineTokens }),
-    ...(state.nudgeAnchorTokens === undefined ? {} : { nudgeAnchorTokens: state.nudgeAnchorTokens }),
-    ...(state.nudgeCount === undefined ? {} : { nudgeCount: state.nudgeCount }),
-    ...(state.distillRounds === undefined ? {} : { distillRounds: state.distillRounds }),
+    ...carryCounters(state),
     ...(state.phase === undefined ? {} : { phase: state.phase }),
   }
 }
@@ -31,10 +37,7 @@ export function dropPending(state: State, error: string): State {
     attempts: state.attempts + 1,
     lastError: error,
     lastErrorAt: Date.now(),
-    ...(state.nudgeBaselineTokens === undefined ? {} : { nudgeBaselineTokens: state.nudgeBaselineTokens }),
-    ...(state.nudgeAnchorTokens === undefined ? {} : { nudgeAnchorTokens: state.nudgeAnchorTokens }),
-    ...(state.nudgeCount === undefined ? {} : { nudgeCount: state.nudgeCount }),
-    ...(state.distillRounds === undefined ? {} : { distillRounds: state.distillRounds }),
+    ...carryCounters(state),
   }
 }
 
@@ -45,29 +48,15 @@ export function dropPending(state: State, error: string): State {
  *       这里按时间兜底：宁可摘要重复展示一次，也不让会话卡死。
  */
 export function expireStalePending(state: State, now: number): State {
-  if (state.pending === undefined) return state
-  if (!Number.isFinite(now)) return state
-  const rawMarked = state.pendingAt
-  const validMarked = rawMarked !== undefined && Number.isFinite(rawMarked) ? rawMarked : undefined
+  if (state.pending === undefined || !Number.isFinite(now)) return state
+  const validMarked =
+    state.pendingAt !== undefined && Number.isFinite(state.pendingAt) ? state.pendingAt : undefined
   const marked = validMarked ?? now
   const elapsed = now - marked
   if (elapsed >= 0 && elapsed < PENDING_TIMEOUT_MS) {
     return validMarked === undefined ? { ...state, pendingAt: marked } : state
   }
-  const committed = commitPending(state)
-  return {
-    blocks: committed.blocks,
-    attempts: committed.attempts,
-    ...(committed.phase === undefined ? {} : { phase: committed.phase }),
-    ...(committed.nudgeBaselineTokens === undefined
-      ? {}
-      : { nudgeBaselineTokens: committed.nudgeBaselineTokens }),
-    ...(committed.nudgeAnchorTokens === undefined
-      ? {}
-      : { nudgeAnchorTokens: committed.nudgeAnchorTokens }),
-    ...(committed.nudgeCount === undefined ? {} : { nudgeCount: committed.nudgeCount }),
-    ...(committed.distillRounds === undefined ? {} : { distillRounds: committed.distillRounds }),
-  }
+  return commitPending(state)
 }
 
 /**
@@ -77,17 +66,13 @@ export function expireStalePending(state: State, now: number): State {
  */
 export function retryPending(state: State, error: string): State {
   const attempts = state.attempts + 1
-  const exhausted = attempts >= MAX_RETRY_ATTEMPTS
   return {
     blocks: state.blocks,
     attempts,
     lastError: error,
     lastErrorAt: Date.now(),
-    ...(state.nudgeBaselineTokens === undefined ? {} : { nudgeBaselineTokens: state.nudgeBaselineTokens }),
-    ...(state.nudgeAnchorTokens === undefined ? {} : { nudgeAnchorTokens: state.nudgeAnchorTokens }),
-    ...(state.nudgeCount === undefined ? {} : { nudgeCount: state.nudgeCount }),
-    ...(state.distillRounds === undefined ? {} : { distillRounds: state.distillRounds }),
-    ...(!exhausted && state.phase !== undefined ? { phase: state.phase } : {}),
+    ...carryCounters(state),
+    ...(attempts < MAX_RETRY_ATTEMPTS && state.phase !== undefined ? { phase: state.phase } : {}),
   }
 }
 
@@ -96,18 +81,10 @@ export function retryPending(state: State, error: string): State {
  * 预期：摘要回到预算内或压不下去时用——否则 phase 会每个 step 都触发一次压缩。
  */
 export function clearPhase(state: State): State {
-  return {
-    blocks: state.blocks,
-    attempts: state.attempts,
-    ...(state.pending === undefined ? {} : { pending: state.pending }),
-    ...(state.pendingAt === undefined ? {} : { pendingAt: state.pendingAt }),
-    ...(state.lastError === undefined ? {} : { lastError: state.lastError }),
-    ...(state.lastErrorAt === undefined ? {} : { lastErrorAt: state.lastErrorAt }),
-    ...(state.nudgeBaselineTokens === undefined ? {} : { nudgeBaselineTokens: state.nudgeBaselineTokens }),
-    ...(state.nudgeAnchorTokens === undefined ? {} : { nudgeAnchorTokens: state.nudgeAnchorTokens }),
-    ...(state.nudgeCount === undefined ? {} : { nudgeCount: state.nudgeCount }),
-    ...(state.distillRounds === undefined ? {} : { distillRounds: state.distillRounds }),
-  }
+  if (state.phase === undefined) return state
+  const next = { ...state }
+  delete (next as { phase?: State["phase"] }).phase
+  return next
 }
 
 /** 输入：状态 + 新块；输出：挂上 pending 的新状态。 */

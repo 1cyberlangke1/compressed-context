@@ -219,22 +219,58 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
 
   const parseSummaryPct = (raw: string): number | undefined => {
     const parsed = parseSummaryPercent(raw, activeWindow)
-    if (parsed === undefined || parsed < 1 || parsed > maxSummaryPercent(activeWindow)) {
-      return undefined
-    }
-    return parsed
+    return parsed !== undefined && parsed >= 1 && parsed <= maxSummaryPercent(activeWindow)
+      ? parsed
+      : undefined
   }
+
+  interface StepperSpec {
+    readonly id: SettingsAction
+    readonly label: string
+    readonly indent?: 0 | 1
+    readonly isLastChild?: boolean
+    readonly dimmed?: boolean
+    readonly field?: ModelOverrideField
+    readonly display: string
+    readonly preview?: string
+    readonly initialEdit: string
+    readonly placeholder: string
+    readonly onStep: (delta: -1 | 1) => Promise<void>
+    readonly parse: (raw: string) => number | undefined
+    readonly onCommit: (next: number) => Promise<void>
+  }
+
+  const stepperRow = ({ field, preview, ...rest }: StepperSpec): SettingsRow => ({
+    kind: "stepper",
+    ...rest,
+    ...(field !== undefined ? overrideProps(field) : {}),
+    ...(preview !== undefined ? { preview } : {}),
+  })
+
+  const langSelectRow = (
+    id: SettingsAction,
+    label: string,
+    value: LocaleSetting,
+    onChange: (next: string) => Promise<void>,
+  ): SettingsRow => ({
+    kind: "select",
+    id,
+    label,
+    value,
+    display: languageLabel(value, copy),
+    options: langOpts,
+    onChange,
+  })
 
   // 穷举映射：新增 SettingsAction 时若此处漏写，TypeScript 编译期直接拦截。
   const rowByAction: Record<SettingsAction, SettingsRow> = {
     autoCompress: toggleRow("autoCompress", copy.settings.autoCompress, "autoCompress"),
-    threshold: {
-      kind: "stepper",
+    threshold: stepperRow({
       id: "threshold",
       label: copy.settings.threshold,
       indent: 1,
       dimmed: !settings.autoCompress,
-      ...overrideProps("triggerPercent"),
+      field: "triggerPercent",
       display: `${triggerValue.toString()}%`,
       ...(triggerTok !== undefined ? { preview: formatTokens(triggerTok) } : {}),
       initialEdit: triggerValue.toString(),
@@ -243,14 +279,13 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
         writeScoped("triggerPercent", stepLinear(triggerValue, delta, 5, MIN_TRIGGER_PERCENT, MAX_TRIGGER_PERCENT)),
       parse: (raw) => parseBoundedInt(raw, MIN_TRIGGER_PERCENT, MAX_TRIGGER_PERCENT),
       onCommit: (next) => writeScoped("triggerPercent", next),
-    },
-    nudge: {
-      kind: "stepper",
+    }),
+    nudge: stepperRow({
       id: "nudge",
       label: copy.settings.nudgeGrowth,
       indent: 1,
       dimmed: !settings.enableCompressTool,
-      ...overrideProps("nudgeGrowthTokens"),
+      field: "nudgeGrowthTokens",
       display: nudgeValue === 0 ? copy.settings.off : formatTokens(nudgeValue),
       initialEdit: nudgeValue === 0 ? "0" : formatTokens(nudgeValue),
       placeholder: "50k",
@@ -258,14 +293,13 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
       parse: (raw) =>
         raw.trim() === "0" ? 0 : parseTokenCount(raw, 1_000, MAX_NUDGE_GROWTH_TOKENS),
       onCommit: (next) => writeScoped("nudgeGrowthTokens", next),
-    },
-    recentT1Blocks: {
-      kind: "stepper",
+    }),
+    recentT1Blocks: stepperRow({
       id: "recentT1Blocks",
       label: copy.settings.recentT1Blocks,
       indent: 1,
       isLastChild: true,
-      ...overrideProps("recentT1Blocks"),
+      field: "recentT1Blocks",
       display: recentValue.toString(),
       ...(recentValue === 0 ? { preview: copy.settings.off } : {}),
       initialEdit: recentValue.toString(),
@@ -273,11 +307,10 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
       onStep: (delta) => writeScoped("recentT1Blocks", Math.max(0, recentValue + delta)),
       parse: parseNonNegativeInt,
       onCommit: (next) => writeScoped("recentT1Blocks", next),
-    },
+    }),
     enableCompressTool: toggleRow("enableCompressTool", copy.settings.enableCompressTool, "enableCompressTool"),
     enableSearchContextTool: toggleRow("enableSearchContextTool", copy.settings.enableSearchContextTool, "enableSearchContextTool"),
-    decompressInlineMax: {
-      kind: "stepper",
+    decompressInlineMax: stepperRow({
       id: "decompressInlineMax",
       label: copy.settings.decompressInlineMax,
       indent: 1,
@@ -288,9 +321,8 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
       onStep: (delta) => writeNum("decompressInlineMax", stepInPresets(INLINE_MAX_PRESETS, inlineMax, delta)),
       parse: (raw) => parseTokenCount(raw, MIN_DECOMPRESS_INLINE_MAX, MAX_DECOMPRESS_INLINE_MAX),
       onCommit: (next) => writeNum("decompressInlineMax", next),
-    },
-    decompressTempCap: {
-      kind: "stepper",
+    }),
+    decompressTempCap: stepperRow({
       id: "decompressTempCap",
       label: copy.settings.decompressTempCap,
       indent: 1,
@@ -301,9 +333,8 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
       onStep: (delta) => writeNum("decompressTempCap", stepLinear(tempCap, delta, 10, MIN_DECOMPRESS_TEMP_CAP, MAX_DECOMPRESS_TEMP_CAP)),
       parse: (raw) => parseBoundedInt(raw, MIN_DECOMPRESS_TEMP_CAP, MAX_DECOMPRESS_TEMP_CAP),
       onCommit: (next) => writeNum("decompressTempCap", next),
-    },
-    decompressTempMaxAgeHours: {
-      kind: "stepper",
+    }),
+    decompressTempMaxAgeHours: stepperRow({
       id: "decompressTempMaxAgeHours",
       label: copy.settings.decompressTempMaxAgeHours,
       indent: 1,
@@ -315,17 +346,16 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
         writeNum("decompressTempMaxAgeHours", stepLinear(tempAge, delta, 6, MIN_DECOMPRESS_TEMP_MAX_AGE_HOURS, MAX_DECOMPRESS_TEMP_MAX_AGE_HOURS)),
       parse: (raw) => parseBoundedInt(raw, MIN_DECOMPRESS_TEMP_MAX_AGE_HOURS, MAX_DECOMPRESS_TEMP_MAX_AGE_HOURS),
       onCommit: (next) => writeNum("decompressTempMaxAgeHours", next),
-    },
+    }),
     decompressShowTokens: toggleRow("decompressShowTokens", copy.settings.decompressShowTokens, "decompressShowTokens", {
       indent: 1,
       isLastChild: true,
       dimmed: !settings.enableSearchContextTool,
     }),
-    blockPercent: {
-      kind: "stepper",
+    blockPercent: stepperRow({
       id: "blockPercent",
       label: copy.settings.summaryBlockPercent,
-      ...overrideProps("summaryBlockPercent"),
+      field: "summaryBlockPercent",
       display: `${blockPercentValue.toString()}%`,
       ...(blockChars !== undefined ? { preview: `≈${formatTokens(blockChars)}` } : {}),
       initialEdit: `${blockPercentValue.toString()}%`,
@@ -333,12 +363,11 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
       onStep: (delta) => writeScoped("summaryBlockPercent", stepLinear(blockPercentValue, delta, 1, 1, maxSummaryPercent(activeWindow))),
       parse: parseSummaryPct,
       onCommit: (next) => writeScoped("summaryBlockPercent", next),
-    },
-    totalPercent: {
-      kind: "stepper",
+    }),
+    totalPercent: stepperRow({
       id: "totalPercent",
       label: copy.settings.summaryTotalPercent,
-      ...overrideProps("summaryTotalPercent"),
+      field: "summaryTotalPercent",
       display: `${totalPercentValue.toString()}%`,
       ...(totalChars !== undefined ? { preview: `≈${formatTokens(totalChars)}` } : {}),
       initialEdit: `${totalPercentValue.toString()}%`,
@@ -346,7 +375,7 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
       onStep: (delta) => writeScoped("summaryTotalPercent", stepLinear(totalPercentValue, delta, 5, 1, maxSummaryPercent(activeWindow))),
       parse: parseSummaryPct,
       onCommit: (next) => writeScoped("summaryTotalPercent", next),
-    },
+    }),
     summaryFormat: {
       kind: "segment",
       id: "summaryFormat",
@@ -359,15 +388,9 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
       ],
       onChange: (next) => updateSettings((draft) => { draft.summaryFormat = next as SummaryFormat }),
     },
-    summaryLanguage: {
-      kind: "select",
-      id: "summaryLanguage",
-      label: copy.settings.summaryLanguage,
-      value: summaryLang,
-      display: languageLabel(summaryLang, copy),
-      options: langOpts,
-      onChange: (next) => updateSettings((draft) => { draft.summaryLanguage = next as SummaryLanguage }),
-    },
+    summaryLanguage: langSelectRow("summaryLanguage", copy.settings.summaryLanguage, summaryLang, (next) =>
+      updateSettings((draft) => { draft.summaryLanguage = next as SummaryLanguage }),
+    ),
     showTimeline: toggleRow("showTimeline", copy.settings.showTimeline, "showTimeline"),
     showBlockTokens: toggleRow("showBlockTokens", copy.settings.showBlockTokens, "showBlockTokens"),
     show: toggleRow("show", copy.settings.show, "enabled"),
@@ -377,8 +400,7 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
     showCacheLog: toggleRow("showCacheLog", copy.settings.showCacheLog, "showCacheLog", { indent: 1, dimmed: !settings.enabled }),
     showCacheDrops: toggleRow("showCacheDrops", copy.settings.cacheDropsShow, "showCacheDrops", { indent: 1, isLastChild: true, dimmed: !settings.enabled }),
     cacheDropsEnabled: toggleRow("cacheDropsEnabled", copy.settings.cacheDropsEnabled, "cacheDropsEnabled"),
-    cacheDropsThreshold: {
-      kind: "stepper",
+    cacheDropsThreshold: stepperRow({
       id: "cacheDropsThreshold",
       label: copy.settings.cacheDropsThreshold,
       indent: 1,
@@ -390,9 +412,8 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
         writeNum("cacheDropsThreshold", stepLinear(settings.cacheDropsThreshold, delta, 5, MIN_CACHE_DROPS_THRESHOLD, MAX_CACHE_DROPS_THRESHOLD)),
       parse: (raw) => parseBoundedInt(raw, MIN_CACHE_DROPS_THRESHOLD, MAX_CACHE_DROPS_THRESHOLD),
       onCommit: (next) => writeNum("cacheDropsThreshold", next),
-    },
-    cacheDropsMaxRecords: {
-      kind: "stepper",
+    }),
+    cacheDropsMaxRecords: stepperRow({
       id: "cacheDropsMaxRecords",
       label: copy.settings.cacheDropsMaxRecords,
       indent: 1,
@@ -404,21 +425,15 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
         writeNum("cacheDropsMaxRecords", stepLinear(settings.cacheDropsMaxRecords, delta, 20, MIN_CACHE_DROPS_MAX_RECORDS, MAX_CACHE_DROPS_MAX_RECORDS)),
       parse: (raw) => parseBoundedInt(raw, MIN_CACHE_DROPS_MAX_RECORDS, MAX_CACHE_DROPS_MAX_RECORDS),
       onCommit: (next) => writeNum("cacheDropsMaxRecords", next),
-    },
+    }),
     cacheDropsIgnoreAppend: toggleRow("cacheDropsIgnoreAppend", copy.settings.cacheDropsIgnoreAppend, "cacheDropsIgnoreAppend", {
       indent: 1,
       isLastChild: true,
       dimmed: !settings.cacheDropsEnabled,
     }),
-    language: {
-      kind: "select",
-      id: "language",
-      label: copy.settings.language,
-      value: settings.locale,
-      display: languageLabel(settings.locale, copy),
-      options: langOpts,
-      onChange: (next) => updateSettings((draft) => { draft.locale = next as LocaleSetting }),
-    },
+    language: langSelectRow("language", copy.settings.language, settings.locale, (next) =>
+      updateSettings((draft) => { draft.locale = next as LocaleSetting }),
+    ),
   }
 
   // 模型作用域独有的上下文上限行，置顶在「压缩」分页最上方。

@@ -249,6 +249,7 @@ export async function registerSettingsRpc(
     },
   })
 
+  const rpcEvents = (rpc as { events: { emit(name: string, data: unknown): Promise<void> } }).events
   const watcher = watchConfigFiles({
     files: configFiles,
     onChange: async () => {
@@ -260,7 +261,7 @@ export async function registerSettingsRpc(
           await options.onSaved(parsed)
         }
         const resolvedWindow = await readStoredWindow(ctx)
-        void (rpc as { events: { emit(name: string, data: unknown): Promise<void> } }).events
+        void rpcEvents
           .emit("settingsUpdated", {
             ...settings,
             ...(resolvedWindow === undefined ? {} : { resolvedWindow }),
@@ -275,7 +276,6 @@ export async function registerSettingsRpc(
     watcher.markSelfSaved(filePath)
   }
 
-  const rpcEvents = (rpc as { events: { emit(name: string, data: unknown): Promise<void> } }).events
   const offCompactionProgress = onCompactionProgress((progress) => {
     void rpcEvents.emit("compactionProgress", progress).catch(() => undefined)
   })
@@ -292,6 +292,3 @@ export async function registerSettingsRpc(
     },
   }
 }
-
-
-

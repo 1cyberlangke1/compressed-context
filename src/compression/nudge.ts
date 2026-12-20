@@ -57,17 +57,11 @@ function renderedChars(message: MessageLike): number {
       if (text.length > 0) total += textPrefix + text.length
       continue
     }
-    if (part.type === "tool") {
-      const name = part.name ?? "?"
-      total += `[Tool call ${name}] `.length + cappedChars(stringify(toolInput(part)).length, TOOL_INPUT_MAX)
-      total += 1 + `[Tool result ${name}] `.length + cappedChars(toolResultText(toolResult(part)).length, TOOL_RESULT_MAX)
-      continue
-    }
-    if (part.type === "tool-call") {
+    if (part.type === "tool" || part.type === "tool-call") {
       total += `[Tool call ${part.name ?? "?"}] `.length + cappedChars(stringify(toolInput(part)).length, TOOL_INPUT_MAX)
-      continue
     }
-    if (part.type === "tool-result") {
+    if (part.type === "tool") total += 1
+    if (part.type === "tool" || part.type === "tool-result") {
       total += `[Tool result ${part.name ?? "?"}] `.length + cappedChars(toolResultText(toolResult(part)).length, TOOL_RESULT_MAX)
     }
   }

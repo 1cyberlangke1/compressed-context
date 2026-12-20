@@ -23,24 +23,35 @@ export function dropPercent(prevHitRate: number, hitRate: number): number {
   return Math.round((prevHitRate - hitRate) * 100) / 100
 }
 
+const REQUIRED_NUMBER_KEYS = [
+  "at",
+  "prompt",
+  "hit",
+  "hitRate",
+  "prevPrompt",
+  "prevHit",
+  "prevHitRate",
+  "dropPp",
+] as const
+
 /** 输入：任意 storage 值 + 上限；输出：合法记录，非法条目直接丢弃。 */
 export function parseCacheDrops(value: unknown, maxRecords: number): readonly CacheDrop[] {
   if (!Array.isArray(value)) return []
+  const limit = Number.isFinite(maxRecords) ? Math.max(1, Math.floor(maxRecords)) : 1
   const drops: CacheDrop[] = []
-  for (const item of value) {
-    const drop = parseCacheDrop(item)
+  for (let i = value.length - 1; i >= 0 && drops.length < limit; i -= 1) {
+    const drop = parseCacheDrop(value[i])
     if (drop !== undefined) drops.push(drop)
   }
-  const limit = Number.isFinite(maxRecords) ? Math.max(1, Math.floor(maxRecords)) : 1
-  return drops.slice(-limit)
+  drops.reverse()
+  return drops
 }
 
 /** 输入：单条原始记录；输出：合法记录或 undefined。 */
 function parseCacheDrop(value: unknown): CacheDrop | undefined {
   if (typeof value !== "object" || value === null) return undefined
   const record = value as Record<string, unknown>
-  const numbers = ["at", "prompt", "hit", "hitRate", "prevPrompt", "prevHit", "prevHitRate", "dropPp"] as const
-  for (const key of numbers) {
+  for (const key of REQUIRED_NUMBER_KEYS) {
     const item = record[key]
     if (typeof item !== "number" || !Number.isFinite(item) || item < 0) return undefined
   }

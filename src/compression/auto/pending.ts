@@ -20,25 +20,16 @@ export async function expireStalePendingStorage(ctx: Plugin.Context, sessionID: 
   const state = await loadState(ctx.storage, sessionID)
   const now = Date.now()
   const expired = expireStalePending(state, now)
-  const orphan =
-    expired.pending !== undefined &&
-    expired.pendingAt !== undefined &&
+  const isOrphan = (s: State): boolean =>
+    s.pending !== undefined &&
+    s.pendingAt !== undefined &&
     !isCompactionInFlight(sessionID) &&
-    expired.lastError === undefined &&
-    now - expired.pendingAt >= ORPHAN_PENDING_GRACE_MS
-  if (!orphan && expired === state) return state
+    s.lastError === undefined &&
+    now - s.pendingAt >= ORPHAN_PENDING_GRACE_MS
+  if (!isOrphan(expired) && expired === state) return state
   await stateStore(ctx.storage).transact(sessionID, (current) => {
     const next = expireStalePending(current, now)
-    if (
-      next.pending !== undefined &&
-      next.pendingAt !== undefined &&
-      !isCompactionInFlight(sessionID) &&
-      next.lastError === undefined &&
-      now - next.pendingAt >= ORPHAN_PENDING_GRACE_MS
-    ) {
-      return { next: commitPending(next), result: undefined }
-    }
-    return { next, result: undefined }
+    return { next: isOrphan(next) ? commitPending(next) : next, result: undefined }
   })
   return loadState(ctx.storage, sessionID)
 }

@@ -61,14 +61,9 @@ export function registryBaseUrl(
   explicit?: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): string {
-  const explicitValue = explicit?.trim()
-  const envValue = env[REGISTRY_URL_ENV]?.trim()
   const candidate =
-    explicitValue !== undefined && explicitValue.length > 0
-      ? explicitValue
-      : envValue !== undefined && envValue.length > 0
-        ? envValue
-        : DEFAULT_REGISTRY_URL
+    [explicit?.trim(), env[REGISTRY_URL_ENV]?.trim()].find((v) => v !== undefined && v.length > 0) ??
+    DEFAULT_REGISTRY_URL
   return isHttpUrl(candidate) ? candidate.replace(/\/+$/, "") : DEFAULT_REGISTRY_URL
 }
 

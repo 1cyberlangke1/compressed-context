@@ -66,6 +66,14 @@ function estimateTotalStages(
   return Math.max(1, base + extraMerges)
 }
 
+function preserveNudgeFields(current: State) {
+  return {
+    ...(current.nudgeBaselineTokens === undefined ? {} : { nudgeBaselineTokens: current.nudgeBaselineTokens }),
+    ...(current.nudgeAnchorTokens === undefined ? {} : { nudgeAnchorTokens: current.nudgeAnchorTokens }),
+    ...(current.nudgeCount === undefined ? {} : { nudgeCount: current.nudgeCount }),
+  }
+}
+
 /**
  * 输入：插件上下文 + compaction 事件。
  * 输出：无。
@@ -129,16 +137,7 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
           ...(pending === undefined ? {} : { pending, pendingAt: Date.now() }),
           ...(resolvedPhase === undefined ? {} : { phase: resolvedPhase }),
           distillRounds: chain.rounds,
-          ...(error === undefined ? {} : { lastError: error, lastErrorAt: Date.now() }),
-          ...(error === undefined
-            ? { nudgeCount: 0 }
-            : {
-                ...(current.nudgeBaselineTokens === undefined
-                  ? {}
-                  : { nudgeBaselineTokens: current.nudgeBaselineTokens }),
-                ...(current.nudgeAnchorTokens === undefined ? {} : { nudgeAnchorTokens: current.nudgeAnchorTokens }),
-                ...(current.nudgeCount === undefined ? {} : { nudgeCount: current.nudgeCount }),
-              }),
+          ...(error === undefined ? { nudgeCount: 0 } : { lastError: error, lastErrorAt: Date.now(), ...preserveNudgeFields(current) }),
         }
         return { next, result: attempts }
       })
@@ -360,7 +359,8 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
         rounds: result.distillRounds ?? chain.rounds + 1,
       }
       const afterTokens = summaryTokens(renderChain(nextChain))
-      const afterCount = activeBlocks(nextChain.blocks, nextChain.pending).length
+      const nextActive = activeBlocks(nextChain.blocks, nextChain.pending)
+      const afterCount = nextActive.length
       const beforeCount = active.length
 
       // 合并后既没减少 token 也没减少块数：说明已触达物理压缩极限（压不下去），采纳本刀后立即刹车。
@@ -375,11 +375,7 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
       const persistedChain: Chain = uncompressible ? { ...nextChain, rounds: MAX_DISTILL_ROUNDS } : nextChain
       const nextPhase = uncompressible
         ? undefined
-        : planT1Phase(
-            renderChain(persistedChain),
-            activeBlocks(persistedChain.blocks, persistedChain.pending),
-            limits.budgetTokens,
-          )
+        : planT1Phase(renderChain(persistedChain), nextActive, limits.budgetTokens)
       // 每完成一刀先落盘 checkpoint 再推进内存状态，防止下一刀失败时白白丢弃本刀成果。
       await save(persistedChain, nextPhase, undefined, 0)
       chain = persistedChain
@@ -456,9 +452,7 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
             ...(current.pendingAt === undefined ? {} : { pendingAt: current.pendingAt }),
             ...(nextPhase === undefined ? {} : { phase: nextPhase }),
             ...(current.distillRounds === undefined ? {} : { distillRounds: current.distillRounds }),
-            ...(current.nudgeBaselineTokens === undefined ? {} : { nudgeBaselineTokens: current.nudgeBaselineTokens }),
-            ...(current.nudgeAnchorTokens === undefined ? {} : { nudgeAnchorTokens: current.nudgeAnchorTokens }),
-            ...(current.nudgeCount === undefined ? {} : { nudgeCount: current.nudgeCount }),
+            ...preserveNudgeFields(current),
             lastError: error instanceof Error ? (error.stack ?? error.message) : String(error),
             lastErrorAt: Date.now(),
           }

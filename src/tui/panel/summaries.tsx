@@ -9,12 +9,9 @@ import type { Settings } from "../../shared/settings.ts"
 import type { UpdateSettings } from "../types.ts"
 import { BlockEditorDialog } from "./block-editor.tsx"
 
-/** 最深色（0-1 归一化 RGB）：暗红，灰背景上仍清晰可辨。 */
+/** 最深色（0-1 归一化 RGB）：暗红。 */
 const DEEP_TIER = { r: 0.47, g: 0.08, b: 0.08, a: 1 }
-
-/**
- * 色相偏斜：>1 让浅层在青色上多停留一会儿，红只出现在深层。
- */
+/** 色相偏斜：>1 让浅层停留在青色，红只出现在深层。 */
 const DEPTH_GAMMA = 1.2
 
 interface Rgb {
@@ -103,6 +100,13 @@ export function SummaryDialog(props: {
     hovered() === "edit" ? props.theme.text.feedback.info.base : props.theme.text.muted
   const escColor = () =>
     hovered() === "esc" ? props.theme.text.feedback.error.base : props.theme.text.muted
+  const syntaxStyle = () =>
+    props.block.format !== "babel" ? getSyntaxStyle(props.context.renderer) : undefined
+  const plainBody = () => (
+    <text fg={props.theme.text.base} wrapMode="word">
+      {props.block.body}
+    </text>
+  )
   return (
     <box paddingLeft={3} paddingRight={3} paddingBottom={1} gap={1}>
       <box flexDirection="row" justifyContent="space-between" gap={1}>
@@ -113,12 +117,8 @@ export function SummaryDialog(props: {
         <box flexDirection="row" gap={2}>
           <text
             fg={editColor()}
-            onMouseOver={() => {
-              setHovered("edit")
-            }}
-            onMouseOut={() => {
-              setHovered((current) => (current === "edit" ? undefined : current))
-            }}
+            onMouseOver={() => { setHovered("edit") }}
+            onMouseOut={() => { setHovered((current) => (current === "edit" ? undefined : current)) }}
             onMouseUp={() => {
               props.context.ui.dialog.show(() => (
                 <BlockEditorDialog
@@ -136,56 +136,32 @@ export function SummaryDialog(props: {
           </text>
           <text
             fg={escColor()}
-            onMouseOver={() => {
-              setHovered("esc")
-            }}
-            onMouseOut={() => {
-              setHovered((current) => (current === "esc" ? undefined : current))
-            }}
-            onMouseUp={() => {
-              props.context.ui.dialog.clear()
-            }}
+            onMouseOver={() => { setHovered("esc") }}
+            onMouseOut={() => { setHovered((current) => (current === "esc" ? undefined : current)) }}
+            onMouseUp={() => { props.context.ui.dialog.clear() }}
           >
             esc
           </text>
         </box>
       </box>
       <scrollbox height={viewportHeight()} scrollY={true} focused={true} width="100%">
-        <Show when={props.block.format !== "babel"}>
-          <Show
-            when={getSyntaxStyle(props.context.renderer)}
-            fallback={
-              <text fg={props.theme.text.base} wrapMode="word">
-                {props.block.body}
-              </text>
-            }
-          >
-            {(style) => (
-              <markdown
-                content={props.block.body}
-                syntaxStyle={style()}
-                fg={props.theme.text.base}
-                conceal={true}
-                tableOptions={{ widthMode: "full", style: "columns" }}
-              />
-            )}
-          </Show>
-        </Show>
-        <Show when={props.block.format === "babel"}>
-          <text fg={props.theme.text.base} wrapMode="word">
-            {props.block.body}
-          </text>
+        <Show when={syntaxStyle()} fallback={plainBody()}>
+          {(style) => (
+            <markdown
+              content={props.block.body}
+              syntaxStyle={style()}
+              fg={props.theme.text.base}
+              conceal={true}
+              tableOptions={{ widthMode: "full", style: "columns" }}
+            />
+          )}
         </Show>
       </scrollbox>
     </box>
   )
 }
 
-/**
- * 输入：主题 + 文案 + 设置 + 写入函数 + 摘要块。
- * 输出：可折叠的摘要块列表；点击标题打开 markdown 阅读弹窗。
- * 预期：只展示服务端返回的 active 链；hover 只让箭头动，标题和背景保持稳定。
- */
+/** 可折叠的摘要块列表；点击标题打开阅读弹窗。 */
 export function SummarySection(props: {
   readonly context: Context
   readonly theme: Context["theme"]
@@ -198,9 +174,7 @@ export function SummarySection(props: {
 }) {
   const [hovered, setHovered] = createSignal<string | undefined>(undefined)
   const [frame, setFrame] = createSignal(0)
-  /** 当前链的最大折叠深度；用来把深度归一化到 0..1 的渐变。 */
   const maxHeight = createMemo(() => props.blocks.reduce((max, block) => Math.max(max, block.height), 1))
-  /** 列表固定高度：跟随终端高度但夹在 5..12 行，块再多也不会把侧栏撑长。 */
   const listHeight = createMemo(() => Math.max(5, Math.min(12, Math.floor(props.context.renderer.height / 5))))
 
   // 只有 hover 时跑两帧；鼠标移出或销毁时清理，避免后台定时器。
@@ -210,19 +184,13 @@ export function SummarySection(props: {
       return
     }
     const timer = setInterval(() => setFrame((value) => (value + 1) % 2), 180)
-    onCleanup(() => {
-      clearInterval(timer)
-    })
+    onCleanup(() => { clearInterval(timer) })
   })
 
-  /** 输入：无；输出：无；预期：翻转摘要区折叠状态。 */
   const toggleFold = (): void => {
-    void props.updateSettings((draft) => {
-      draft.summariesExpanded = !draft.summariesExpanded
-    })
+    void props.updateSettings((draft) => { draft.summariesExpanded = !draft.summariesExpanded })
   }
 
-  /** 输入：块；输出：无；预期：打开该块的 markdown 阅读弹窗。 */
   const openSummary = (block: SummaryBlock): void => {
     props.context.ui.dialog.show(() => (
       <SummaryDialog
@@ -254,13 +222,7 @@ export function SummarySection(props: {
             when={props.blocks.length > 0}
             fallback={<text fg={props.theme.text.muted}>{props.copy.noData}</text>}
           >
-            {/* 固定高度的滚动列表：块多了也不会把整个侧栏撑长。 */}
-            <scrollbox
-              height={listHeight()}
-              width="100%"
-              scrollY={true}
-              flexShrink={0}
-            >
+            <scrollbox height={listHeight()} width="100%" scrollY={true} flexShrink={0}>
               <box flexDirection="column" width="100%">
                 <For each={props.blocks}>
                 {(block) => {

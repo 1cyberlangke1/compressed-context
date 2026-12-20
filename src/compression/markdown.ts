@@ -23,16 +23,35 @@ export function deriveMarkdownTitle(text: string): string {
   return cleaned.length === 0 ? "untitled" : clamp(cleaned, 60)
 }
 
+const HEADING_LINE_RE = /^#{1,6}\s+(.+)$/
+
 /**
  * 输入：Markdown 正文。
  * 输出：用于候选描述的短目标；预期：标题后的第一个非空非标题行，最多 160 字符。
  */
 export function markdownGoal(text: string): string {
-  const lines = text.split("\n").map((line) => line.trim())
-  const headingIndex = lines.findIndex((line) => HEADING_RE.test(line))
-  const start = headingIndex >= 0 ? headingIndex + 1 : 0
-  const first = lines.slice(start).find((line) => line.length > 0 && !HEADING_RE.test(line))
-  const cleaned = (first ?? deriveMarkdownTitle(text)).replace(BULLET_RE, "")
+  let headingSeen = false
+  let firstNonEmpty = ""
+  let pos = 0
+  const n = text.length
+  while (pos <= n) {
+    const nl = text.indexOf("\n", pos)
+    const end = nl < 0 ? n : nl
+    const line = text.slice(pos, end).trim()
+    pos = nl < 0 ? n + 1 : nl + 1
+    if (line.length === 0) continue
+    if (!headingSeen) {
+      if (HEADING_LINE_RE.test(line)) {
+        headingSeen = true
+        continue
+      }
+      if (firstNonEmpty.length === 0) firstNonEmpty = line
+    } else if (!HEADING_LINE_RE.test(line)) {
+      return clamp(line.replace(BULLET_RE, ""), 160)
+    }
+  }
+  const source = headingSeen ? deriveMarkdownTitle(text) : firstNonEmpty
+  const cleaned = (source.length > 0 ? source : "untitled").replace(BULLET_RE, "")
   return clamp(cleaned, 160)
 }
 

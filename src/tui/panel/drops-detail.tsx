@@ -47,29 +47,13 @@ export function DropDetail(props: {
   const [openPaths, setOpenPaths] = createSignal<ReadonlySet<string>>(new Set())
   const [openGroups, setOpenGroups] = createSignal<ReadonlySet<string>>(new Set())
 
-  /** 输入：节点路径；输出：无；预期：单独展开/收起这一节点。 */
-  const togglePath = (path: string): void => {
-    setOpenPaths((current) => {
+  const toggleSetMember = (setter: typeof setOpenPaths, key: string): void => {
+    setter((current) => {
       const next = new Set(current)
-      if (next.has(path)) next.delete(path)
-      else next.add(path)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
       return next
     })
-  }
-
-  /** 输入：字段名；输出：无；预期：旧记录回退树里单独展开/收起这一层。 */
-  const toggleGroup = (name: string): void => {
-    setOpenGroups((current) => {
-      const next = new Set(current)
-      if (next.has(name)) next.delete(name)
-      else next.add(name)
-      return next
-    })
-  }
-
-  /** 输入：叶子节点 + 它在记录树里的键路径；输出：无；预期：切到节点内容层看完整值。 */
-  const openNode = (node: CacheDropNode, path: readonly string[]): void => {
-    props.onOpenNode(node, path)
   }
 
   const excerpt = createMemo(() => {
@@ -186,9 +170,7 @@ export function DropDetail(props: {
                           height={1}
                           gap={1}
                           flexShrink={0}
-                          onMouseDown={() => {
-                            toggleGroup(group.name)
-                          }}
+                          onMouseDown={() => { toggleSetMember(setOpenGroups, group.name) }}
                         >
                           <text fg={props.theme.text.base} selectable={false}>
                             {openGroups().has(group.name) ? "▼" : "▶"}
@@ -196,12 +178,7 @@ export function DropDetail(props: {
                           <text fg={props.theme.text.base} wrapMode="none" selectable={false}>{`${group.name} (${group.leaves.length.toString()})`}</text>
                         </box>
                         <Show when={openGroups().has(group.name)}>
-                          <scrollbox
-                            height={Math.min(10, group.leaves.length)}
-                            width="100%"
-                            scrollY={true}
-                            flexShrink={0}
-                          >
+                          <scrollbox height={Math.min(10, group.leaves.length)} width="100%" scrollY={true} flexShrink={0}>
                             <For each={group.leaves}>
                               {(leaf) => (
                                 <box paddingLeft={2} flexShrink={0}>
@@ -226,8 +203,8 @@ export function DropDetail(props: {
                     path={[node.key]}
                     depth={1}
                     open={openPaths}
-                    toggle={togglePath}
-                    onOpen={openNode}
+                    toggle={(path) => { toggleSetMember(setOpenPaths, path) }}
+                    onOpen={props.onOpenNode}
                     theme={props.theme}
                     copy={props.copy}
                   />

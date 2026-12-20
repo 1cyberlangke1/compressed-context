@@ -167,6 +167,11 @@ export function parseCacheSamples(value: unknown): readonly CacheSample[] {
   return normalizeCacheSamples(parseSampleArray(value))
 }
 
+/** 输入：任意值；输出：非负有限数或 undefined。 */
+function readNonNeg(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined
+}
+
 /** 输入：任意数组；输出：逐条校验后的样本；坏条目直接丢弃。 */
 function parseSampleArray(value: unknown): CacheSample[] {
   if (!Array.isArray(value)) return []
@@ -175,35 +180,21 @@ function parseSampleArray(value: unknown): CacheSample[] {
     if (typeof item !== "object" || item === null) continue
     const sample = item as Record<string, unknown>
     const messageID = sample["messageID"]
-    const at = sample["at"]
-    const input = sample["input"]
-    const output = sample["output"]
-    const cached = sample["cached"]
-    if (typeof messageID !== "string" || messageID.length === 0) continue
+    const at = readNonNeg(sample["at"])
+    const input = readNonNeg(sample["input"])
+    const output = readNonNeg(sample["output"])
+    const cached = readNonNeg(sample["cached"])
     if (
-      typeof at !== "number" ||
-      !Number.isFinite(at) ||
-      at < 0 ||
-      typeof input !== "number" ||
-      !Number.isFinite(input) ||
-      input < 0 ||
-      typeof output !== "number" ||
-      !Number.isFinite(output) ||
-      output < 0 ||
-      typeof cached !== "number" ||
-      !Number.isFinite(cached) ||
-      cached < 0
+      typeof messageID !== "string" ||
+      messageID.length === 0 ||
+      at === undefined ||
+      input === undefined ||
+      output === undefined ||
+      cached === undefined
     ) {
       continue
     }
-    samples.push({
-      messageID,
-      at,
-      input,
-      output,
-      cached,
-      hitRate: hitRatePercent(input, cached),
-    })
+    samples.push({ messageID, at, input, output, cached, hitRate: hitRatePercent(input, cached) })
   }
   return samples
 }

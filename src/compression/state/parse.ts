@@ -6,32 +6,31 @@ function isStringArray(value: unknown): value is readonly string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string")
 }
 
+function nonNegFinite(raw: unknown): number | undefined {
+  return typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? raw : undefined
+}
+
 /** 输入：存储里的摘要；输出：JSON 摘要字段；形状不合法时 undefined。 */
 function parseFields(value: unknown): SummaryFields | undefined {
   if (typeof value !== "object" || value === null) return undefined
-  const fields = value as Record<string, unknown>
-  if (typeof fields["title"] !== "string" || typeof fields["goal"] !== "string") return undefined
-  if (!isStringArray(fields["constraints"])) return undefined
-  if (!isStringArray(fields["decisions"])) return undefined
-  if (!isStringArray(fields["open_items"])) return undefined
-  if (!isStringArray(fields["files"])) return undefined
-  if (!isStringArray(fields["facts"])) return undefined
-  const progress = fields["progress"]
-  if (typeof progress !== "object" || progress === null) return undefined
-  const p = progress as Record<string, unknown>
-  if (!isStringArray(p["completed"]) || !isStringArray(p["active"]) || !isStringArray(p["blocked"])) {
+  const { title, goal, constraints, decisions, open_items, files, facts, progress } = value as Record<
+    string,
+    unknown
+  >
+  if (typeof title !== "string" || typeof goal !== "string") return undefined
+  if (
+    !isStringArray(constraints) ||
+    !isStringArray(decisions) ||
+    !isStringArray(open_items) ||
+    !isStringArray(files) ||
+    !isStringArray(facts)
+  ) {
     return undefined
   }
-  return {
-    title: fields["title"],
-    goal: fields["goal"],
-    constraints: fields["constraints"],
-    decisions: fields["decisions"],
-    progress: { completed: p["completed"], active: p["active"], blocked: p["blocked"] },
-    open_items: fields["open_items"],
-    files: fields["files"],
-    facts: fields["facts"],
-  }
+  if (typeof progress !== "object" || progress === null) return undefined
+  const { completed, active, blocked } = progress as Record<string, unknown>
+  if (!isStringArray(completed) || !isStringArray(active) || !isStringArray(blocked)) return undefined
+  return { title, goal, constraints, decisions, progress: { completed, active, blocked }, open_items, files, facts }
 }
 
 /** 输入：存储里的摘要；输出：规范摘要；形状不合法时 undefined。 */
@@ -69,37 +68,19 @@ function parseBlock(value: unknown): Block | undefined {
     typeof rawHeight === "number" && Number.isInteger(rawHeight) && rawHeight >= 1 ? rawHeight : tier
   if (typeof block["fromId"] !== "string" || typeof block["toId"] !== "string") return undefined
   // 旧版字段 tokensBefore/tokensAfter 继续可读；新字段优先。
-  const rawSourceTokens =
-    typeof block["sourceTokens"] === "number"
-      ? block["sourceTokens"]
-      : typeof block["tokensBefore"] === "number"
-        ? block["tokensBefore"]
-        : undefined
-  const rawSummaryTokens =
-    typeof block["summaryTokens"] === "number"
-      ? block["summaryTokens"]
-      : typeof block["tokensAfter"] === "number"
-        ? block["tokensAfter"]
-        : undefined
+  const sourceTokens = nonNegFinite(
+    typeof block["sourceTokens"] === "number" ? block["sourceTokens"] : block["tokensBefore"],
+  )
+  const summaryTokens = nonNegFinite(
+    typeof block["summaryTokens"] === "number" ? block["summaryTokens"] : block["tokensAfter"],
+  )
+  const at = nonNegFinite(block["at"])
+  const order = nonNegFinite(block["order"])
   if (
-    rawSourceTokens === undefined ||
-    !Number.isFinite(rawSourceTokens) ||
-    rawSourceTokens < 0 ||
-    rawSummaryTokens === undefined ||
-    !Number.isFinite(rawSummaryTokens) ||
-    rawSummaryTokens < 0
-  ) {
-    return undefined
-  }
-  const sourceTokens = rawSourceTokens
-  const summaryTokens = rawSummaryTokens
-  if (
-    typeof block["at"] !== "number" ||
-    !Number.isFinite(block["at"]) ||
-    block["at"] < 0 ||
-    typeof block["order"] !== "number" ||
-    !Number.isFinite(block["order"]) ||
-    block["order"] < 0
+    sourceTokens === undefined ||
+    summaryTokens === undefined ||
+    at === undefined ||
+    order === undefined
   ) {
     return undefined
   }
@@ -128,8 +109,8 @@ function parseBlock(value: unknown): Block | undefined {
     toId: block["toId"],
     sourceTokens,
     summaryTokens,
-    at: block["at"],
-    order: block["order"],
+    at,
+    order,
     ...(sourceBlockIds === undefined ? {} : { sourceBlockIds }),
     ...(sourceRange === undefined ? {} : { sourceRange }),
   }
@@ -206,11 +187,7 @@ export function parseState(value: unknown): State {
     ? record["blocks"].map(parseBlock).filter((block): block is Block => block !== undefined)
     : []
   const parsedPending = parseBlock(record["pending"])
-  const normalized = normalizeSourceTokens(parsedBlocks, parsedPending)
-  const blocks = normalized.blocks
-  const pending = normalized.pending
-  const nonNegFinite = (raw: unknown): number | undefined =>
-    typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? raw : undefined
+  const { blocks, pending } = normalizeSourceTokens(parsedBlocks, parsedPending)
   const attemptsRaw = nonNegFinite(record["attempts"])
   const attempts = attemptsRaw === undefined ? 0 : Math.floor(attemptsRaw)
   const lastError = typeof record["lastError"] === "string" ? record["lastError"] : undefined

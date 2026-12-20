@@ -194,6 +194,13 @@ export function cleanBabel(text: string): string {
     .trim()
 }
 
+function lineEndAt(text: string, from: number): readonly [number, number] {
+  const nl = text.indexOf("\n", from)
+  if (nl < 0) return [text.length, text.length]
+  const lineEnd = nl > from && text.charCodeAt(nl - 1) === 0x0d ? nl - 1 : nl
+  return [lineEnd, nl + 1]
+}
+
 /**
  * 输入：文本 + 可选显式 title/goal。
  * 输出：规范 Babel 摘要；缺少标题/目标/正文时返回 undefined。
@@ -204,23 +211,24 @@ export function toBabelSummary(value: unknown, title?: string, goal?: string): B
   const clean = cleanBabel(value)
   if (clean.length === 0) return undefined
 
-  const lines = clean.split(/\r?\n/)
-  const first = lines[0]?.trim() ?? ""
+  const [end1, next1] = lineEndAt(clean, 0)
+  const first = clean.slice(0, end1).trim()
   const header = HEADER_RE.exec(first)
   let parsedTitle = header?.[1]?.trim()
   let parsedGoal = header?.[2]?.trim()
-  let bodyLines = lines
+  let bodyStart = 0
 
   if (header !== null) {
-    bodyLines = lines.slice(1)
+    bodyStart = next1
   } else {
-    const second = lines[1]?.trim() ?? ""
+    const [end2, next2] = lineEndAt(clean, next1)
+    const second = next1 < clean.length ? clean.slice(next1, end2).trim() : ""
     const titleLine = TITLE_RE.exec(first)
     const goalLine = GOAL_RE.exec(second)
     if (titleLine !== null && goalLine !== null) {
       parsedTitle = titleLine[1]?.trim()
       parsedGoal = goalLine[1]?.trim()
-      bodyLines = lines.slice(2)
+      bodyStart = next2
     }
   }
 
@@ -229,7 +237,8 @@ export function toBabelSummary(value: unknown, title?: string, goal?: string): B
   if (resolvedTitle.length === 0 || resolvedGoal.length === 0) return undefined
 
   // 有首行时正文从首行之后开始；无首行但显式给了 title/goal 时保留整段正文。
-  const body = bodyLines.join("\n").trim()
+  const rawBody = bodyStart === 0 ? clean : clean.slice(bodyStart)
+  const body = rawBody.includes("\r\n") ? rawBody.replaceAll("\r\n", "\n").trim() : rawBody.trim()
   if (body.length === 0) return undefined
 
   return {

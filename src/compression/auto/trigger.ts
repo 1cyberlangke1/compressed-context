@@ -183,15 +183,7 @@ export async function maybeAutoCompressStep(input: {
     const settings = resolveForModel(await loadServerSettings(input.ctx), session.model)
     const effective = await effectiveLimit(input.ctx.storage, input.sessionID, session.model)
 
-    if (
-      await handleMergeOrDisabled({
-        ctx: input.ctx,
-        sessionID: input.sessionID,
-        state,
-        settings,
-        limit: effective,
-      })
-    ) {
+    if (await handleMergeOrDisabled({ ctx: input.ctx, sessionID: input.sessionID, state, settings, limit: effective })) {
       return
     }
     const threshold = triggerTokens(settings, effective)

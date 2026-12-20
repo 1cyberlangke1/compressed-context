@@ -13,6 +13,8 @@ export interface OutlineGroup {
   readonly leaves: readonly OutlineLeaf[]
 }
 
+const OUTLINE_GROUP_RE = /^(.*)\[(\d+)\]$/
+
 /**
  * 输入：扁平段轮廓（`messages[3]` / `system`）。
  * 输出：按字段分组的树：数组字段收起为 `messages (63)`，标量字段是单叶。
@@ -20,19 +22,33 @@ export interface OutlineGroup {
  */
 export function groupOutline(segments: readonly CacheDropSegment[]): readonly OutlineGroup[] {
   const groups: { name: string; array: boolean; leaves: OutlineLeaf[] }[] = []
+  const byName = new Map<string, { name: string; array: boolean; leaves: OutlineLeaf[] }>()
   for (const segment of segments) {
-    const match = /^(.*)\[(\d+)\]$/.exec(segment.key)
+    const match = OUTLINE_GROUP_RE.exec(segment.key)
     const name = match?.[1] ?? segment.key
     const index = match?.[2]
-    const existing = groups.find((group) => group.name === name)
-    const leaf: OutlineLeaf = index === undefined ? { label: "", chars: segment.chars } : { label: `[${index}]`, chars: segment.chars }
+    const existing = byName.get(name)
+    const leaf: OutlineLeaf =
+      index === undefined ? { label: "", chars: segment.chars } : { label: `[${index}]`, chars: segment.chars }
     if (existing === undefined) {
-      groups.push({ name, array: index !== undefined, leaves: [leaf] })
+      const entry = { name, array: index !== undefined, leaves: [leaf] }
+      byName.set(name, entry)
+      groups.push(entry)
       continue
     }
     existing.leaves.push(leaf)
   }
   return groups
+}
+
+const INDENT_CACHE: string[] = [""]
+
+function indentOf(level: number): string {
+  const cached = INDENT_CACHE[level]
+  if (cached !== undefined) return cached
+  const value = "  ".repeat(level)
+  if (level < 64) INDENT_CACHE[level] = value
+  return value
 }
 
 /**
@@ -42,49 +58,54 @@ export function groupOutline(segments: readonly CacheDropSegment[]): readonly Ou
  *       用于旧记录那份被 `REQUEST_TEXT_MAX_CHARS` 砍过的报文预览。
  */
 export function looseFormatJson(text: string): string {
+  const n = text.length
   const out: string[] = []
   let line = ""
   let indent = 0
   let inString = false
   let escaped = false
-  for (const char of text) {
+  let segStart = 0
+  for (let i = 0; i < n; i += 1) {
+    const code = text.charCodeAt(i)
     if (inString) {
-      line += char
       if (escaped) escaped = false
-      else if (char === "\\") escaped = true
-      else if (char === '"') inString = false
+      else if (code === 0x5c) escaped = true
+      else if (code === 0x22) inString = false
       continue
     }
-    if (char === '"') {
+    if (code === 0x22) {
       inString = true
-      line += char
       continue
     }
-    if (char === "{" || char === "[") {
-      line += char
+    if (code === 0x7b || code === 0x5b) {
+      line += text.slice(segStart, i + 1)
       out.push(line)
       indent += 1
-      line = "  ".repeat(indent)
+      line = indentOf(indent)
+      segStart = i + 1
       continue
     }
-    if (char === "}" || char === "]") {
+    if (code === 0x7d || code === 0x5d) {
+      if (i > segStart) line += text.slice(segStart, i)
       if (line.trim().length > 0) out.push(line)
-      indent = Math.max(0, indent - 1)
-      line = `${"  ".repeat(indent)}${char}`
+      indent = indent > 0 ? indent - 1 : 0
+      line = `${indentOf(indent)}${text[i] ?? ""}`
+      segStart = i + 1
       continue
     }
-    if (char === ",") {
-      line += char
+    if (code === 0x2c) {
+      line += text.slice(segStart, i + 1)
       out.push(line)
-      line = "  ".repeat(indent)
+      line = indentOf(indent)
+      segStart = i + 1
       continue
     }
-    if (char === ":") {
-      line += ": "
-      continue
+    if (code === 0x3a) {
+      line += `${text.slice(segStart, i)}: `
+      segStart = i + 1
     }
-    line += char
   }
+  if (segStart < n) line += text.slice(segStart)
   if (line.trim().length > 0) out.push(line)
   return out.join("\n")
 }
@@ -129,7 +150,7 @@ export function segmentLabel(breakPoint: CacheDropBreak | undefined): string {
  */
 export function shortSegment(breakPoint: CacheDropBreak | undefined): string {
   if (breakPoint === undefined) return ""
-  const match = /^(.*)\[(\d+)\]$/.exec(breakPoint.segment)
+  const match = OUTLINE_GROUP_RE.exec(breakPoint.segment)
   const base = match?.[1] ?? breakPoint.segment
   const index = match?.[2]
   const short = Array.from(base).slice(0, 3).join("")
@@ -152,28 +173,55 @@ export interface ExcerptSplit {
   readonly suffix: string
 }
 
+function isHighSurrogate(code: number): boolean {
+  return code >= 0xd800 && code <= 0xdbff
+}
+
+function isLowSurrogate(code: number): boolean {
+  return code >= 0xdc00 && code <= 0xdfff
+}
+
 /**
  * 输入：断点里的 before/after 摘录。
  * 输出：公共前缀、两段差异、公共后缀。
  * 预期：按 Unicode 码点比较，emoji 不会被拆成两半。
  */
 export function splitExcerpt(breakPoint: CacheDropBreak): ExcerptSplit {
-  const before = Array.from(breakPoint.before)
-  const after = Array.from(breakPoint.after)
+  const before = breakPoint.before
+  const after = breakPoint.after
+  const bLen = before.length
+  const aLen = after.length
+  const minLen = bLen < aLen ? bLen : aLen
   let prefix = 0
-  while (prefix < before.length && prefix < after.length && before[prefix] === after[prefix]) prefix += 1
+  while (prefix < minLen && before.charCodeAt(prefix) === after.charCodeAt(prefix)) prefix += 1
+  if (prefix > 0 && prefix < minLen && isHighSurrogate(before.charCodeAt(prefix - 1))) {
+    if (isLowSurrogate(before.charCodeAt(prefix)) || isLowSurrogate(after.charCodeAt(prefix))) {
+      prefix -= 1
+    }
+  }
   let suffix = 0
+  const maxSuffix = minLen - prefix
   while (
-    suffix < before.length - prefix &&
-    suffix < after.length - prefix &&
-    before[before.length - 1 - suffix] === after[after.length - 1 - suffix]
+    suffix < maxSuffix &&
+    before.charCodeAt(bLen - 1 - suffix) === after.charCodeAt(aLen - 1 - suffix)
   ) {
     suffix += 1
   }
+  if (suffix > 0) {
+    const bStart = bLen - suffix
+    const aStart = aLen - suffix
+    if (
+      isLowSurrogate(before.charCodeAt(bStart)) &&
+      ((bStart > prefix && isHighSurrogate(before.charCodeAt(bStart - 1))) ||
+        (aStart > prefix && isHighSurrogate(after.charCodeAt(aStart - 1))))
+    ) {
+      suffix -= 1
+    }
+  }
   return {
-    prefix: before.slice(0, prefix).join(""),
-    was: before.slice(prefix, before.length - suffix).join(""),
-    now: after.slice(prefix, after.length - suffix).join(""),
-    suffix: before.slice(before.length - suffix).join(""),
+    prefix: before.slice(0, prefix),
+    was: before.slice(prefix, bLen - suffix),
+    now: after.slice(prefix, aLen - suffix),
+    suffix: before.slice(bLen - suffix),
   }
 }

@@ -98,16 +98,9 @@ export function SettingsCommand(props: {
 
   /** 输入：无；输出：顶部作用域芯片列表（全局 + 当前模型 + 已配置模型）。 */
   const scopes = createMemo<readonly ScopeChip[]>(() => {
-    const entries = modelEntries()
-    const currentKey = currentKeyOf(entries, currentModel())
-    const configuredKeys = Object.keys(props.settings.models)
-    const keys: string[] = [GLOBAL_SCOPE]
-    if (currentKey !== undefined && !keys.includes(currentKey)) keys.push(currentKey)
-    for (const key of configuredKeys) {
-      if (!keys.includes(key)) keys.push(key)
-    }
-    const currentScope = activeScope()
-    const effectiveScope = keys.includes(currentScope) ? currentScope : GLOBAL_SCOPE
+    const currentKey = currentKeyOf(modelEntries(), currentModel())
+    const keys = [...new Set([GLOBAL_SCOPE, ...(currentKey !== undefined ? [currentKey] : []), ...Object.keys(props.settings.models)])]
+    const effectiveScope = keys.includes(activeScope()) ? activeScope() : GLOBAL_SCOPE
     return keys.map((key) => ({
       id: key,
       label:
@@ -178,36 +171,19 @@ export function SettingsCommand(props: {
     openSettings()
   }
 
+  const triggerUpdate = async (): Promise<void> => {
+    if (!(await openUpdate())) openSettings()
+  }
+
   const updateBadge = createMemo<HeaderUpdateBadge>(() => {
     const result = updateResult()
     if (result?.kind === "update-available") {
-      return {
-        label: `↑ v${result.latestVersion}`,
-        tone: "warning",
-        onTrigger: async () => {
-          const updated = await openUpdate()
-          if (!updated) openSettings()
-        },
-      }
+      return { label: `↑ v${result.latestVersion}`, tone: "warning", onTrigger: triggerUpdate }
     }
     if (result?.kind === "failed") {
-      return {
-        label: `v${PLUGIN_VERSION} !`,
-        tone: "error",
-        onTrigger: async () => {
-          const updated = await openUpdate()
-          if (!updated) openSettings()
-        },
-      }
+      return { label: `v${PLUGIN_VERSION} !`, tone: "error", onTrigger: triggerUpdate }
     }
-    return {
-      label: `v${PLUGIN_VERSION}`,
-      tone: "muted",
-      onTrigger: async () => {
-        const updated = await openUpdate()
-        if (!updated) openSettings()
-      },
-    }
+    return { label: `v${PLUGIN_VERSION}`, tone: "muted", onTrigger: triggerUpdate }
   })
 
   const tabs = createMemo(() => {

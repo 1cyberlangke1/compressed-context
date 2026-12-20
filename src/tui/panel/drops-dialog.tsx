@@ -14,31 +14,22 @@ import { NodeTextDialog } from "./drops-node-dialog.tsx"
 
 export { NodeTextDialog } from "./drops-node-dialog.tsx"
 
-/** 列表默认可见行数上限；终端更高也不会把详情挤没。 */
 const MAX_LIST_ROWS = 6
-/** 列表最少行数；终端很矮时也保证能点两条。 */
 const MIN_LIST_ROWS = 3
-/** 火花线封顶：窄终端只留最近 N 条画火花，宽终端也封顶避免长行溢出。 */
 const MAX_SPARK_CHARS = 96
 const MIN_SPARK_CHARS = 8
 
-/** 输入：跌幅（百分点）；输出：火花线字符。预期：跌幅越大越实心。 */
 function barGlyph(dropPp: number): string {
   const glyphs = "▁▂▃▄▅▆▇█"
   const ratio = Math.min(1, Math.max(0, dropPp / 100))
   return glyphs[Math.min(glyphs.length - 1, Math.floor(ratio * glyphs.length))] ?? "▁"
 }
 
-/** 输入：跌幅 + 主题；输出：主题色 token。预期：≥30pp 用错误色，其余用警告色。 */
 function barColor(dropPp: number, theme: Context["theme"]): Context["theme"]["text"]["base"] {
   return dropPp >= 30 ? theme.text.feedback.error.base : theme.text.feedback.warning.base
 }
 
-/**
- * 输入：TUI 上下文 + 会话 + 设置 + 可选初始选中记录。
- * 输出：占满弹窗宽度的「缓存突变记录」阅读界面：概览、列表、差异详情。
- * 预期：点列表行切换记录；esc 或右上角 esc 关闭；没有记录时只显示空态。
- */
+/** 占满弹窗宽度的「缓存突变记录」阅读界面：概览、列表、差异详情。 */
 export function DropsDialog(props: {
   readonly context: Context
   readonly sessionID: string
@@ -95,21 +86,12 @@ export function DropsDialog(props: {
 
   let listBox: ScrollBoxRenderable | undefined
 
-  /**
-   * 输入：方向步数（正向下）。
-   * 输出：无。
-   * 预期：按当前选中位置夹紧移动，不越界也不绕圈；列表为空时无操作。
-   */
   const moveSelection = (delta: number): void => {
     const list = drops()
     if (list.length === 0) return
     const currentId = active()?.messageID
-    const index = Math.max(
-      0,
-      list.findIndex((drop) => drop.messageID === currentId),
-    )
-    const next = Math.min(list.length - 1, Math.max(0, index + delta))
-    const target = list[next]
+    const index = Math.max(0, list.findIndex((drop) => drop.messageID === currentId))
+    const target = list[Math.min(list.length - 1, Math.max(0, index + delta))]
     if (target !== undefined) setSelected(target.messageID)
   }
 
@@ -154,7 +136,7 @@ export function DropsDialog(props: {
     return Math.max(MIN_SPARK_CHARS, Math.min(MAX_SPARK_CHARS, Math.floor(width) - 24))
   })
   /** 参与画火花的记录：最旧在左、最新在右；超限时只保留最近 sparkLimit 条。 */
-  const sparkDrops = createMemo(() => [...drops()].reverse().slice(-sparkLimit()))
+  const sparkDrops = createMemo(() => drops().toReversed().slice(-sparkLimit()))
 
   // 侧栏只下发元数据；完整报文在选中记录变化时单条读取，避免打开 TUI 时搬运全部大对象。
   createEffect(() => {
@@ -189,9 +171,7 @@ export function DropsDialog(props: {
             node={view().node}
             path={view().path}
             body={view().body}
-            onBack={() => {
-              setNodeView(undefined)
-            }}
+            onBack={() => { setNodeView(undefined) }}
           />
         )}
       </Show>
@@ -207,9 +187,7 @@ export function DropsDialog(props: {
               drop={drop()}
               bodies={bodies()}
               copy={copy()}
-              onBack={() => {
-                setComparing(false)
-              }}
+              onBack={() => { setComparing(false) }}
             />
           )}
         </Show>
@@ -225,15 +203,9 @@ export function DropsDialog(props: {
         <text
           fg={escColor()}
           flexShrink={0}
-          onMouseOver={() => {
-            setHovered(true)
-          }}
-          onMouseOut={() => {
-            setHovered(false)
-          }}
-          onMouseUp={() => {
-            props.context.ui.dialog.clear()
-          }}
+          onMouseOver={() => { setHovered(true) }}
+          onMouseOut={() => { setHovered(false) }}
+          onMouseUp={() => { props.context.ui.dialog.clear() }}
         >
           {copy().drops.closeLabel}
         </text>
@@ -256,9 +228,7 @@ export function DropsDialog(props: {
         </box>
 
         <scrollbox
-          ref={(box: ScrollBoxRenderable) => {
-            listBox = box
-          }}
+          ref={(box: ScrollBoxRenderable) => { listBox = box }}
           height={listHeight()}
           scrollY={true}
           width="100%"
@@ -267,9 +237,7 @@ export function DropsDialog(props: {
           <For each={drops()}>
             {(drop) => {
               const isActive = () => active()?.messageID === drop.messageID
-              const select = (): void => {
-                setSelected(drop.messageID)
-              }
+              const select = (): void => { setSelected(drop.messageID) }
               return (
                 <box
                   id={`drops-row-${drop.messageID}`}
@@ -279,25 +247,13 @@ export function DropsDialog(props: {
                   backgroundColor={isActive() ? theme.background.raised.high : theme.background.base}
                   onMouseDown={select}
                 >
-                  <text
-                    fg={isActive() ? theme.text.feedback.success.base : theme.text.muted}
-                    selectable={false}
-                    onMouseDown={select}
-                  >
+                  <text fg={isActive() ? theme.text.feedback.success.base : theme.text.muted} selectable={false} onMouseDown={select}>
                     {isActive() ? "▶" : " "}
                   </text>
-                  <text fg={theme.text.muted} selectable={false} onMouseDown={select}>
-                    {timeLabel(drop.at)}
-                  </text>
-                  <text fg={barColor(drop.dropPp, theme)} selectable={false} onMouseDown={select}>
-                    {`-${drop.dropPp.toFixed(1)}pp`}
-                  </text>
-                  <text fg={theme.text.muted} selectable={false} onMouseDown={select}>
-                    {copy().drops.kind[drop.kind ?? "unknown"]}
-                  </text>
-                  <text fg={theme.text.muted} selectable={false} onMouseDown={select}>
-                    {copy().drops.causeIcon[drop.cause]}
-                  </text>
+                  <text fg={theme.text.muted} selectable={false} onMouseDown={select}>{timeLabel(drop.at)}</text>
+                  <text fg={barColor(drop.dropPp, theme)} selectable={false} onMouseDown={select}>{`-${drop.dropPp.toFixed(1)}pp`}</text>
+                  <text fg={theme.text.muted} selectable={false} onMouseDown={select}>{copy().drops.kind[drop.kind ?? "unknown"]}</text>
+                  <text fg={theme.text.muted} selectable={false} onMouseDown={select}>{copy().drops.causeIcon[drop.cause]}</text>
                   <text fg={theme.text.base} flexGrow={1} wrapMode="none" selectable={false} onMouseDown={select}>
                     {segmentLabel(drop.breakPoint)}
                   </text>

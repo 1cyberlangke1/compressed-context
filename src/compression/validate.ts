@@ -44,11 +44,9 @@ export function validateSummary(
   } else {
     if (summary.goal.trim().length === 0) fields.push("goal")
     if (summary.title.trim().length === 0 || summary.title.length > 80) fields.push("title")
-    if (summary.constraints.some((item) => item.trim().length === 0)) fields.push("constraints")
-    if (summary.decisions.some((item) => item.trim().length === 0)) fields.push("decisions")
-    if (summary.open_items.some((item) => item.trim().length === 0)) fields.push("open_items")
-    if (summary.files.some((item) => item.trim().length === 0)) fields.push("files")
-    if (summary.facts.some((item) => item.trim().length === 0)) fields.push("facts")
+    for (const key of ["constraints", "decisions", "open_items", "files", "facts"] as const) {
+      if (summary[key].some((item) => item.trim().length === 0)) fields.push(key)
+    }
   }
 
   if (fields.length > 0) {
