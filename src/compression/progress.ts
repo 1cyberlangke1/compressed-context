@@ -11,45 +11,13 @@
  */
 
 import { processRegistry } from "../core/kernel.ts"
+import type { CompactionProgressPayload, MigrationProgressPayload } from "../shared/rpc.ts"
 
 /** 单会话的实时压缩进度快照。 */
-export interface CompactionProgress {
-  readonly sessionID: string
-  readonly active: boolean
-  /** 当前阶段类型：fold = 原文→T1；merge = T(n)×k→T(n+1)。 */
-  readonly kind: "fold" | "merge"
-  /** 源层级：0 表示原文，1..N 表示 T1..TN。 */
-  readonly fromTier: number
-  /** 目标层级：1..N 表示 T1..TN。 */
-  readonly toTier: number
-  /** 合并的源块数量（fold 时为消息条数或 0，merge 时为参与合并的块数）。 */
-  readonly sourceCount: number
-  /** 当前正在执行的阶段序号（1-based）。 */
-  readonly stageIndex: number
-  /** 预估总阶段数（动态更新，保证 >= stageIndex）。 */
-  readonly estimatedStages: number
-  /** 已成功完成的阶段数（供安慰进度条跳跃锚定）。 */
-  readonly completedStages: number
-  /** 当前阶段开始时间戳（ms），供前端计算渐近曲线。 */
-  readonly stageStartedAt: number
-  /** 整次压缩开始时间戳（ms）。 */
-  readonly startedAt: number
-  /** 最后更新时间（ms）。 */
-  readonly updatedAt: number
-  /** 可选简要状态提示（如部分成功回收）。 */
-  readonly note?: string
-}
+export type CompactionProgress = CompactionProgressPayload
 
 /** 历史 transcript 迁移的实时进度快照。 */
-export interface MigrationProgress {
-  readonly active: boolean
-  readonly total: number
-  readonly migrated: number
-  readonly failed: number
-  readonly startedAt: number
-  readonly updatedAt: number
-  readonly done: boolean
-}
+export type MigrationProgress = MigrationProgressPayload
 
 type CompactionListener = (progress: CompactionProgress) => void
 type MigrationListener = (progress: MigrationProgress) => void

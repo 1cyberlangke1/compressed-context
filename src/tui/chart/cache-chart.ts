@@ -49,6 +49,11 @@ export interface ChartAxisLabel {
   readonly text: string
 }
 
+/** 输入：任意数值与默认值；输出：≥1 的有限整数。 */
+function toPositiveInt(value: number, fallback: number): number {
+  return Number.isFinite(value) ? Math.max(1, Math.floor(value)) : fallback
+}
+
 /**
  * 输入：图表高度（行）+ 标签步长（默认 10%）+ 网格步长（默认 20%）。
  * 输出：100/90/…/10 的刻度行号与文本，以及 80/60/40/20 的网格行。
@@ -62,9 +67,9 @@ export function chartAxis(
   readonly labels: readonly ChartAxisLabel[]
   readonly gridRows: readonly number[]
 } {
-  const rows = Math.max(1, Math.floor(height))
-  const safeLabel = Math.max(1, Math.floor(labelStep))
-  const safeGrid = Math.max(1, Math.floor(gridStep))
+  const rows = toPositiveInt(height, 1)
+  const safeLabel = toPositiveInt(labelStep, 10)
+  const safeGrid = toPositiveInt(gridStep, 20)
   const seen = new Set<number>()
   const labels: ChartAxisLabel[] = []
   for (let value = 100; value > 0; value -= safeLabel) {
@@ -87,13 +92,14 @@ export function chartAxis(
  * 预期：标签居中在点的列上；宽度不够时后面的标签会覆盖前面的，属于可接受降级。
  */
 export function xAxisLabels(count: number, width: number): string {
-  const columns = Math.max(1, Math.floor(width))
+  const columns = toPositiveInt(width, 1)
   const chars = Array.from({ length: columns }, () => " ")
-  if (count <= 0) return chars.join("")
-  for (let index = 0; index < count; index += 1) {
+  if (!Number.isFinite(count) || count <= 0) return chars.join("")
+  const total = Math.floor(count)
+  for (let index = 0; index < total; index += 1) {
     const label = (index + 1).toString()
     const position =
-      count === 1 ? Math.floor((columns - 1) / 2) : Math.round((index * (columns - 1)) / (count - 1))
+      total === 1 ? Math.floor((columns - 1) / 2) : Math.round((index * (columns - 1)) / (total - 1))
     const start = Math.min(columns - label.length, Math.max(0, position - Math.floor(label.length / 2)))
     for (let offset = 0; offset < label.length; offset += 1) {
       const target = start + offset
@@ -188,8 +194,8 @@ export function renderBrailleChart(
   gridColor = "",
 ): readonly (readonly ChartCell[])[] {
   if (values.length === 0) return []
-  const columns = Math.max(1, Math.floor(width))
-  const rows = Math.max(1, Math.floor(height))
+  const columns = toPositiveInt(width, CHART_WIDTH)
+  const rows = toPositiveInt(height, CHART_HEIGHT)
   const dotWidth = columns * 2
   const dotHeight = rows * 4
   const points = new Uint8Array(dotWidth * dotHeight)

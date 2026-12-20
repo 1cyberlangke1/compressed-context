@@ -73,8 +73,8 @@ export function createDropTracker(
   maxSessions: number = MAX_TRACKED_SESSIONS,
   maxBytes: number = MAX_TRACKER_BYTES,
 ): DropTracker {
-  const limit = Math.max(1, maxSessions)
-  const byteLimit = Math.max(0, maxBytes)
+  const limit = Number.isFinite(maxSessions) ? Math.max(1, Math.floor(maxSessions)) : MAX_TRACKED_SESSIONS
+  const byteLimit = Number.isFinite(maxBytes) ? Math.max(0, Math.floor(maxBytes)) : MAX_TRACKER_BYTES
   const pending = new Map<string, CapturedRequest>()
   const previous = new Map<string, ConsumedRequest>()
   let heldBytes = 0
@@ -180,6 +180,13 @@ export function planCacheDrop(input: {
   readonly model?: string
   readonly threshold: number
 }): CacheDrop | undefined {
+  if (
+    !Number.isFinite(input.threshold) ||
+    !Number.isFinite(input.previousSample.hitRate) ||
+    !Number.isFinite(input.sample.hitRate)
+  ) {
+    return undefined
+  }
   const dropPp = dropPercent(input.previousSample.hitRate, input.sample.hitRate)
   if (dropPp < input.threshold) return undefined
   const diff = comparePair(input.pair)

@@ -46,10 +46,13 @@ export function dropPending(state: State, error: string): State {
  */
 export function expireStalePending(state: State, now: number): State {
   if (state.pending === undefined) return state
-  const marked = state.pendingAt ?? now
+  if (!Number.isFinite(now)) return state
+  const rawMarked = state.pendingAt
+  const validMarked = rawMarked !== undefined && Number.isFinite(rawMarked) ? rawMarked : undefined
+  const marked = validMarked ?? now
   const elapsed = now - marked
   if (elapsed >= 0 && elapsed < PENDING_TIMEOUT_MS) {
-    return state.pendingAt === undefined ? { ...state, pendingAt: marked } : state
+    return validMarked === undefined ? { ...state, pendingAt: marked } : state
   }
   const committed = commitPending(state)
   return {

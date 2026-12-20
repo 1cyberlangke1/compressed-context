@@ -131,7 +131,7 @@ export async function resolveLimit(
       const result = await ctx.model.list()
       const info = result.data.find((item) => item.providerID === model.providerID && item.id === model.id)
       const limit = info?.limit.context
-      if (typeof limit === "number" && limit > 0) {
+      if (typeof limit === "number" && Number.isFinite(limit) && limit > 0) {
         native = limit
         limitCache.delete(key)
         limitCache.set(key, { at: Date.now(), limit })
@@ -147,7 +147,7 @@ export async function resolveLimit(
     }
   }
   const effective = setting === "auto" ? native : native === undefined ? setting : Math.min(setting, native)
-  if (typeof effective === "number" && effective > 0) {
+  if (typeof effective === "number" && Number.isFinite(effective) && effective > 0) {
     try {
       if (sessionID === undefined) {
         await setWindowIfChanged(ctx.storage, EFFECTIVE_WINDOW_KEY, effective)

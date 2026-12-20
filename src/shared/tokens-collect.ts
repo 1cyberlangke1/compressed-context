@@ -52,6 +52,35 @@ interface TextContribution {
  */
 const partContributionCache = new WeakMap<object, TextContribution>()
 
+const toolDefCache = new WeakMap<object, { readonly name: string; readonly description: string | undefined; readonly input: unknown; readonly contribution: TextContribution }>()
+const toolInputCache = new WeakMap<object, { readonly name: string | undefined; readonly input: unknown; readonly contribution: TextContribution }>()
+
+function cachedToolDefContribution(
+  definition: ToolDefinitionLike,
+  name: string,
+): TextContribution {
+  const hit = toolDefCache.get(definition)
+  if (hit?.name === name && hit.description === definition.description && hit.input === definition.input) {
+    return hit.contribution
+  }
+  const text = `${name}${definition.description ?? ""}${stringify(definition.input)}`
+  const contribution: TextContribution = { text, counts: bucketize(text), bytes: utf8ByteLength(text) }
+  toolDefCache.set(definition, { name, description: definition.description, input: definition.input, contribution })
+  return contribution
+}
+
+function cachedToolInputContribution(part: ContentPartLike): TextContribution {
+  const rawInput = toolInput(part)
+  const hit = toolInputCache.get(part)
+  if (hit && hit.name === part.name && hit.input === rawInput) {
+    return hit.contribution
+  }
+  const text = `${part.name ?? ""}${stringify(rawInput)}`
+  const contribution: TextContribution = { text, counts: bucketize(text), bytes: utf8ByteLength(text) }
+  toolInputCache.set(part, { name: part.name, input: rawInput, contribution })
+  return contribution
+}
+
 /** 输入：部件对象 + 其文本；输出：该文本的贡献；同一对象且文本未变时零扫描直接复用。 */
 function contributionOf(part: object, text: string): TextContribution {
   const hit = partContributionCache.get(part)
@@ -226,7 +255,7 @@ export function collectBuckets(input: {
   }
 
   for (const [name, definition] of Object.entries(input.tools)) {
-    addText(categories.tools, `${name}${definition.description ?? ""}${stringify(definition.input)}`)
+    addContribution(categories.tools, cachedToolDefContribution(definition, name))
   }
 
   for (const message of input.messages) {
@@ -256,7 +285,7 @@ export function collectBuckets(input: {
           break
         }
         case "tool-call": {
-          addPartText(categories.tool, part, `${part.name ?? ""}${stringify(toolInput(part))}`)
+          addContribution(categories.tool, cachedToolInputContribution(part))
           break
         }
         case "tool-result": {
@@ -264,7 +293,7 @@ export function collectBuckets(input: {
           break
         }
         case "tool": {
-          addPartText(categories.tool, part, `${part.name ?? ""}${stringify(toolInput(part))}`)
+          addContribution(categories.tool, cachedToolInputContribution(part))
           collectToolResult(toolResult(part), categories.tool)
           break
         }

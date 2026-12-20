@@ -8,9 +8,5 @@ export { handleCompactionEvent, hasBlockInLatestCompaction } from "./events/comp
 export {
   HANDLED_EVENT_TYPES,
   isHandledEventType,
-  type CompactionEventType,
-  type EventSubscribeOptions,
-  type HandledEventType,
-  type SessionEventOptions,
 } from "./events/constants.ts"
 export { startSessionEvents } from "./events/dispatch.ts"

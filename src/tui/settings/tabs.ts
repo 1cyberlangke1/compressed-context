@@ -188,18 +188,46 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
   const summaryLang = effectiveSummaryLanguage(settings)
   const langOpts = languageOptions(copy)
 
+  const toggleRow = (
+    id: SettingsAction,
+    label: string,
+    key: {
+      [K in keyof Settings]: Settings[K] extends boolean ? K : never
+    }[keyof Settings],
+    extra: { readonly indent?: 0 | 1; readonly isLastChild?: boolean; readonly dimmed?: boolean } = {},
+  ): SettingsRow => ({
+    kind: "toggle",
+    id,
+    label,
+    ...extra,
+    value: settings[key],
+    onToggle: () => updateSettings((draft) => { draft[key] = !draft[key] }),
+  })
+
+  const writeNum = (
+    key: "decompressInlineMax" | "decompressTempCap" | "decompressTempMaxAgeHours" | "cacheDropsThreshold" | "cacheDropsMaxRecords",
+    next: number,
+  ) => updateSettings((draft) => { draft[key] = next })
+
+  const writeScoped = (
+    field: Exclude<ModelOverrideField, "contextLimit">,
+    next: number,
+  ) =>
+    isModelScope
+      ? writeOverride(field, next)
+      : updateSettings((draft) => { draft[field] = next })
+
+  const parseSummaryPct = (raw: string): number | undefined => {
+    const parsed = parseSummaryPercent(raw, activeWindow)
+    if (parsed === undefined || parsed < 1 || parsed > maxSummaryPercent(activeWindow)) {
+      return undefined
+    }
+    return parsed
+  }
+
   // 穷举映射：新增 SettingsAction 时若此处漏写，TypeScript 编译期直接拦截。
   const rowByAction: Record<SettingsAction, SettingsRow> = {
-    autoCompress: {
-      kind: "toggle",
-      id: "autoCompress",
-      label: copy.settings.autoCompress,
-      value: settings.autoCompress,
-      onToggle: () =>
-        updateSettings((draft) => {
-          draft.autoCompress = !draft.autoCompress
-        }),
-    },
+    autoCompress: toggleRow("autoCompress", copy.settings.autoCompress, "autoCompress"),
     threshold: {
       kind: "stepper",
       id: "threshold",
@@ -211,21 +239,10 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
       ...(triggerTok !== undefined ? { preview: formatTokens(triggerTok) } : {}),
       initialEdit: triggerValue.toString(),
       placeholder: "80",
-      onStep: (delta) => {
-        const next = stepLinear(triggerValue, delta, 5, MIN_TRIGGER_PERCENT, MAX_TRIGGER_PERCENT)
-        return isModelScope
-          ? writeOverride("triggerPercent", next)
-          : updateSettings((draft) => {
-              draft.triggerPercent = next
-            })
-      },
+      onStep: (delta) =>
+        writeScoped("triggerPercent", stepLinear(triggerValue, delta, 5, MIN_TRIGGER_PERCENT, MAX_TRIGGER_PERCENT)),
       parse: (raw) => parseBoundedInt(raw, MIN_TRIGGER_PERCENT, MAX_TRIGGER_PERCENT),
-      onCommit: (next) =>
-        isModelScope
-          ? writeOverride("triggerPercent", next)
-          : updateSettings((draft) => {
-              draft.triggerPercent = next
-            }),
+      onCommit: (next) => writeScoped("triggerPercent", next),
     },
     nudge: {
       kind: "stepper",
@@ -237,22 +254,10 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
       display: nudgeValue === 0 ? copy.settings.off : formatTokens(nudgeValue),
       initialEdit: nudgeValue === 0 ? "0" : formatTokens(nudgeValue),
       placeholder: "50k",
-      onStep: (delta) => {
-        const next = stepInPresets(NUDGE_PRESETS, nudgeValue, delta)
-        return isModelScope
-          ? writeOverride("nudgeGrowthTokens", next)
-          : updateSettings((draft) => {
-              draft.nudgeGrowthTokens = next
-            })
-      },
+      onStep: (delta) => writeScoped("nudgeGrowthTokens", stepInPresets(NUDGE_PRESETS, nudgeValue, delta)),
       parse: (raw) =>
         raw.trim() === "0" ? 0 : parseTokenCount(raw, 1_000, MAX_NUDGE_GROWTH_TOKENS),
-      onCommit: (next) =>
-        isModelScope
-          ? writeOverride("nudgeGrowthTokens", next)
-          : updateSettings((draft) => {
-              draft.nudgeGrowthTokens = next
-            }),
+      onCommit: (next) => writeScoped("nudgeGrowthTokens", next),
     },
     recentT1Blocks: {
       kind: "stepper",
@@ -265,42 +270,12 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
       ...(recentValue === 0 ? { preview: copy.settings.off } : {}),
       initialEdit: recentValue.toString(),
       placeholder: "2",
-      onStep: (delta) => {
-        const next = Math.max(0, recentValue + delta)
-        return isModelScope
-          ? writeOverride("recentT1Blocks", next)
-          : updateSettings((draft) => {
-              draft.recentT1Blocks = next
-            })
-      },
+      onStep: (delta) => writeScoped("recentT1Blocks", Math.max(0, recentValue + delta)),
       parse: parseNonNegativeInt,
-      onCommit: (next) =>
-        isModelScope
-          ? writeOverride("recentT1Blocks", next)
-          : updateSettings((draft) => {
-              draft.recentT1Blocks = next
-            }),
+      onCommit: (next) => writeScoped("recentT1Blocks", next),
     },
-    enableCompressTool: {
-      kind: "toggle",
-      id: "enableCompressTool",
-      label: copy.settings.enableCompressTool,
-      value: settings.enableCompressTool,
-      onToggle: () =>
-        updateSettings((draft) => {
-          draft.enableCompressTool = !draft.enableCompressTool
-        }),
-    },
-    enableSearchContextTool: {
-      kind: "toggle",
-      id: "enableSearchContextTool",
-      label: copy.settings.enableSearchContextTool,
-      value: settings.enableSearchContextTool,
-      onToggle: () =>
-        updateSettings((draft) => {
-          draft.enableSearchContextTool = !draft.enableSearchContextTool
-        }),
-    },
+    enableCompressTool: toggleRow("enableCompressTool", copy.settings.enableCompressTool, "enableCompressTool"),
+    enableSearchContextTool: toggleRow("enableSearchContextTool", copy.settings.enableSearchContextTool, "enableSearchContextTool"),
     decompressInlineMax: {
       kind: "stepper",
       id: "decompressInlineMax",
@@ -310,17 +285,9 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
       display: formatTokens(inlineMax),
       initialEdit: formatTokens(inlineMax),
       placeholder: "10k",
-      onStep: (delta) => {
-        const next = stepInPresets(INLINE_MAX_PRESETS, inlineMax, delta)
-        return updateSettings((draft) => {
-          draft.decompressInlineMax = next
-        })
-      },
+      onStep: (delta) => writeNum("decompressInlineMax", stepInPresets(INLINE_MAX_PRESETS, inlineMax, delta)),
       parse: (raw) => parseTokenCount(raw, MIN_DECOMPRESS_INLINE_MAX, MAX_DECOMPRESS_INLINE_MAX),
-      onCommit: (next) =>
-        updateSettings((draft) => {
-          draft.decompressInlineMax = next
-        }),
+      onCommit: (next) => writeNum("decompressInlineMax", next),
     },
     decompressTempCap: {
       kind: "stepper",
@@ -331,17 +298,9 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
       display: tempCap.toString(),
       initialEdit: tempCap.toString(),
       placeholder: "50",
-      onStep: (delta) => {
-        const next = stepLinear(tempCap, delta, 10, MIN_DECOMPRESS_TEMP_CAP, MAX_DECOMPRESS_TEMP_CAP)
-        return updateSettings((draft) => {
-          draft.decompressTempCap = next
-        })
-      },
+      onStep: (delta) => writeNum("decompressTempCap", stepLinear(tempCap, delta, 10, MIN_DECOMPRESS_TEMP_CAP, MAX_DECOMPRESS_TEMP_CAP)),
       parse: (raw) => parseBoundedInt(raw, MIN_DECOMPRESS_TEMP_CAP, MAX_DECOMPRESS_TEMP_CAP),
-      onCommit: (next) =>
-        updateSettings((draft) => {
-          draft.decompressTempCap = next
-        }),
+      onCommit: (next) => writeNum("decompressTempCap", next),
     },
     decompressTempMaxAgeHours: {
       kind: "stepper",
@@ -352,38 +311,16 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
       display: `${tempAge.toString()}h`,
       initialEdit: tempAge.toString(),
       placeholder: "24",
-      onStep: (delta) => {
-        const next = stepLinear(
-          tempAge,
-          delta,
-          6,
-          MIN_DECOMPRESS_TEMP_MAX_AGE_HOURS,
-          MAX_DECOMPRESS_TEMP_MAX_AGE_HOURS,
-        )
-        return updateSettings((draft) => {
-          draft.decompressTempMaxAgeHours = next
-        })
-      },
-      parse: (raw) =>
-        parseBoundedInt(raw, MIN_DECOMPRESS_TEMP_MAX_AGE_HOURS, MAX_DECOMPRESS_TEMP_MAX_AGE_HOURS),
-      onCommit: (next) =>
-        updateSettings((draft) => {
-          draft.decompressTempMaxAgeHours = next
-        }),
+      onStep: (delta) =>
+        writeNum("decompressTempMaxAgeHours", stepLinear(tempAge, delta, 6, MIN_DECOMPRESS_TEMP_MAX_AGE_HOURS, MAX_DECOMPRESS_TEMP_MAX_AGE_HOURS)),
+      parse: (raw) => parseBoundedInt(raw, MIN_DECOMPRESS_TEMP_MAX_AGE_HOURS, MAX_DECOMPRESS_TEMP_MAX_AGE_HOURS),
+      onCommit: (next) => writeNum("decompressTempMaxAgeHours", next),
     },
-    decompressShowTokens: {
-      kind: "toggle",
-      id: "decompressShowTokens",
-      label: copy.settings.decompressShowTokens,
+    decompressShowTokens: toggleRow("decompressShowTokens", copy.settings.decompressShowTokens, "decompressShowTokens", {
       indent: 1,
       isLastChild: true,
       dimmed: !settings.enableSearchContextTool,
-      value: settings.decompressShowTokens,
-      onToggle: () =>
-        updateSettings((draft) => {
-          draft.decompressShowTokens = !draft.decompressShowTokens
-        }),
-    },
+    }),
     blockPercent: {
       kind: "stepper",
       id: "blockPercent",
@@ -393,27 +330,9 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
       ...(blockChars !== undefined ? { preview: `≈${formatTokens(blockChars)}` } : {}),
       initialEdit: `${blockPercentValue.toString()}%`,
       placeholder: "3%",
-      onStep: (delta) => {
-        const next = stepLinear(blockPercentValue, delta, 1, 1, maxSummaryPercent(activeWindow))
-        return isModelScope
-          ? writeOverride("summaryBlockPercent", next)
-          : updateSettings((draft) => {
-              draft.summaryBlockPercent = next
-            })
-      },
-      parse: (raw) => {
-        const parsed = parseSummaryPercent(raw, activeWindow)
-        if (parsed === undefined || parsed < 1 || parsed > maxSummaryPercent(activeWindow)) {
-          return undefined
-        }
-        return parsed
-      },
-      onCommit: (next) =>
-        isModelScope
-          ? writeOverride("summaryBlockPercent", next)
-          : updateSettings((draft) => {
-              draft.summaryBlockPercent = next
-            }),
+      onStep: (delta) => writeScoped("summaryBlockPercent", stepLinear(blockPercentValue, delta, 1, 1, maxSummaryPercent(activeWindow))),
+      parse: parseSummaryPct,
+      onCommit: (next) => writeScoped("summaryBlockPercent", next),
     },
     totalPercent: {
       kind: "stepper",
@@ -424,27 +343,9 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
       ...(totalChars !== undefined ? { preview: `≈${formatTokens(totalChars)}` } : {}),
       initialEdit: `${totalPercentValue.toString()}%`,
       placeholder: "10%",
-      onStep: (delta) => {
-        const next = stepLinear(totalPercentValue, delta, 5, 1, maxSummaryPercent(activeWindow))
-        return isModelScope
-          ? writeOverride("summaryTotalPercent", next)
-          : updateSettings((draft) => {
-              draft.summaryTotalPercent = next
-            })
-      },
-      parse: (raw) => {
-        const parsed = parseSummaryPercent(raw, activeWindow)
-        if (parsed === undefined || parsed < 1 || parsed > maxSummaryPercent(activeWindow)) {
-          return undefined
-        }
-        return parsed
-      },
-      onCommit: (next) =>
-        isModelScope
-          ? writeOverride("summaryTotalPercent", next)
-          : updateSettings((draft) => {
-              draft.summaryTotalPercent = next
-            }),
+      onStep: (delta) => writeScoped("summaryTotalPercent", stepLinear(totalPercentValue, delta, 5, 1, maxSummaryPercent(activeWindow))),
+      parse: parseSummaryPct,
+      onCommit: (next) => writeScoped("summaryTotalPercent", next),
     },
     summaryFormat: {
       kind: "segment",
@@ -456,10 +357,7 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
         { value: "markdown", label: "MD" },
         { value: "babel", label: copy.settings.summaryFormatBabel },
       ],
-      onChange: (next) =>
-        updateSettings((draft) => {
-          draft.summaryFormat = next as SummaryFormat
-        }),
+      onChange: (next) => updateSettings((draft) => { draft.summaryFormat = next as SummaryFormat }),
     },
     summaryLanguage: {
       kind: "select",
@@ -468,112 +366,17 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
       value: summaryLang,
       display: languageLabel(summaryLang, copy),
       options: langOpts,
-      onChange: (next) =>
-        updateSettings((draft) => {
-          draft.summaryLanguage = next as SummaryLanguage
-        }),
+      onChange: (next) => updateSettings((draft) => { draft.summaryLanguage = next as SummaryLanguage }),
     },
-    showTimeline: {
-      kind: "toggle",
-      id: "showTimeline",
-      label: copy.settings.showTimeline,
-      value: settings.showTimeline,
-      onToggle: () =>
-        updateSettings((draft) => {
-          draft.showTimeline = !draft.showTimeline
-        }),
-    },
-    showBlockTokens: {
-      kind: "toggle",
-      id: "showBlockTokens",
-      label: copy.settings.showBlockTokens,
-      value: settings.showBlockTokens,
-      onToggle: () =>
-        updateSettings((draft) => {
-          draft.showBlockTokens = !draft.showBlockTokens
-        }),
-    },
-    show: {
-      kind: "toggle",
-      id: "show",
-      label: copy.settings.show,
-      value: settings.enabled,
-      onToggle: () =>
-        updateSettings((draft) => {
-          draft.enabled = !draft.enabled
-        }),
-    },
-    showCompactionProgress: {
-      kind: "toggle",
-      id: "showCompactionProgress",
-      label: copy.settings.showCompactionProgress,
-      indent: 1,
-      dimmed: !settings.enabled,
-      value: settings.showCompactionProgress,
-      onToggle: () =>
-        updateSettings((draft) => {
-          draft.showCompactionProgress = !draft.showCompactionProgress
-        }),
-    },
-    showSummaries: {
-      kind: "toggle",
-      id: "showSummaries",
-      label: copy.settings.showSummaries,
-      indent: 1,
-      dimmed: !settings.enabled,
-      value: settings.showSummaries,
-      onToggle: () =>
-        updateSettings((draft) => {
-          draft.showSummaries = !draft.showSummaries
-        }),
-    },
-    showCacheChart: {
-      kind: "toggle",
-      id: "showCacheChart",
-      label: copy.settings.showCacheChart,
-      indent: 1,
-      dimmed: !settings.enabled,
-      value: settings.showCacheChart,
-      onToggle: () =>
-        updateSettings((draft) => {
-          draft.showCacheChart = !draft.showCacheChart
-        }),
-    },
-    showCacheLog: {
-      kind: "toggle",
-      id: "showCacheLog",
-      label: copy.settings.showCacheLog,
-      indent: 1,
-      dimmed: !settings.enabled,
-      value: settings.showCacheLog,
-      onToggle: () =>
-        updateSettings((draft) => {
-          draft.showCacheLog = !draft.showCacheLog
-        }),
-    },
-    showCacheDrops: {
-      kind: "toggle",
-      id: "showCacheDrops",
-      label: copy.settings.cacheDropsShow,
-      indent: 1,
-      isLastChild: true,
-      dimmed: !settings.enabled,
-      value: settings.showCacheDrops,
-      onToggle: () =>
-        updateSettings((draft) => {
-          draft.showCacheDrops = !draft.showCacheDrops
-        }),
-    },
-    cacheDropsEnabled: {
-      kind: "toggle",
-      id: "cacheDropsEnabled",
-      label: copy.settings.cacheDropsEnabled,
-      value: settings.cacheDropsEnabled,
-      onToggle: () =>
-        updateSettings((draft) => {
-          draft.cacheDropsEnabled = !draft.cacheDropsEnabled
-        }),
-    },
+    showTimeline: toggleRow("showTimeline", copy.settings.showTimeline, "showTimeline"),
+    showBlockTokens: toggleRow("showBlockTokens", copy.settings.showBlockTokens, "showBlockTokens"),
+    show: toggleRow("show", copy.settings.show, "enabled"),
+    showCompactionProgress: toggleRow("showCompactionProgress", copy.settings.showCompactionProgress, "showCompactionProgress", { indent: 1, dimmed: !settings.enabled }),
+    showSummaries: toggleRow("showSummaries", copy.settings.showSummaries, "showSummaries", { indent: 1, dimmed: !settings.enabled }),
+    showCacheChart: toggleRow("showCacheChart", copy.settings.showCacheChart, "showCacheChart", { indent: 1, dimmed: !settings.enabled }),
+    showCacheLog: toggleRow("showCacheLog", copy.settings.showCacheLog, "showCacheLog", { indent: 1, dimmed: !settings.enabled }),
+    showCacheDrops: toggleRow("showCacheDrops", copy.settings.cacheDropsShow, "showCacheDrops", { indent: 1, isLastChild: true, dimmed: !settings.enabled }),
+    cacheDropsEnabled: toggleRow("cacheDropsEnabled", copy.settings.cacheDropsEnabled, "cacheDropsEnabled"),
     cacheDropsThreshold: {
       kind: "stepper",
       id: "cacheDropsThreshold",
@@ -583,24 +386,10 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
       display: `${settings.cacheDropsThreshold.toString()}pp`,
       initialEdit: settings.cacheDropsThreshold.toString(),
       placeholder: "10",
-      onStep: (delta) => {
-        const next = stepLinear(
-          settings.cacheDropsThreshold,
-          delta,
-          5,
-          MIN_CACHE_DROPS_THRESHOLD,
-          MAX_CACHE_DROPS_THRESHOLD,
-        )
-        return updateSettings((draft) => {
-          draft.cacheDropsThreshold = next
-        })
-      },
-      parse: (raw) =>
-        parseBoundedInt(raw, MIN_CACHE_DROPS_THRESHOLD, MAX_CACHE_DROPS_THRESHOLD),
-      onCommit: (next) =>
-        updateSettings((draft) => {
-          draft.cacheDropsThreshold = next
-        }),
+      onStep: (delta) =>
+        writeNum("cacheDropsThreshold", stepLinear(settings.cacheDropsThreshold, delta, 5, MIN_CACHE_DROPS_THRESHOLD, MAX_CACHE_DROPS_THRESHOLD)),
+      parse: (raw) => parseBoundedInt(raw, MIN_CACHE_DROPS_THRESHOLD, MAX_CACHE_DROPS_THRESHOLD),
+      onCommit: (next) => writeNum("cacheDropsThreshold", next),
     },
     cacheDropsMaxRecords: {
       kind: "stepper",
@@ -611,38 +400,16 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
       display: settings.cacheDropsMaxRecords.toString(),
       initialEdit: settings.cacheDropsMaxRecords.toString(),
       placeholder: "100",
-      onStep: (delta) => {
-        const next = stepLinear(
-          settings.cacheDropsMaxRecords,
-          delta,
-          20,
-          MIN_CACHE_DROPS_MAX_RECORDS,
-          MAX_CACHE_DROPS_MAX_RECORDS,
-        )
-        return updateSettings((draft) => {
-          draft.cacheDropsMaxRecords = next
-        })
-      },
-      parse: (raw) =>
-        parseBoundedInt(raw, MIN_CACHE_DROPS_MAX_RECORDS, MAX_CACHE_DROPS_MAX_RECORDS),
-      onCommit: (next) =>
-        updateSettings((draft) => {
-          draft.cacheDropsMaxRecords = next
-        }),
+      onStep: (delta) =>
+        writeNum("cacheDropsMaxRecords", stepLinear(settings.cacheDropsMaxRecords, delta, 20, MIN_CACHE_DROPS_MAX_RECORDS, MAX_CACHE_DROPS_MAX_RECORDS)),
+      parse: (raw) => parseBoundedInt(raw, MIN_CACHE_DROPS_MAX_RECORDS, MAX_CACHE_DROPS_MAX_RECORDS),
+      onCommit: (next) => writeNum("cacheDropsMaxRecords", next),
     },
-    cacheDropsIgnoreAppend: {
-      kind: "toggle",
-      id: "cacheDropsIgnoreAppend",
-      label: copy.settings.cacheDropsIgnoreAppend,
+    cacheDropsIgnoreAppend: toggleRow("cacheDropsIgnoreAppend", copy.settings.cacheDropsIgnoreAppend, "cacheDropsIgnoreAppend", {
       indent: 1,
       isLastChild: true,
       dimmed: !settings.cacheDropsEnabled,
-      value: settings.cacheDropsIgnoreAppend,
-      onToggle: () =>
-        updateSettings((draft) => {
-          draft.cacheDropsIgnoreAppend = !draft.cacheDropsIgnoreAppend
-        }),
-    },
+    }),
     language: {
       kind: "select",
       id: "language",
@@ -650,10 +417,7 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
       value: settings.locale,
       display: languageLabel(settings.locale, copy),
       options: langOpts,
-      onChange: (next) =>
-        updateSettings((draft) => {
-          draft.locale = next as LocaleSetting
-        }),
+      onChange: (next) => updateSettings((draft) => { draft.locale = next as LocaleSetting }),
     },
   }
 

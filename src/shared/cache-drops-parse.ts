@@ -19,6 +19,7 @@ import type {
 
 /** 输入：上一轮与这一轮的命中率（0..100）；输出：跌幅（百分点），保留两位小数。 */
 export function dropPercent(prevHitRate: number, hitRate: number): number {
+  if (!Number.isFinite(prevHitRate) || !Number.isFinite(hitRate)) return 0
   return Math.round((prevHitRate - hitRate) * 100) / 100
 }
 
@@ -30,7 +31,8 @@ export function parseCacheDrops(value: unknown, maxRecords: number): readonly Ca
     const drop = parseCacheDrop(item)
     if (drop !== undefined) drops.push(drop)
   }
-  return drops.slice(-Math.max(1, maxRecords))
+  const limit = Number.isFinite(maxRecords) ? Math.max(1, Math.floor(maxRecords)) : 1
+  return drops.slice(-limit)
 }
 
 /** 输入：单条原始记录；输出：合法记录或 undefined。 */
@@ -202,9 +204,10 @@ export function appendCacheDrop(
   const unique = new Map<string, CacheDrop>()
   for (const item of existing) unique.set(item.messageID, item)
   unique.set(drop.messageID, drop)
+  const limit = Number.isFinite(maxRecords) ? Math.max(1, Math.floor(maxRecords)) : 1
   return [...unique.values()]
     .sort((left, right) => left.at - right.at || left.messageID.localeCompare(right.messageID))
-    .slice(-Math.max(1, maxRecords))
+    .slice(-limit)
 }
 
 /** 输入：两条记录；输出：是否完全一致；用于避免无变化时重复写盘。 */

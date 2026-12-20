@@ -57,21 +57,57 @@ export function modelTint(modelID: string, providerID?: string): Tint | undefine
   return undefined
 }
 
-/** 输入：两个 `#RRGGBB` 与比例；输出：插值后的 `#RRGGBB`。预期：比例 0 取左，1 取右。 */
-function mixHex(left: string, right: string, ratio: number): string {
-  const parse = (hex: string): [number, number, number] => {
-    const value = hex.replace("#", "")
+/** 颜色三元组，分量 0-255。 */
+export type Rgb = readonly [number, number, number]
+
+/** 输入：0-255 分量；输出：两位十六进制（非有限值回退 0，越界钳紧）。 */
+function hexChannel(value: number): string {
+  const clamped = Number.isFinite(value) ? Math.min(255, Math.max(0, Math.round(value))) : 0
+  return clamped.toString(16).padStart(2, "0")
+}
+
+/** 输入：颜色值；输出：RGB；支持 #RGB/#RGBA/#RRGGBB/#RRGGBBAA，非法返回 undefined。 */
+export function parseHex(value: string): Rgb | undefined {
+  const match = /^#([\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/i.exec(value.trim())
+  const raw = match?.[1]
+  if (raw === undefined) return undefined
+  if (raw.length === 3 || raw.length === 4) {
     return [
-      Number.parseInt(value.slice(0, 2), 16),
-      Number.parseInt(value.slice(2, 4), 16),
-      Number.parseInt(value.slice(4, 6), 16),
+      Number.parseInt(raw.charAt(0).repeat(2), 16),
+      Number.parseInt(raw.charAt(1).repeat(2), 16),
+      Number.parseInt(raw.charAt(2).repeat(2), 16),
     ]
   }
-  const [r1, g1, b1] = parse(left)
-  const [r2, g2, b2] = parse(right)
-  const mix = (a: number, b: number): number => Math.round(a + (b - a) * ratio)
-  const toHex = (value: number): string => value.toString(16).padStart(2, "0")
-  return `#${toHex(mix(r1, r2))}${toHex(mix(g1, g2))}${toHex(mix(b1, b2))}`
+  return [
+    Number.parseInt(raw.slice(0, 2), 16),
+    Number.parseInt(raw.slice(2, 4), 16),
+    Number.parseInt(raw.slice(4, 6), 16),
+  ]
+}
+
+/** 输入：两个 RGB 与比例；输出：线性插值后的 RGB。 */
+export function mixRgb(from: Rgb, to: Rgb, ratio: number): Rgb {
+  const t = Number.isFinite(ratio) ? Math.min(1, Math.max(0, ratio)) : 0
+  return [
+    from[0] + (to[0] - from[0]) * t,
+    from[1] + (to[1] - from[1]) * t,
+    from[2] + (to[2] - from[2]) * t,
+  ]
+}
+
+/** 输入：RGB；输出：#rrggbb 字符串。 */
+export function toHex(rgb: Rgb): string {
+  return `#${hexChannel(rgb[0])}${hexChannel(rgb[1])}${hexChannel(rgb[2])}`
+}
+
+/** 输入：两个 hex 色与比例；输出：插值后的 `#rrggbb`。预期：非法 hex 回退到另一端或 #ffffff。 */
+function mixHex(left: string, right: string, ratio: number): string {
+  const a = parseHex(left)
+  const b = parseHex(right)
+  if (a === undefined && b === undefined) return "#ffffff"
+  if (a === undefined) return toHex(b ?? [255, 255, 255])
+  if (b === undefined) return toHex(a)
+  return toHex(mixRgb(a, b, ratio))
 }
 
 /**
@@ -81,7 +117,10 @@ function mixHex(left: string, right: string, ratio: number): string {
  */
 export function gradientAt(stops: Tint, t: number): string {
   const first = stops[0] ?? "#ffffff"
-  if (stops.length <= 1) return first
+  if (stops.length <= 1) {
+    const parsed = parseHex(first)
+    return parsed !== undefined ? toHex(parsed) : "#ffffff"
+  }
   const clamped = Number.isFinite(t) ? Math.min(1, Math.max(0, t)) : 0
   const scaled = clamped * (stops.length - 1)
   const index = Math.min(stops.length - 2, Math.floor(scaled))
@@ -92,6 +131,9 @@ export function gradientAt(stops: Tint, t: number): string {
 
 /** 输入：颜色序列 + 第几个字符 + 总字符数；输出：该字符的颜色。预期：单字符取首色。 */
 export function tintAt(stops: Tint, index: number, length: number): string {
-  if (length <= 1) return stops[0] ?? "#ffffff"
+  if (length <= 1) {
+    const parsed = parseHex(stops[0] ?? "#ffffff")
+    return parsed !== undefined ? toHex(parsed) : "#ffffff"
+  }
   return gradientAt(stops, index / (length - 1))
 }

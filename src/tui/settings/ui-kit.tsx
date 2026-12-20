@@ -10,7 +10,7 @@ import type { MouseEvent, ScrollBoxRenderable, TextareaRenderable } from "@opent
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js"
 
 import { resolveMessages } from "../../i18n/index.ts"
-import { charDisplayWidth, displayWidth } from "../../shared/display-width.ts"
+import { charDisplayWidth, displayWidth, truncateDisplay } from "../../shared/display-width.ts"
 import { bindCommands } from "../keymap.ts"
 import {
   cycleValue,
@@ -109,7 +109,7 @@ export function fitSingleLine(text: string, maxCols: number): string {
     const headBudget = Math.max(3, budget - 1 - tailBudget)
     return `${takeHead(text, headBudget)}…${takeTail(text, tailBudget)}`
   }
-  return `${takeHead(text, budget - 1)}…`
+  return truncateDisplay(text, budget)
 }
 
 function treePrefix(row: SettingsRow): string {

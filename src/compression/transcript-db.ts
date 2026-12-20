@@ -14,6 +14,8 @@ import { existsSync, renameSync } from "node:fs"
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 
+import { getBounded, setBounded } from "../shared/bounded.ts"
+import { sqliteErrorText } from "../shared/error-text.ts"
 import { isSessionDeleted } from "./deleted-sessions.ts"
 import { openSqlite, type SqliteDatabase } from "./sqlite-adapter.ts"
 import type { Block } from "./state.ts"
@@ -93,33 +95,83 @@ function partPlainText(part: StoredPart): string {
   return ""
 }
 
+const SNIPPET_DONE = new Error("SNIPPET_DONE")
+
 function safeJsonSnippet(value: unknown, maxLen: number): string {
+  if (maxLen <= 0) return ""
+  if (typeof value === "string") {
+    return value.length > maxLen ? value.slice(0, maxLen) : value
+  }
+  let out = ""
+  const append = (chunk: string): void => {
+    out += chunk
+    if (out.length >= maxLen) {
+      throw SNIPPET_DONE
+    }
+  }
+  const seen = new Set<object>()
+  const write = (current: unknown): void => {
+    if (current === null) {
+      append("null")
+      return
+    }
+    const kind = typeof current
+    if (kind === "string" || kind === "number" || kind === "boolean") {
+      append(JSON.stringify(current))
+      return
+    }
+    if (kind !== "object" || current === undefined) {
+      append("null")
+      return
+    }
+    const obj = current
+    if (seen.has(obj)) {
+      throw new Error("circular")
+    }
+    const toJson = (obj as { readonly toJSON?: unknown }).toJSON
+    if (typeof toJson === "function") {
+      seen.add(obj)
+      write((toJson as () => unknown).call(obj))
+      seen.delete(obj)
+      return
+    }
+    seen.add(obj)
+    if (Array.isArray(obj)) {
+      append("[")
+      for (let i = 0; i < obj.length; i += 1) {
+        if (i > 0) append(",")
+        write(obj[i])
+      }
+      append("]")
+    } else {
+      append("{")
+      const entries = Object.entries(obj as Record<string, unknown>)
+      let wrote = false
+      for (const [k, v] of entries) {
+        if (v === undefined || typeof v === "function" || typeof v === "symbol") continue
+        if (wrote) append(",")
+        wrote = true
+        append(`${JSON.stringify(k)}:`)
+        write(v)
+      }
+      append("}")
+    }
+    seen.delete(obj)
+  }
   try {
-    const text = typeof value === "string" ? value : JSON.stringify(value)
-    return text.length > maxLen ? text.slice(0, maxLen) : text
-  } catch {
+    write(value)
+    return out
+  } catch (error) {
+    if (error === SNIPPET_DONE) {
+      return out.length > maxLen ? out.slice(0, maxLen) : out
+    }
     return ""
   }
 }
 
 /** 输入：MessageLike 或 StoredMessage；输出：归一化后的 StoredMessage。 */
 function normalizeStoredMessage(msg: MessageLike | StoredMessage): StoredMessage {
-  const candidate = msg as { readonly content?: readonly unknown[] }
-  if (
-    Array.isArray(candidate.content) &&
-    candidate.content.every(
-      (part) =>
-        typeof part === "object" &&
-        part !== null &&
-        ((part as { readonly type?: unknown }).type === "text" ||
-          (part as { readonly type?: unknown }).type === "tool-call" ||
-          (part as { readonly type?: unknown }).type === "tool-result" ||
-          (part as { readonly type?: unknown }).type === "media"),
-    )
-  ) {
-    // 若 media.source 已经是 StoredMediaSource，仍走一遍 toStoredMessage 以保证 bytes 转 base64 安全。
-    return toStoredMessage(msg as MessageLike)
-  }
+  // 统一走 toStoredMessage 以保证 bytes 转 base64 安全。
   return toStoredMessage(msg as MessageLike)
 }
 
@@ -127,7 +179,7 @@ function normalizeStoredMessage(msg: MessageLike | StoredMessage): StoredMessage
 export function extractMessagePlainText(message: StoredMessage): string {
   const parts: string[] = []
   for (const part of message.content) {
-    const text = partPlainText(part).trim()
+    const text = partPlainText(part).replaceAll("\0", "").trim()
     if (text.length > 0) parts.push(text)
   }
   return parts.join("\n")
@@ -189,14 +241,6 @@ function buildLikeClauses(terms: readonly string[], blockKey: string | undefined
   if (blockKey !== undefined) clauses.push("block_id = ?")
   clauses.push(...terms.map(() => "plain_text LIKE ? ESCAPE '\\'"))
   return clauses
-}
-
-function sqliteErrorText(error: unknown): string {
-  if (error instanceof Error) {
-    const code = (error as { code?: unknown }).code
-    return `${typeof code === "string" ? code : ""} ${error.message}`.toUpperCase()
-  }
-  return String(error).toUpperCase()
 }
 
 function isCorruptSqliteError(error: unknown): boolean {
@@ -295,6 +339,9 @@ function initSchema(db: SqliteDatabase): void {
 
     CREATE INDEX IF NOT EXISTS idx_tm_session_block
       ON transcript_messages (session_id, block_id, msg_index);
+
+    CREATE INDEX IF NOT EXISTS idx_tm_session_id
+      ON transcript_messages (session_id, id DESC);
   `)
 
   if (db.supportsFts5Trigram) {
@@ -365,46 +412,13 @@ export async function openTranscriptSearchDb(dbPath: string): Promise<Transcript
     }
     throw error
   }
-  const {
-    upsertBlock,
-    deleteBlockMessages,
-    insertMessage,
-    selectHasBlock,
-    selectBlockCount,
-    selectMessagesAll,
-    selectMessagesSlice,
-    deleteSessionMsgs,
-    deleteSessionBlocks,
-    searchFtsSessionNewest,
-    searchFtsBlockNewest,
-    searchFtsSessionRel,
-    searchFtsBlockRel,
-    countFtsSession,
-    countFtsBlock,
-  } = statements
   const onFatalError = (error: unknown): void => {
     if (isFatalSqliteError(error)) {
       void resetSharedTranscriptDbIfMatches(dbPath)
     }
   }
 
-  return buildTranscriptDbFacade(db, dbPath, {
-    upsertBlock,
-    deleteBlockMessages,
-    insertMessage,
-    selectHasBlock,
-    selectBlockCount,
-    selectMessagesAll,
-    selectMessagesSlice,
-    deleteSessionMsgs,
-    deleteSessionBlocks,
-    searchFtsSessionNewest,
-    searchFtsBlockNewest,
-    searchFtsSessionRel,
-    searchFtsBlockRel,
-    countFtsSession,
-    countFtsBlock,
-  }, onFatalError)
+  return buildTranscriptDbFacade(db, dbPath, statements, onFatalError)
 }
 
 function prepareStatements(db: SqliteDatabase) {
@@ -439,75 +453,39 @@ function prepareStatements(db: SqliteDatabase) {
   const deleteSessionMsgs = db.prepare("DELETE FROM transcript_messages WHERE session_id = ?")
   const deleteSessionBlocks = db.prepare("DELETE FROM transcript_blocks WHERE session_id = ?")
 
-  const searchFtsSessionNewest = db.supportsFts5Trigram
-    ? db.prepare(`
-        SELECT m.session_id, m.block_id, m.msg_index, m.msg_id, m.role,
-               snippet(transcript_fts, 0, '[', ']', '…', 24) AS snippet,
-               bm25(transcript_fts) AS score
-        FROM transcript_fts
-        JOIN transcript_messages m ON m.id = transcript_fts.rowid
-        WHERE transcript_fts MATCH ? AND m.session_id = ?
-        ORDER BY m.id DESC
-        LIMIT ? OFFSET ?
-      `)
-    : undefined
+  const prepareFtsSearch = (byBlock: boolean, byRelevance: boolean) => {
+    if (!db.supportsFts5Trigram) return undefined
+    const blockFilter = byBlock ? " AND m.block_id = ?" : ""
+    const orderBy = byRelevance ? "score ASC, m.id DESC" : "m.id DESC"
+    return db.prepare(`
+      SELECT m.session_id, m.block_id, m.msg_index, m.msg_id, m.role,
+             snippet(transcript_fts, 0, '[', ']', '…', 24) AS snippet,
+             bm25(transcript_fts) AS score
+      FROM transcript_fts
+      JOIN transcript_messages m ON m.id = transcript_fts.rowid
+      WHERE transcript_fts MATCH ? AND m.session_id = ?${blockFilter}
+      ORDER BY ${orderBy}
+      LIMIT ? OFFSET ?
+    `)
+  }
 
-  const searchFtsBlockNewest = db.supportsFts5Trigram
-    ? db.prepare(`
-        SELECT m.session_id, m.block_id, m.msg_index, m.msg_id, m.role,
-               snippet(transcript_fts, 0, '[', ']', '…', 24) AS snippet,
-               bm25(transcript_fts) AS score
-        FROM transcript_fts
-        JOIN transcript_messages m ON m.id = transcript_fts.rowid
-        WHERE transcript_fts MATCH ? AND m.session_id = ? AND m.block_id = ?
-        ORDER BY m.id DESC
-        LIMIT ? OFFSET ?
-      `)
-    : undefined
+  const prepareFtsCount = (byBlock: boolean) => {
+    if (!db.supportsFts5Trigram) return undefined
+    const blockFilter = byBlock ? " AND m.block_id = ?" : ""
+    return db.prepare(`
+      SELECT COUNT(*) AS cnt
+      FROM transcript_fts
+      JOIN transcript_messages m ON m.id = transcript_fts.rowid
+      WHERE transcript_fts MATCH ? AND m.session_id = ?${blockFilter}
+    `)
+  }
 
-  const searchFtsSessionRel = db.supportsFts5Trigram
-    ? db.prepare(`
-        SELECT m.session_id, m.block_id, m.msg_index, m.msg_id, m.role,
-               snippet(transcript_fts, 0, '[', ']', '…', 24) AS snippet,
-               bm25(transcript_fts) AS score
-        FROM transcript_fts
-        JOIN transcript_messages m ON m.id = transcript_fts.rowid
-        WHERE transcript_fts MATCH ? AND m.session_id = ?
-        ORDER BY score ASC, m.id DESC
-        LIMIT ? OFFSET ?
-      `)
-    : undefined
-
-  const searchFtsBlockRel = db.supportsFts5Trigram
-    ? db.prepare(`
-        SELECT m.session_id, m.block_id, m.msg_index, m.msg_id, m.role,
-               snippet(transcript_fts, 0, '[', ']', '…', 24) AS snippet,
-               bm25(transcript_fts) AS score
-        FROM transcript_fts
-        JOIN transcript_messages m ON m.id = transcript_fts.rowid
-        WHERE transcript_fts MATCH ? AND m.session_id = ? AND m.block_id = ?
-        ORDER BY score ASC, m.id DESC
-        LIMIT ? OFFSET ?
-      `)
-    : undefined
-
-  const countFtsSession = db.supportsFts5Trigram
-    ? db.prepare(`
-        SELECT COUNT(*) AS cnt
-        FROM transcript_fts
-        JOIN transcript_messages m ON m.id = transcript_fts.rowid
-        WHERE transcript_fts MATCH ? AND m.session_id = ?
-      `)
-    : undefined
-
-  const countFtsBlock = db.supportsFts5Trigram
-    ? db.prepare(`
-        SELECT COUNT(*) AS cnt
-        FROM transcript_fts
-        JOIN transcript_messages m ON m.id = transcript_fts.rowid
-        WHERE transcript_fts MATCH ? AND m.session_id = ? AND m.block_id = ?
-      `)
-    : undefined
+  const searchFtsSessionNewest = prepareFtsSearch(false, false)
+  const searchFtsBlockNewest = prepareFtsSearch(true, false)
+  const searchFtsSessionRel = prepareFtsSearch(false, true)
+  const searchFtsBlockRel = prepareFtsSearch(true, true)
+  const countFtsSession = prepareFtsCount(false)
+  const countFtsBlock = prepareFtsCount(true)
 
   return {
     upsertBlock,
@@ -551,6 +529,15 @@ function buildTranscriptDbFacade(
     countFtsSession,
     countFtsBlock,
   } = stmts
+
+  const likeStmtCache = new Map<string, ReturnType<SqliteDatabase["prepare"]>>()
+  const getLikeStmt = (sql: string): ReturnType<SqliteDatabase["prepare"]> => {
+    const cached = getBounded(likeStmtCache, sql)
+    if (cached !== undefined) return cached
+    const prepared = db.prepare(sql)
+    setBounded(likeStmtCache, sql, prepared, 64)
+    return prepared
+  }
 
   return {
     driver: db.driver,
@@ -699,7 +686,7 @@ function buildTranscriptDbFacade(
 
       try {
         const clauses = buildLikeClauses(terms, blockKey)
-        const stmt = db.prepare(`
+        const stmt = getLikeStmt(`
           SELECT session_id, block_id, msg_index, msg_id, role, plain_text
           FROM transcript_messages
           WHERE ${clauses.join(" AND ")}
@@ -759,7 +746,7 @@ function buildTranscriptDbFacade(
       }
       try {
         const clauses = buildLikeClauses(terms, blockKey)
-        const stmt = db.prepare(`
+        const stmt = getLikeStmt(`
           SELECT COUNT(*) AS cnt
           FROM transcript_messages
           WHERE ${clauses.join(" AND ")}

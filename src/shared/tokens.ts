@@ -10,22 +10,14 @@
  *       `tokens-context.ts`（上下文分类扫描），公开符号全量从此处再导出。
  */
 export type {
-  ContentPartLike,
-  FileAttachmentLike,
   MessageLike,
-  SystemPartLike,
   TokenCategories,
   ToolDefinitionLike,
 } from "./tokens-types.ts"
 export {
   BUCKET_NAMES,
   DEFAULT_BUCKET_COEFS,
-  accumulateBuckets,
-  bucketBand,
   emptyBuckets,
-  type BucketCoefs,
-  type BucketCounts,
-  type BucketName,
 } from "./tokens-buckets.ts"
 export {
   bucketize,

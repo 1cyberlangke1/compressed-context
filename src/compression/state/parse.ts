@@ -69,20 +69,40 @@ function parseBlock(value: unknown): Block | undefined {
     typeof rawHeight === "number" && Number.isInteger(rawHeight) && rawHeight >= 1 ? rawHeight : tier
   if (typeof block["fromId"] !== "string" || typeof block["toId"] !== "string") return undefined
   // 旧版字段 tokensBefore/tokensAfter 继续可读；新字段优先。
-  const sourceTokens =
+  const rawSourceTokens =
     typeof block["sourceTokens"] === "number"
       ? block["sourceTokens"]
       : typeof block["tokensBefore"] === "number"
         ? block["tokensBefore"]
         : undefined
-  const summaryTokens =
+  const rawSummaryTokens =
     typeof block["summaryTokens"] === "number"
       ? block["summaryTokens"]
       : typeof block["tokensAfter"] === "number"
         ? block["tokensAfter"]
         : undefined
-  if (sourceTokens === undefined || summaryTokens === undefined) return undefined
-  if (typeof block["at"] !== "number" || typeof block["order"] !== "number") return undefined
+  if (
+    rawSourceTokens === undefined ||
+    !Number.isFinite(rawSourceTokens) ||
+    rawSourceTokens < 0 ||
+    rawSummaryTokens === undefined ||
+    !Number.isFinite(rawSummaryTokens) ||
+    rawSummaryTokens < 0
+  ) {
+    return undefined
+  }
+  const sourceTokens = rawSourceTokens
+  const summaryTokens = rawSummaryTokens
+  if (
+    typeof block["at"] !== "number" ||
+    !Number.isFinite(block["at"]) ||
+    block["at"] < 0 ||
+    typeof block["order"] !== "number" ||
+    !Number.isFinite(block["order"]) ||
+    block["order"] < 0
+  ) {
+    return undefined
+  }
   const sourceBlockIds = block["sourceBlockIds"]
   if (sourceBlockIds !== undefined && !isStringArray(sourceBlockIds)) return undefined
   const rawRange = block["sourceRange"]
@@ -130,15 +150,15 @@ function normalizeSourceTokens(
   if (pending !== undefined) byId.set(pending.id, pending)
   const memo = new Map<string, number>()
 
-  const compute = (block: Block, visiting: Set<string>): number => {
+  const compute = (block: Block, visiting: Set<string>): { value: number; complete: boolean } => {
     const cached = memo.get(block.id)
-    if (cached !== undefined) return cached
+    if (cached !== undefined) return { value: cached, complete: true }
     const sources = sourceIdsOf(block)
     if (block.tier === 1 || sources.length === 0) {
       memo.set(block.id, block.sourceTokens)
-      return block.sourceTokens
+      return { value: block.sourceTokens, complete: true }
     }
-    if (visiting.has(block.id)) return block.sourceTokens
+    if (visiting.has(block.id)) return { value: block.sourceTokens, complete: false }
     visiting.add(block.id)
     let total = 0
     let complete = true
@@ -148,17 +168,24 @@ function normalizeSourceTokens(
         complete = false
         break
       }
-      total += compute(child, visiting)
+      const res = compute(child, visiting)
+      if (!res.complete) {
+        complete = false
+        break
+      }
+      total += res.value
     }
     visiting.delete(block.id)
-    const value = complete ? total : block.sourceTokens
-    memo.set(block.id, value)
-    return value
+    if (complete) {
+      memo.set(block.id, total)
+      return { value: total, complete: true }
+    }
+    return { value: block.sourceTokens, complete: false }
   }
 
   const normalize = (block: Block): Block => {
-    const value = compute(block, new Set())
-    return value === block.sourceTokens ? block : { ...block, sourceTokens: value }
+    const { value, complete } = compute(block, new Set())
+    return !complete || value === block.sourceTokens ? block : { ...block, sourceTokens: value }
   }
 
   return {
@@ -182,19 +209,20 @@ export function parseState(value: unknown): State {
   const normalized = normalizeSourceTokens(parsedBlocks, parsedPending)
   const blocks = normalized.blocks
   const pending = normalized.pending
-  const attempts = typeof record["attempts"] === "number" ? record["attempts"] : 0
+  const nonNegFinite = (raw: unknown): number | undefined =>
+    typeof raw === "number" && Number.isFinite(raw) && raw >= 0 ? raw : undefined
+  const attemptsRaw = nonNegFinite(record["attempts"])
+  const attempts = attemptsRaw === undefined ? 0 : Math.floor(attemptsRaw)
   const lastError = typeof record["lastError"] === "string" ? record["lastError"] : undefined
-  const lastErrorAt =
-    typeof record["lastErrorAt"] === "number" && Number.isFinite(record["lastErrorAt"])
-      ? record["lastErrorAt"]
-      : undefined
-  const nudgeBaselineTokens =
-    typeof record["nudgeBaselineTokens"] === "number" ? record["nudgeBaselineTokens"] : undefined
-  const nudgeAnchorTokens =
-    typeof record["nudgeAnchorTokens"] === "number" ? record["nudgeAnchorTokens"] : undefined
-  const nudgeCount = typeof record["nudgeCount"] === "number" ? record["nudgeCount"] : undefined
+  const lastErrorAt = nonNegFinite(record["lastErrorAt"])
+  const nudgeBaselineTokens = nonNegFinite(record["nudgeBaselineTokens"])
+  const nudgeAnchorTokens = nonNegFinite(record["nudgeAnchorTokens"])
+  const nudgeCountRaw = nonNegFinite(record["nudgeCount"])
+  const nudgeCount = nudgeCountRaw === undefined ? undefined : Math.floor(nudgeCountRaw)
   const distillRounds =
-    typeof record["distillRounds"] === "number" && Number.isInteger(record["distillRounds"])
+    typeof record["distillRounds"] === "number" &&
+    Number.isInteger(record["distillRounds"]) &&
+    record["distillRounds"] >= 0
       ? record["distillRounds"]
       : undefined
   const rawPhase = record["phase"]
@@ -204,12 +232,12 @@ export function parseState(value: unknown): State {
       ? 2
       : rawPhase === "t3"
         ? 3
-        : typeof rawPhase === "number" && rawPhase >= 2
+        : typeof rawPhase === "number" && Number.isInteger(rawPhase) && rawPhase >= 2
           ? rawPhase
           : undefined
   // pendingAt 必须在重载后保留：否则 expireStalePendingStorage 每次读都拿不到原始标记，
   // 会把 pendingAt 重盖成当前时间，超时/悬空兜底永远不触发（手动打断后 pending 死锁的根因）。
-  const pendingAt = typeof record["pendingAt"] === "number" ? record["pendingAt"] : undefined
+  const pendingAt = nonNegFinite(record["pendingAt"])
   return {
     blocks,
     attempts,

@@ -171,26 +171,64 @@ export function scaleTokenCategories(
   targetTotal: number,
   options?: { readonly force?: boolean },
 ): TokenCategories {
-  const localTotal = totalCategories(categories)
-  if (!Number.isFinite(targetTotal) || targetTotal <= 0 || localTotal <= 0) return categories
-  const ratio = targetTotal / localTotal
-  if (!Number.isFinite(ratio) || ratio <= 0) return categories
-  if (options?.force !== true && scaleFactorOf(targetTotal, localTotal) === undefined) return categories
-  const rounded = {} as Record<CategoryKey, number>
-  let sum = 0
-  let largestKey: CategoryKey = CATEGORY_KEYS[0]
-  let largestValue = -1
+  const sanitized = {} as Record<CategoryKey, number>
   for (const key of CATEGORY_KEYS) {
-    const value = Math.round(categories[key] * ratio)
-    rounded[key] = value
-    sum += value
-    if (value > largestValue) {
-      largestValue = value
-      largestKey = key
+    const raw = categories[key]
+    sanitized[key] = Number.isFinite(raw) && raw > 0 ? raw : 0
+  }
+  const localTotal = totalCategories(sanitized)
+  if (!Number.isFinite(targetTotal) || targetTotal <= 0 || localTotal <= 0) {
+    return {
+      system: sanitized.system,
+      tools: sanitized.tools,
+      tool: sanitized.tool,
+      text: sanitized.text,
+      recent: sanitized.recent,
+      summaries: sanitized.summaries,
+      media: sanitized.media,
     }
   }
-  const diff = Math.round(targetTotal) - sum
-  if (diff !== 0) rounded[largestKey] += diff
+  const ratio = targetTotal / localTotal
+  if (!Number.isFinite(ratio) || ratio <= 0) return sanitized
+  if (options?.force !== true && scaleFactorOf(targetTotal, localTotal) === undefined) return sanitized
+  const goal = Math.round(targetTotal)
+  if (!Number.isFinite(goal) || goal <= 0) {
+    return { system: 0, tools: 0, tool: 0, text: 0, recent: 0, summaries: 0, media: 0 }
+  }
+  const rounded = {} as Record<CategoryKey, number>
+  const remainders: { key: CategoryKey; rem: number; index: number }[] = []
+  let sum = 0
+  for (let index = 0; index < CATEGORY_KEYS.length; index += 1) {
+    const key = CATEGORY_KEYS[index]
+    if (key === undefined) continue
+    const exact = sanitized[key] * ratio
+    const value = Number.isFinite(exact) && exact > 0 ? Math.floor(exact) : 0
+    rounded[key] = value
+    sum += value
+    remainders.push({ key, rem: Number.isFinite(exact) ? exact - value : 0, index })
+  }
+  let diff = goal - sum
+  if (diff > 0) {
+    remainders.sort((a, b) => b.rem - a.rem || a.index - b.index)
+    for (let i = 0; i < diff; i += 1) {
+      const target = remainders[i % remainders.length]
+      if (target !== undefined) rounded[target.key] += 1
+    }
+  } else if (diff < 0) {
+    remainders.sort((a, b) => a.rem - b.rem || a.index - b.index)
+    while (diff < 0) {
+      let reduced = false
+      for (const entry of remainders) {
+        if (rounded[entry.key] > 0) {
+          rounded[entry.key] -= 1
+          diff += 1
+          reduced = true
+          if (diff === 0) break
+        }
+      }
+      if (!reduced) break
+    }
+  }
   return {
     system: rounded.system,
     tools: rounded.tools,

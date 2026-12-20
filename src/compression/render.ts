@@ -54,13 +54,27 @@ export function renderBlock(block: Block, options: RenderOptions = {}): string {
  * 预期：被任何块引用的子块不显示；合并块占据第一个源块的位置。
  */
 export function activeBlocks(blocks: readonly Block[], pending?: Block): readonly Block[] {
-  const all = pending === undefined ? blocks : [...blocks, pending]
+  let all: readonly Block[]
+  if (pending === undefined) {
+    all = blocks
+  } else {
+    const existingIndex = blocks.findIndex((block) => block.id === pending.id)
+    all =
+      existingIndex < 0
+        ? [...blocks, pending]
+        : blocks.map((block, index) => (index === existingIndex ? pending : block))
+  }
   const consumed = new Set<string>()
   for (const block of all) {
     for (const sourceId of sourceIdsOf(block)) consumed.add(sourceId)
   }
+  const seen = new Set<string>()
   return all
-    .filter((block) => !consumed.has(block.id))
+    .filter((block) => {
+      if (consumed.has(block.id) || seen.has(block.id)) return false
+      seen.add(block.id)
+      return true
+    })
     .sort((a, b) => a.order - b.order || a.at - b.at || a.id.localeCompare(b.id))
 }
 

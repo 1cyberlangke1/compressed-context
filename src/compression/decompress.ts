@@ -254,6 +254,11 @@ export async function resolveDecompress(
   let tokens = 0
   let first = true
 
+  const safeInlineMax =
+    Number.isFinite(limits.inlineMax) && limits.inlineMax >= 0 ? Math.floor(limits.inlineMax) : INLINE_MAX
+  const safeTempCap =
+    Number.isFinite(limits.tempCap) && limits.tempCap >= 1 ? Math.floor(limits.tempCap) : TEMP_CAP
+
   /** 追加一段文本；超过内联上限后转为临时文件，避免全文常驻内存。 */
   const append = async (text: string): Promise<void> => {
     if (text.length === 0) return
@@ -267,8 +272,8 @@ export async function resolveDecompress(
       return
     }
     chunks.push(payload)
-    if (chars > limits.inlineMax) {
-      filePath = await tempFiles.writeText(sessionID, blockId, chunks.join(""), limits.tempCap)
+    if (chars > safeInlineMax) {
+      filePath = await tempFiles.writeText(sessionID, blockId, chunks.join(""), safeTempCap)
       chunks.length = 0
     }
   }
@@ -291,7 +296,7 @@ export async function resolveDecompress(
     visited.add(block.id)
     const sources = sourceIdsOf(block)
     if (sources.length === 0) {
-      await appendStoredTranscript(ctx.storage, sessionID, block, tempFiles, limits.tempCap, append)
+      await appendStoredTranscript(ctx.storage, sessionID, block, tempFiles, safeTempCap, append)
       return
     }
     if (level >= limit) {

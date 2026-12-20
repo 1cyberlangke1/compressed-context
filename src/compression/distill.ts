@@ -91,7 +91,8 @@ export interface DistillOnceResult {
  */
 export function pickMergeGroup(blocks: readonly Block[], recentT1Blocks: number): MergeGroup | undefined {
   const t1Count = blocks.reduce((sum, block) => (block.tier === 1 ? sum + 1 : sum), 0)
-  const maxKeep = Math.min(Math.max(0, Math.round(recentT1Blocks)), t1Count)
+  const safeRecent = Number.isFinite(recentT1Blocks) ? Math.max(0, Math.round(recentT1Blocks)) : 0
+  const maxKeep = Math.min(safeRecent, t1Count)
   let fallback: MergeGroup | undefined
   // 从「保留最多」的档位往下试：第一个能真合两个块以上的档位胜出，
   // 这样保留区只在它把候选吃光时才让位，不会因为"少留几块占用更大"被绕过。
@@ -151,16 +152,20 @@ function heaviestTierGroup(blocks: readonly Block[]): MergeGroup | undefined {
 export function groupCandidates(group: MergeGroup): readonly MergeCandidate[] {
   const tier = Math.min(MAX_TIER, group.tier + 1)
   const candidates: MergeCandidate[] = []
-  for (let count = 1; count <= group.blocks.length; count += 1) {
-    const picked = group.blocks.slice(0, count)
-    candidates.push({ index: count, blocks: picked, tier, sourceChars: transcriptChars(picked) })
+  let runningChars = 0
+  for (let index = 0; index < group.blocks.length; index += 1) {
+    const block = group.blocks[index]
+    if (block === undefined) break
+    runningChars += (index > 0 ? 2 : 0) + renderBlock(block).length
+    const count = index + 1
+    candidates.push({
+      index: count,
+      blocks: group.blocks.slice(0, count),
+      tier,
+      sourceChars: runningChars,
+    })
   }
   return candidates
-}
-
-/** 输入：一组块；输出：它们渲染后的字符数（与实际发给模型的源一致）。 */
-function transcriptChars(blocks: readonly Block[]): number {
-  return blocks.map((block) => renderBlock(block)).join("\n\n").length
 }
 
 /** 输入：块；输出：提示词里描述该块所需的最小信息。 */

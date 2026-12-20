@@ -220,12 +220,6 @@ export function requestOf(segment: string, text: string): CacheDropRequest {
   }
 }
 
-/** 输入：原始请求体；输出：请求结构轮廓；解析失败时为空数组。 */
-export function outlineFromBody(body: string): readonly CacheDropSegment[] {
-  const record = parseJsonObject(body)
-  return record === undefined ? [] : segmentsOfObject(record)
-}
-
 /**
  * 输入：原始请求体。
  * 输出：单次 `JSON.parse` 同时生成的结构轮廓与结构树。

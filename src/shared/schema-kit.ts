@@ -194,6 +194,41 @@ function jsonSchemaOf(def: SettingDefinition): JsonSchema {
   }
 }
 
+function normalizeByKind<T>(
+  definition: SettingDefinition<string, T>,
+  value: unknown,
+  strict: boolean,
+): T | undefined {
+  switch (definition.kind) {
+    case "boolean":
+      return typeof value === "boolean" ? (value as T) : undefined
+    case "int":
+    case "percent":
+    case "number": {
+      const normalized = normalizeNumber(definition, value, strict)
+      return normalized === undefined ? undefined : (normalized as T)
+    }
+    case "enum": {
+      const values = definition.values ?? []
+      return typeof value === "string" && values.includes(value as T) ? (value as T) : undefined
+    }
+    case "contextLimit": {
+      if (value === "auto") return "auto" as T
+      if (
+        typeof value === "number" &&
+        Number.isFinite(value) &&
+        definition.min !== undefined &&
+        definition.max !== undefined &&
+        value >= definition.min &&
+        value <= definition.max
+      ) {
+        return value as T
+      }
+      return undefined
+    }
+  }
+}
+
 /**
  * 输入：字段声明（`SettingDefinition`）。
  * 输出：冻结的 `SettingDef`（声明 + 派生函数）。
@@ -206,55 +241,10 @@ export function defineSetting<
   const S extends boolean,
   const A extends string | undefined = undefined,
 >(definition: SettingDefinition<K, T, S, A>): SettingDef<K, T, S, A> {
-  /** 输入：任意值；输出：宽容归一化值或 undefined。 */
-  const normalizeOptional = (value: unknown): T | undefined => {
-    const migrated = definition.migrate === undefined ? value : definition.migrate(value)
-    switch (definition.kind) {
-      case "boolean":
-        return typeof migrated === "boolean" ? (migrated as T) : undefined
-      case "int":
-      case "percent":
-      case "number": {
-        const normalized = normalizeNumber(definition, migrated, false)
-        return normalized === undefined ? undefined : (normalized as T)
-      }
-      case "enum": {
-        const values = definition.values ?? []
-        return typeof migrated === "string" && values.includes(migrated as T) ? (migrated as T) : undefined
-      }
-      case "contextLimit": {
-        if (migrated === "auto") return "auto" as T
-        if (typeof migrated === "number" && Number.isFinite(migrated)) {
-          return definition.min !== undefined &&
-            definition.max !== undefined &&
-            migrated >= definition.min &&
-            migrated <= definition.max
-            ? (migrated as T)
-            : undefined
-        }
-        return undefined
-      }
-    }
-  }
-  /** 输入：已存在的任意值；输出：严格解析值或 undefined（不跑迁移）。 */
-  const parseStrict = (value: unknown): T | undefined => {
-    switch (definition.kind) {
-      case "boolean":
-        return typeof value === "boolean" ? (value as T) : undefined
-      case "int":
-      case "percent":
-      case "number": {
-        const normalized = normalizeNumber(definition, value, true)
-        return normalized === undefined ? undefined : (normalized as T)
-      }
-      case "enum": {
-        const values = definition.values ?? []
-        return typeof value === "string" && values.includes(value as T) ? (value as T) : undefined
-      }
-      case "contextLimit":
-        return normalizeOptional(value)
-    }
-  }
+  const normalizeOptional = (value: unknown): T | undefined =>
+    normalizeByKind(definition, definition.migrate === undefined ? value : definition.migrate(value), false)
+  const parseStrict = (value: unknown): T | undefined =>
+    definition.kind === "contextLimit" ? normalizeOptional(value) : normalizeByKind(definition, value, true)
   return Object.freeze({
     ...definition,
     normalizeOptional,
@@ -265,12 +255,10 @@ export function defineSetting<
   })
 }
 
-/** 布尔字段声明的选项；见 `defineSetting` 的输入/输出/预期。 */
-export interface BooleanSettingOptions<
+interface BaseSettingOptions<
   S extends boolean = false,
   A extends string | undefined = undefined,
 > {
-  readonly defaultValue: boolean
   readonly server?: S
   readonly modelOverride?: boolean
   readonly action?: A
@@ -278,48 +266,22 @@ export interface BooleanSettingOptions<
   readonly uiStateReason?: string
 }
 
-/**
- * 输入：键 + 布尔选项。
- * 输出：布尔 `SettingDef`。
- * 预期：宽容归一化只接受真布尔，其余回退默认；严格解析只接受真布尔，其余拒绝整份设置。
- */
-export function defineBooleanSetting<
-  K extends string,
-  const S extends boolean = false,
-  const A extends string | undefined = undefined,
->(key: K, options: BooleanSettingOptions<S, A>): SettingDef<K, boolean, S, A> {
-  return defineSetting({
-    key,
-    kind: "boolean",
-    defaultValue: options.defaultValue,
-    server: options.server ?? (false as S),
-    modelOverride: options.modelOverride ?? false,
-    action: options.action as A,
-    group: options.group,
-    uiStateReason: options.uiStateReason,
-    min: undefined,
-    max: undefined,
-    allowZero: false,
-    rawRangeCheck: false,
-    rounding: "round",
-    values: undefined,
-    migrate: undefined,
-  })
+/** 布尔字段声明的选项；见 `defineSetting` 的输入/输出/预期。 */
+export interface BooleanSettingOptions<
+  S extends boolean = false,
+  A extends string | undefined = undefined,
+> extends BaseSettingOptions<S, A> {
+  readonly defaultValue: boolean
 }
 
 /** 整数/百分比字段声明的选项；见 `defineSetting` 的输入/输出/预期。 */
 export interface NumericSettingOptions<
   S extends boolean = false,
   A extends string | undefined = undefined,
-> {
+> extends BaseSettingOptions<S, A> {
   readonly defaultValue: number
   readonly min: number
   readonly max: number
-  readonly server?: S
-  readonly modelOverride?: boolean
-  readonly action?: A
-  readonly group?: SettingsGroup
-  readonly uiStateReason?: string
   readonly allowZero?: boolean
   readonly rawRangeCheck?: boolean
 }
@@ -334,103 +296,12 @@ export type NumericSettingDef<
   readonly max: number
 }
 
-/**
- * 输入：键 + 整数选项。
- * 输出：整数 `SettingDef`（向下取整到整数）。
- * 预期：宽容归一化先取整再查范围；`rawRangeCheck` 的字段先查原始范围再取整。
- */
-export function defineIntSetting<
-  K extends string,
-  const S extends boolean = false,
-  const A extends string | undefined = undefined,
->(key: K, options: NumericSettingOptions<S, A>): NumericSettingDef<K, S, A> {
-  return defineSetting({
-    key,
-    kind: "int",
-    defaultValue: options.defaultValue,
-    server: options.server ?? (false as S),
-    modelOverride: options.modelOverride ?? false,
-    action: options.action as A,
-    group: options.group,
-    uiStateReason: options.uiStateReason,
-    min: options.min,
-    max: options.max,
-    allowZero: options.allowZero ?? false,
-    rawRangeCheck: options.rawRangeCheck ?? false,
-    rounding: "round",
-    values: undefined,
-    migrate: undefined,
-  }) as NumericSettingDef<K, S, A>
-}
-
-/**
- * 输入：键 + 百分比选项。
- * 输出：百分比 `SettingDef`（保留一位小数）。
- * 预期：宽容归一化先按一位小数取整再查范围；严格解析先查原始范围再取整。
- */
-export function definePercentSetting<
-  K extends string,
-  const S extends boolean = false,
-  const A extends string | undefined = undefined,
->(key: K, options: NumericSettingOptions<S, A>): NumericSettingDef<K, S, A> {
-  return defineSetting({
-    key,
-    kind: "percent",
-    defaultValue: options.defaultValue,
-    server: options.server ?? (false as S),
-    modelOverride: options.modelOverride ?? false,
-    action: options.action as A,
-    group: options.group,
-    uiStateReason: options.uiStateReason,
-    min: options.min,
-    max: options.max,
-    allowZero: options.allowZero ?? false,
-    rawRangeCheck: options.rawRangeCheck ?? false,
-    rounding: "percent1",
-    values: undefined,
-    migrate: undefined,
-  }) as NumericSettingDef<K, S, A>
-}
-
 /** 无界数字字段声明的选项（保留块数：不设上下限，宽容归一化原样保留，严格解析取整）。 */
 export interface UnboundedNumberOptions<
   S extends boolean = false,
   A extends string | undefined = undefined,
-> {
+> extends BaseSettingOptions<S, A> {
   readonly defaultValue: number
-  readonly server?: S
-  readonly modelOverride?: boolean
-  readonly action?: A
-  readonly group?: SettingsGroup
-}
-
-/**
- * 输入：键 + 无界数字选项。
- * 输出：无界数字 `SettingDef`。
- * 预期：宽容归一化只接受有限数字并原样保留；严格解析接受有限数字并取整。
- */
-export function defineNumberSetting<
-  K extends string,
-  const S extends boolean = false,
-  const A extends string | undefined = undefined,
->(key: K, options: UnboundedNumberOptions<S, A>): SettingDef<K, number, S, A> {
-  return defineSetting({
-    key,
-    kind: "number",
-    defaultValue: options.defaultValue,
-    server: options.server ?? (false as S),
-    modelOverride: options.modelOverride ?? false,
-    action: options.action as A,
-    group: options.group,
-    uiStateReason: undefined,
-    min: undefined,
-    max: undefined,
-    allowZero: false,
-    rawRangeCheck: false,
-    rounding: "identity",
-    values: undefined,
-    migrate: undefined,
-  })
 }
 
 /** 枚举字段声明的选项；见 `defineSetting` 的输入/输出/预期。 */
@@ -438,13 +309,8 @@ export interface EnumSettingOptions<
   V extends readonly string[],
   S extends boolean = false,
   A extends string | undefined = undefined,
-> {
+> extends BaseSettingOptions<S, A> {
   readonly defaultValue: V[number]
-  readonly server?: S
-  readonly modelOverride?: boolean
-  readonly action?: A
-  readonly group?: SettingsGroup
-  readonly uiStateReason?: string
 }
 
 /** 枚举声明的结果形状：合法值集合收窄为声明的元组，供语言/格式枚举直接引用。 */
@@ -457,41 +323,90 @@ export type EnumSettingDef<
   readonly values: V
 }
 
-/**
- * 输入：键 + 合法值元组 + 枚举选项。
- * 输出：枚举 `SettingDef`。
- * 预期：合法值集合与值类型都来自元组，声明之外的值一律拒绝/回退。
- */
+function createSetting<
+  K extends string,
+  T,
+  const S extends boolean,
+  const A extends string | undefined = undefined,
+>(
+  key: K,
+  kind: SettingKind,
+  defaultValue: T,
+  options: BaseSettingOptions<S, A>,
+  extra: Partial<Pick<SettingDefinition<K, T, S, A>, "min" | "max" | "allowZero" | "rawRangeCheck" | "rounding" | "values" | "migrate">> = {},
+): SettingDef<K, T, S, A> {
+  return defineSetting({
+    key,
+    kind,
+    defaultValue,
+    server: options.server ?? (false as S),
+    modelOverride: options.modelOverride ?? false,
+    action: options.action as A,
+    group: options.group,
+    uiStateReason: options.uiStateReason,
+    min: extra.min,
+    max: extra.max,
+    allowZero: extra.allowZero ?? false,
+    rawRangeCheck: extra.rawRangeCheck ?? false,
+    rounding: extra.rounding ?? "round",
+    values: extra.values,
+    migrate: extra.migrate,
+  })
+}
+
+export function defineBooleanSetting<
+  K extends string,
+  const S extends boolean = false,
+  const A extends string | undefined = undefined,
+>(key: K, options: BooleanSettingOptions<S, A>): SettingDef<K, boolean, S, A> {
+  return createSetting(key, "boolean", options.defaultValue, options)
+}
+
+export function defineIntSetting<
+  K extends string,
+  const S extends boolean = false,
+  const A extends string | undefined = undefined,
+>(key: K, options: NumericSettingOptions<S, A>): NumericSettingDef<K, S, A> {
+  return createSetting(key, "int", options.defaultValue, options, {
+    min: options.min,
+    max: options.max,
+    allowZero: options.allowZero ?? false,
+    rawRangeCheck: options.rawRangeCheck ?? false,
+    rounding: "round",
+  }) as NumericSettingDef<K, S, A>
+}
+
+export function definePercentSetting<
+  K extends string,
+  const S extends boolean = false,
+  const A extends string | undefined = undefined,
+>(key: K, options: NumericSettingOptions<S, A>): NumericSettingDef<K, S, A> {
+  return createSetting(key, "percent", options.defaultValue, options, {
+    min: options.min,
+    max: options.max,
+    allowZero: options.allowZero ?? false,
+    rawRangeCheck: options.rawRangeCheck ?? false,
+    rounding: "percent1",
+  }) as NumericSettingDef<K, S, A>
+}
+
+export function defineNumberSetting<
+  K extends string,
+  const S extends boolean = false,
+  const A extends string | undefined = undefined,
+>(key: K, options: UnboundedNumberOptions<S, A>): SettingDef<K, number, S, A> {
+  return createSetting(key, "number", options.defaultValue, options, { rounding: "identity" })
+}
+
 export function defineEnumSetting<
   K extends string,
   const V extends readonly string[],
   const S extends boolean = false,
   const A extends string | undefined = undefined,
 >(key: K, values: V, options: EnumSettingOptions<V, S, A>): EnumSettingDef<K, V, S, A> {
-  return defineSetting({
-    key,
-    kind: "enum",
-    defaultValue: options.defaultValue,
-    server: options.server ?? (false as S),
-    modelOverride: options.modelOverride ?? false,
-    action: options.action as A,
-    group: options.group,
-    uiStateReason: options.uiStateReason,
-    min: undefined,
-    max: undefined,
-    allowZero: false,
-    rawRangeCheck: false,
-    rounding: "round",
-    values,
-    migrate: undefined,
-  }) as EnumSettingDef<K, V, S, A>
+  return createSetting(key, "enum", options.defaultValue, options, { values }) as EnumSettingDef<K, V, S, A>
 }
 
-/**
- * 输入：键 + 窗口上下限。
- * 输出：上下文上限 `SettingDef`（值类型 `"auto" | number`）。
- * 预期：文本形态（`"200k"`）经迁移钩子转成数字；数字形态不取整；窗外数字拒绝。
- */
 export function defineContextLimitSetting<K extends string>(
   key: K,
   options: {
@@ -500,26 +415,19 @@ export function defineContextLimitSetting<K extends string>(
     readonly modelOverride?: boolean
   },
 ): SettingDef<K, ContextLimit, false> & { readonly min: number; readonly max: number } {
-  const min = options.min
-  const max = options.max
-  return defineSetting<K, ContextLimit, false>({
+  const { min, max } = options
+  return createSetting<K, ContextLimit, false>(
     key,
-    kind: "contextLimit",
-    defaultValue: "auto",
-    server: false,
-    modelOverride: options.modelOverride ?? true,
-    action: undefined,
-    group: undefined,
-    uiStateReason: undefined,
-    min,
-    max,
-    allowZero: false,
-    rawRangeCheck: false,
-    rounding: "round",
-    values: undefined,
-    migrate: (value) =>
-      typeof value === "string" && value !== "auto" ? (parseTokenText(value, min, max) ?? value) : value,
-  }) as SettingDef<K, ContextLimit, false> & { readonly min: number; readonly max: number }
+    "contextLimit",
+    "auto",
+    { modelOverride: options.modelOverride ?? true },
+    {
+      min,
+      max,
+      migrate: (value) =>
+        typeof value === "string" && value !== "auto" ? (parseTokenText(value, min, max) ?? value) : value,
+    },
+  ) as SettingDef<K, ContextLimit, false> & { readonly min: number; readonly max: number }
 }
 
 /**

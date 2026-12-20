@@ -115,7 +115,10 @@ export function stateKey(sessionID: string): string {
 
 /** 输入：块列表；输出：下一个可用的 order。 */
 export function nextOrder(blocks: readonly Block[]): number {
-  return blocks.reduce((max, block) => Math.max(max, block.order), 0) + 1
+  return (
+    blocks.reduce((max, block) => (Number.isFinite(block.order) && block.order > max ? block.order : max), 0) +
+    1
+  )
 }
 
 /** 输入：已落盘块 + 可选 pending；输出：下一个可用的 bN id。 */

@@ -108,7 +108,8 @@ export function computeScaleUpdate(
 /** 输入：13 桶原始总量 + 倍率；输出：夹紧倍率后向上取整的最终估算总量。 */
 export function applyScaleTokens(total: number, factor: number): number {
   if (!Number.isFinite(total) || total <= 0) return 0
-  const clamped = Math.min(SCALE_FACTOR_MAX, Math.max(SCALE_FACTOR_MIN, factor))
+  const safeFactor = Number.isFinite(factor) ? factor : 1
+  const clamped = Math.min(SCALE_FACTOR_MAX, Math.max(SCALE_FACTOR_MIN, safeFactor))
   return Math.ceil(total * clamped)
 }
 

@@ -14,7 +14,6 @@ export {
   withPending,
 } from "./state/transitions.ts"
 export {
-  EMPTY_STATE,
   MAX_DISTILL_ROUNDS,
   MAX_TIER,
   PENDING_TIMEOUT_MS,

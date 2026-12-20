@@ -56,21 +56,23 @@ export function validateSummary(
   }
 
   const chars = summaryChars(summary)
-  if (chars < minChars) {
+  const safeMin = Number.isFinite(minChars) ? Math.max(0, minChars) : MIN_SUMMARY_CHARS
+  const safeMax = Number.isFinite(maxChars) ? Math.max(0, maxChars) : MAX_SUMMARY_CHARS
+  if (chars < safeMin) {
     return {
       ok: false,
       fields: ["summary"],
-      message: `summary too short (${chars.toString()} chars, min ${minChars.toString()})`,
+      message: `summary too short (${chars.toString()} chars, min ${safeMin.toString()})`,
     }
   }
-  if (chars > maxChars) {
+  if (chars > safeMax) {
     return {
       ok: false,
       fields: ["summary"],
-      message: `summary too long (${chars.toString()} chars, max ${maxChars.toString()})`,
+      message: `summary too long (${chars.toString()} chars, max ${safeMax.toString()})`,
     }
   }
-  if (sourceChars > 0 && chars >= sourceChars) {
+  if (Number.isFinite(sourceChars) && sourceChars > 0 && chars >= sourceChars) {
     return {
       ok: false,
       fields: ["summary"],

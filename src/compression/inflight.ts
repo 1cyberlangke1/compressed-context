@@ -82,15 +82,17 @@ function liveRequested(sessionID: string): boolean {
  */
 export function markCompactionInFlight(sessionID: string, active: boolean): void {
   const running = registry().running
+  const existing = liveRunning(sessionID)
+  const tokenPart = existing?.token !== undefined ? { token: existing.token } : {}
   if (active) {
-    const current = liveRunning(sessionID)?.depth ?? 0
-    running.set(sessionID, { depth: current + 1, at: Date.now() })
+    const current = existing?.depth ?? 0
+    running.set(sessionID, { depth: current + 1, at: Date.now(), ...tokenPart })
     trimSize(running)
     return
   }
-  const current = liveRunning(sessionID)?.depth ?? 0
+  const current = existing?.depth ?? 0
   if (current <= 1) running.delete(sessionID)
-  else running.set(sessionID, { depth: current - 1, at: Date.now() })
+  else running.set(sessionID, { depth: current - 1, at: Date.now(), ...tokenPart })
 }
 
 /** 输入：sessionID；输出：是否正在压缩。 */

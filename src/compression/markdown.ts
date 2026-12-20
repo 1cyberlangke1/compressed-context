@@ -3,9 +3,13 @@ import type { MarkdownSummary } from "./schema.ts"
 const HEADING_RE = /^#{1,6}\s+(.+)$/m
 const BULLET_RE = /^[\u2022\-*]\s+/
 
-/** 输入：文本 + 上限；输出：截断后的文本。 */
+/** 输入：文本 + 上限；输出：截断后的文本（不拆开 UTF-16 代理对）。 */
 function clamp(text: string, max: number): string {
-  return text.length <= max ? text : text.slice(0, max).trimEnd()
+  if (!Number.isFinite(max) || max <= 0) return ""
+  if (text.length <= max) return text
+  const code = text.charCodeAt(max - 1)
+  const end = code >= 0xd800 && code <= 0xdbff ? max - 1 : max
+  return text.slice(0, end).trimEnd()
 }
 
 /**

@@ -24,7 +24,7 @@ export const FAILURE_MAX_COOLDOWN_MS = 5 * 60_000
 
 /** 输入：连续失败次数；输出：熔断冷却毫秒数（未达上限返回 0）。 */
 export function failureCooldownMs(attempts: number): number {
-  if (attempts < MAX_RETRY_ATTEMPTS) return 0
+  if (!Number.isFinite(attempts) || attempts < MAX_RETRY_ATTEMPTS) return 0
   const exponent = Math.min(8, attempts - MAX_RETRY_ATTEMPTS)
   return Math.min(FAILURE_MAX_COOLDOWN_MS, FAILURE_BASE_COOLDOWN_MS * 2 ** exponent)
 }

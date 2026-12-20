@@ -7,9 +7,7 @@
  *       `tabs.ts` 的 `Record<SettingsAction, SettingsRow>` 立即在编译期报错，逼迫补齐 TUI。
  */
 
-import { SETTINGS_GROUPS, SETTINGS_SPEC, type SettingsGroup } from "../../shared/schema-kit.ts"
-
-export { SETTINGS_GROUPS, type SettingsGroup }
+import { SETTINGS_SPEC, type SettingsGroup } from "../../shared/schema-kit.ts"
 
 /** 从 `SETTINGS_SPEC` 编译期自动推导的全部设置动作联合类型。 */
 export type SettingsAction = NonNullable<(typeof SETTINGS_SPEC)[keyof typeof SETTINGS_SPEC]["action"]>

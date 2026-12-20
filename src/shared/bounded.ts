@@ -6,19 +6,26 @@
  * 预期：所有长期驻留进程的缓存共用同一套淘汰规则，避免每个模块各写一遍循环。
  */
 
+function normalizeMax(max: number): number {
+  if (!Number.isFinite(max) || max <= 0) return 0
+  return Math.floor(max)
+}
+
 /**
  * 输入：Map、键、值、容量上限。
  * 输出：无。
  * 预期：写入后刷新该键的 LRU 顺序；超过上限时按插入顺序淘汰最旧条目。
  */
 export function setBounded<K, V>(map: Map<K, V>, key: K, value: V, max: number): void {
-  if (max <= 0) {
+  const limit = normalizeMax(max)
+  if (limit <= 0) {
     map.delete(key)
+    trimBounded(map, 0)
     return
   }
   map.delete(key)
   map.set(key, value)
-  trimBounded(map, max)
+  trimBounded(map, limit)
 }
 
 /**
@@ -40,10 +47,11 @@ export function getBounded<K, V>(map: Map<K, V>, key: K): V | undefined {
  * 预期：只做淘汰，不改变命中顺序；供已经手动 set 过的调用方复用。
  */
 export function trimBounded<K, V>(map: Map<K, V>, max: number): void {
-  while (map.size > Math.max(0, max)) {
-    const oldest = map.keys().next().value
-    if (oldest === undefined) break
-    map.delete(oldest)
+  const limit = normalizeMax(max)
+  while (map.size > limit) {
+    const first = map.keys().next()
+    if (first.done) break
+    map.delete(first.value)
   }
 }
 
@@ -53,15 +61,21 @@ export function trimBounded<K, V>(map: Map<K, V>, max: number): void {
  * 预期：写入后刷新该键的 LRU 顺序；超过上限时按插入顺序淘汰最旧条目。
  */
 export function addBounded<K>(set: Set<K>, key: K, max: number): void {
-  if (max <= 0) {
+  const limit = normalizeMax(max)
+  if (limit <= 0) {
     set.delete(key)
+    while (set.size > 0) {
+      const first = set.keys().next()
+      if (first.done) break
+      set.delete(first.value)
+    }
     return
   }
   set.delete(key)
   set.add(key)
-  while (set.size > max) {
-    const oldest = set.keys().next().value
-    if (oldest === undefined) break
-    set.delete(oldest)
+  while (set.size > limit) {
+    const first = set.keys().next()
+    if (first.done) break
+    set.delete(first.value)
   }
 }

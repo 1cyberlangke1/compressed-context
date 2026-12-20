@@ -13,26 +13,16 @@
  * 预期：调用方只依赖本入口，拆分不改变任何符号形状与行为。
  */
 
-export {
-  NODE_TEXT_MAX_CHARS,
-  REQUEST_TEXT_MAX_CHARS,
-  TREE_MAX_DEPTH,
-  TREE_MAX_NODES,
-  TREE_TEXT_BUDGET,
-} from "./cache-drops-types.ts"
 export type {
   CacheDrop,
   CacheDropBodies,
   CacheDropBreak,
-  CacheDropCause,
   CacheDropNode,
-  CacheDropRequest,
   CacheDropSegment,
   CacheRequestKind,
 } from "./cache-drops-types.ts"
 export {
   outlineAndTreeFromBody,
-  outlineFromBody,
   requestPreview,
   segmentTextOf,
   treeFromBody,

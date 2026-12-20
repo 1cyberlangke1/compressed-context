@@ -12,6 +12,21 @@ function truncate(value: string, max: number): string {
   return value.length <= max ? value : `${value.slice(0, max)}…[truncated]`
 }
 
+function hasRenderableContent(message: MessageLike): boolean {
+  if (typeof message.text === "string" && message.text.length > 0) return true
+  const content: readonly ContentPartLike[] = Array.isArray(message.content) ? message.content : []
+  for (const part of content) {
+    if (part.type === "text") {
+      if ((part.text ?? "").length > 0) return true
+      continue
+    }
+    if (part.type === "tool" || part.type === "tool-call" || part.type === "tool-result") {
+      return true
+    }
+  }
+  return false
+}
+
 function renderMessage(message: MessageLike): string {
   const lines: string[] = []
   if (typeof message.text === "string" && message.text.length > 0) {
@@ -48,16 +63,27 @@ function renderMessage(message: MessageLike): string {
  * 预期：跳过 reasoning/media；工具输出截断；整体超限时丢弃最老的消息。
  */
 export function buildTranscript(messages: readonly MessageLike[]): string {
-  const rendered = messages.map(renderMessage).filter((text) => text.length > 0)
-  let total = rendered.reduce((sum, text) => sum + text.length + 2, 0)
-  let start = 0
-  while (total > TRANSCRIPT_MAX && start < rendered.length - 1) {
-    const item = rendered[start]
-    if (item === undefined) break
-    total -= item.length + 2
-    start += 1
+  const kept: string[] = []
+  let total = 0
+  let i = messages.length - 1
+  for (; i >= 0; i -= 1) {
+    const message = messages[i]
+    if (message === undefined) continue
+    const rendered = renderMessage(message)
+    if (rendered.length === 0) continue
+    const nextTotal = total + rendered.length + 2
+    if (kept.length > 0 && nextTotal > TRANSCRIPT_MAX) break
+    kept.push(rendered)
+    total = nextTotal
   }
-  const kept = rendered.slice(start)
-  const prefix = start > 0 ? `[older messages omitted: ${start.toString()}]\n\n` : ""
+  let omitted = 0
+  for (; i >= 0; i -= 1) {
+    const message = messages[i]
+    if (message !== undefined && hasRenderableContent(message)) {
+      omitted += 1
+    }
+  }
+  kept.reverse()
+  const prefix = omitted > 0 ? `[older messages omitted: ${omitted.toString()}]\n\n` : ""
   return prefix + kept.join("\n\n")
 }

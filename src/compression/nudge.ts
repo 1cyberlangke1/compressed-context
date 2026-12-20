@@ -129,8 +129,10 @@ export function buildNudgeText(input: {
   // 首行合并前缀、窗口占用（已知时）与增长量，避免多行啰嗦刷屏。
   const usage =
     input.promptTokens !== undefined &&
+    Number.isFinite(input.promptTokens) &&
     input.promptTokens > 0 &&
     input.contextLimit !== undefined &&
+    Number.isFinite(input.contextLimit) &&
     input.contextLimit > 0
       ? `~${Math.round((input.promptTokens / input.contextLimit) * 100).toString()}% (${formatTokens(input.promptTokens)}/${formatTokens(input.contextLimit)}), `
       : ""
@@ -185,7 +187,7 @@ export async function maybeNudge(input: NudgeInput): Promise<string | undefined>
 
     const serverSettings = input.settings ?? (await loadServerSettings(input.ctx))
     const settings = resolveForModel(serverSettings, input.model)
-    if (settings.nudgeGrowthTokens <= 0) return undefined
+    if (!Number.isFinite(settings.nudgeGrowthTokens) || settings.nudgeGrowthTokens <= 0) return undefined
     // compress 工具被关闭时提醒没有意义：模型即使看到也调不动。
     if (!settings.enableCompressTool) return undefined
     // 请求尾部已经是同一条提醒：宿主重放或 synthetic 已合入时不再追加。

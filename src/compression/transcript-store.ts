@@ -6,8 +6,8 @@ import type { Block, StorageLike } from "./state.ts"
 import type { MessageLike } from "./select.ts"
 import { getSharedTranscriptDb } from "./transcript-db.ts"
 
-import { toStoredMessage, type StoredMediaSource, type StoredMessage, type StoredPart } from "./transcript-format.ts"
-export { toStoredMessage, type StoredMediaSource, type StoredMessage, type StoredPart }
+import { toStoredMessage, type StoredMessage, type StoredPart } from "./transcript-format.ts"
+export { type StoredMessage, type StoredPart }
 
 /** 一个 T1 块的 transcript manifest；消息本体按 msg:<index> 分开存。 */
 export interface TranscriptManifest {

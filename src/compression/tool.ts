@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
 import * as Schema from "effect/Schema"
 
-import { diagnostic, diagnosticResult, type Diagnostic } from "../shared/diagnostic.ts"
+import { createDiagnosticHelpers, type DiagnosticExtra } from "../shared/diagnostic.ts"
 import { resolveSummaryLimits, type SummaryFormat } from "../shared/settings.ts"
 import { babelShapeDiagnostic } from "./babel.ts"
 import { createT1Block } from "./block.ts"
@@ -106,28 +106,8 @@ type FailureCode =
   | "MESSAGE_IDS_MISSING"
   | "COMPACT_START_FAILED"
 
-/** 输入：精确字段（可选键不落成显式 undefined）。 */
-interface FailureExtra {
-  readonly at?: string
-  readonly expected?: string
-  readonly got?: string
-  readonly excerpt?: string
-  readonly fix?: string
-}
-
-/**
- * 输入：语义错误码、核心摘要（等于旧文案，供 output.error 兼容既有断言）、可选精确字段。
- * 输出：compress 工具的失败返回体。
- * 预期：编译器式诊断走 diagnosticResult 单点渲染；工具层不再自己拼 `ERROR:` 文案。
- */
-function failure(code: FailureCode, summary: string, extra?: FailureExtra) {
-  return diagnosticResult(diagnostic({ tool: "compress", code, summary, ...(extra ?? {}) }), { status: "error" })
-}
-
-/** 输入：解析层产出的完整诊断；输出：compress 失败返回体。预期：保留其 at/expected/got/excerpt/fix。 */
-function fromDiagnostic(d: Diagnostic) {
-  return diagnosticResult(d, { status: "error" })
-}
+const { failure: _failure, fromDiagnostic } = createDiagnosticHelpers("compress", { status: "error" })
+const failure = (code: FailureCode, summary: string, extra?: DiagnosticExtra) => _failure(code, summary, extra)
 
 /** compress 工具的注册句柄：注销 + 切换摘要格式。 */
 export interface CompressToolHandle extends Disposable {

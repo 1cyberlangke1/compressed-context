@@ -30,7 +30,7 @@ interface UsageAcc {
  * completion、candidates、thought）的原始文本超集。整行/整文不含任一子串时不可能有可归类数值，
  * 直接跳过反序列化，省掉大响应体里绝大多数分片的解析与遍历。
  */
-const USAGE_HINT = /(?:cach|prompt|completion|candidates|thought|input_?tokens|output_?tokens)/i
+const USAGE_HINT = /(?:cach|prompt|completion|candidates|thought|input[^a-z0-9]*tokens|output[^a-z0-9]*tokens)/i
 
 /** 输入：键名；输出：小写、去掉分隔符后的形式，便于通用匹配。 */
 function normalizeKey(key: string): string {

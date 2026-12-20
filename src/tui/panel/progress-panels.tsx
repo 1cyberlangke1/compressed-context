@@ -11,6 +11,7 @@ import type { Context } from "@opencode/plugin/tui/context"
 import { createEffect, createMemo, createSignal, For, onCleanup, Show, type JSX } from "solid-js"
 
 import { resolveMessages } from "../../i18n/index.ts"
+import { displayWidth, truncateDisplay } from "../../shared/display-width.ts"
 import type { CompactionProgressPayload, MigrationProgressPayload } from "../../shared/rpc.ts"
 import { contextRpc, rpcLocation } from "../../shared/rpc.ts"
 import { localeArgument, type Settings } from "../../shared/settings.ts"
@@ -33,6 +34,7 @@ const PARTIAL_BLOCKS = [" ", "▏", "▎", "▍", "▌", "▋", "▊", "▉"] as
 
 /** 将任意相位归一化到 [0, 1)，支持向左或向右平滑循环流动。 */
 function wrapUnit(value: number): number {
+  if (!Number.isFinite(value)) return 0
   return ((value % 1) + 1) % 1
 }
 
@@ -41,7 +43,7 @@ function wrapUnit(value: number): number {
  * 输出：彩虹渐变色带上的平滑 RGB 十六进制色值。
  */
 export function rainbowColorAt(position: number): string {
-  const clamped = Math.min(1, Math.max(0, position))
+  const clamped = Number.isFinite(position) ? Math.min(1, Math.max(0, position)) : 0
   const maxIndex = RAINBOW_STOPS.length - 1
   const scaled = clamped * maxIndex
   const left = Math.min(maxIndex, Math.floor(scaled))
@@ -60,10 +62,13 @@ export function rainbowColorAt(position: number): string {
  *       在等待模型返回的当前阶段内，先快后慢按指数渐近逼近本段 90%，永不卡死在 100%。
  */
 export function comfortProgressRatio(progress: CompactionProgressPayload, nowMs: number): number {
-  const total = Math.max(1, progress.estimatedStages)
-  const completed = Math.min(total - 1, Math.max(0, progress.completedStages))
+  const total = Number.isFinite(progress.estimatedStages) ? Math.max(1, progress.estimatedStages) : 1
+  const rawCompleted = Number.isFinite(progress.completedStages) ? progress.completedStages : 0
+  const completed = Math.min(total - 1, Math.max(0, rawCompleted))
   const stageSpan = 1 / total
-  const elapsedSec = Math.max(0, (nowMs - progress.stageStartedAt) / 1000)
+  const safeNow = Number.isFinite(nowMs) ? nowMs : 0
+  const safeStart = Number.isFinite(progress.stageStartedAt) ? progress.stageStartedAt : safeNow
+  const elapsedSec = Math.max(0, (safeNow - safeStart) / 1000)
   // 双曲渐近（半程 25 秒）：前 10 秒约 29%，25 秒约 49%，60 秒约 67%，120 秒约 79%，持续变慢但长任务仍在推进、永不到 100%。
   const intra = 0.96 * (elapsedSec / (elapsedSec + 25))
   return Math.min(0.98, 0.03 + 0.95 * (completed / total + stageSpan * intra))
@@ -88,32 +93,8 @@ export function formatCompactionTransition(
 export const COMPACTION_STALE_TTL_MS = 180_000
 export const MIGRATION_STALE_TTL_MS = 120_000
 
-/** 估算终端视觉列宽（CJK 全角/Emoji 按 2 列计，其余按 1 列计）。 */
-function visualWidth(text: string): number {
-  let width = 0
-  for (const ch of text) {
-    const code = ch.codePointAt(0) ?? 0
-    width += code >= 0x1100 && (code <= 0x115f || code >= 0x2e80) ? 2 : 1
-  }
-  return width
-}
-
-/** 按最大视觉列宽截断文本（CJK 友好，超限时补省略号）。 */
-export function truncateVisual(text: string, maxWidth: number): string {
-  if (maxWidth <= 0) return ""
-  if (visualWidth(text) <= maxWidth) return text
-  if (maxWidth === 1) return "…"
-  let out = ""
-  let used = 0
-  for (const ch of text) {
-    const code = ch.codePointAt(0) ?? 0
-    const w = code >= 0x1100 && (code <= 0x115f || code >= 0x2e80) ? 2 : 1
-    if (used + w > maxWidth - 1) break
-    out += ch
-    used += w
-  }
-  return `${out}…`
-}
+const visualWidth = displayWidth
+export const truncateVisual = truncateDisplay
 
 /** 计算进度条可用格数，确保手机 Termux 窄屏绝不折行。 */
 function computeBarCells(terminalWidth: number | undefined): number {

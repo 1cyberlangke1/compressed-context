@@ -11,7 +11,7 @@
 import type { Plugin } from "@opencode/plugin"
 import * as Schema from "effect/Schema"
 
-import { diagnostic, diagnosticResult, type Diagnostic } from "../shared/diagnostic.ts"
+import { createDiagnosticHelpers } from "../shared/diagnostic.ts"
 import { effectiveDecompressInlineMax, effectiveDecompressTempCap } from "../shared/settings.ts"
 import { countText } from "../shared/tokens.ts"
 import { resolveDecompress } from "./decompress.ts"
@@ -57,23 +57,7 @@ const SearchContextOutput = Schema.Struct({
   fix: Schema.optional(Schema.String),
 })
 
-function failure(
-  code: string,
-  summary: string,
-  extra?: {
-    readonly at?: string
-    readonly expected?: string
-    readonly got?: string
-    readonly excerpt?: string
-    readonly fix?: string
-  },
-) {
-  return diagnosticResult(diagnostic({ tool: "search_context", code, summary, ...(extra ?? {}) }), {})
-}
-
-function fromDiagnostic(d: Diagnostic) {
-  return diagnosticResult(d, {})
-}
+const { failure, fromDiagnostic } = createDiagnosticHelpers("search_context", {})
 
 /** 树里的一行：Dewey 编号 + 块 id + 层级 + 可选 token + 可选标题。 */
 interface TreeLine {
@@ -97,31 +81,33 @@ function summaryTitleOf(chain: readonly Block[]): string {
   return ""
 }
 
-function subtreeLines(block: Block, path: string, all: Map<string, Block>): TreeLine[] {
+function subtreeLines(block: Block, path: string, all: Map<string, Block>, visited: Set<string>): TreeLine[] {
+  if (visited.has(block.id)) return []
+  visited.add(block.id)
   const chain: Block[] = [block]
   let cursor = block
   for (;;) {
     const children = childrenOf(cursor, all)
     if (children.length !== 1) break
     const next = children[0]
-    if (next === undefined) break
+    if (next === undefined || visited.has(next.id)) break
+    visited.add(next.id)
     cursor = next
     chain.push(cursor)
   }
   const lines: TreeLine[] = []
   if (chain.length >= 3) {
-    const tokens = chain.reduce((sum, item) => sum + countText(JSON.stringify(item.summary)), 0)
+    const tokens = chain.reduce((sum, item) => sum + item.summaryTokens, 0)
     const foldedPath = `${path}-${chain.length.toString()}`
     lines.push({ path: foldedPath, block: cursor, tokens, title: summaryTitleOf(chain) })
     childrenOf(cursor, all).forEach((child, index) => {
-      lines.push(...subtreeLines(child, `${foldedPath}.${(index + 1).toString()}`, all))
+      lines.push(...subtreeLines(child, `${foldedPath}.${(index + 1).toString()}`, all, visited))
     })
     return lines
   }
-  const tokens = countText(JSON.stringify(block.summary))
-  lines.push({ path, block, tokens, title: summaryTitleOf([block]) })
+  lines.push({ path, block, tokens: block.summaryTokens, title: summaryTitleOf([block]) })
   childrenOf(block, all).forEach((child, index) => {
-    lines.push(...subtreeLines(child, `${path}.${(index + 1).toString()}`, all))
+    lines.push(...subtreeLines(child, `${path}.${(index + 1).toString()}`, all, visited))
   })
   return lines
 }
@@ -138,7 +124,10 @@ export function renderContextTree(state: State, showTokens: boolean): string | u
     .sort((left, right) => left.order - right.order)
   if (roots.length === 0) return undefined
 
-  const lines: TreeLine[] = roots.flatMap((root, index) => subtreeLines(root, (index + 1).toString(), all))
+  const visited = new Set<string>()
+  const lines: TreeLine[] = roots.flatMap((root, index) =>
+    subtreeLines(root, (index + 1).toString(), all, visited),
+  )
   const total = lines.reduce((sum, line) => sum + line.tokens, 0)
   const body = lines
     .map((line) => {
@@ -338,9 +327,20 @@ export async function executeSearchContext(
     const blocksNewestFirst = [...state.blocks].sort((a, b) => b.order - a.order)
     for (const item of blocksNewestFirst) {
       if (block !== undefined && block.length > 0 && item.id !== block) continue
-      const text = `${item.summary.title}\n${JSON.stringify(item.summary)}`
-      if (text.toLowerCase().includes(lower)) {
-        allSummaryHits.push(`- [summary ${item.id} T${item.tier.toString()}] ${item.summary.title}`)
+      const summary = item.summary
+      let matched = summary.title.toLowerCase().includes(lower)
+      if (!matched) {
+        if ("format" in summary) {
+          matched =
+            summary.format === "markdown"
+              ? summary.text.toLowerCase().includes(lower)
+              : summary.goal.toLowerCase().includes(lower) || summary.text.toLowerCase().includes(lower)
+        } else {
+          matched = JSON.stringify(summary).toLowerCase().includes(lower)
+        }
+      }
+      if (matched) {
+        allSummaryHits.push(`- [summary ${item.id} T${item.tier.toString()}] ${summary.title}`)
       }
     }
 

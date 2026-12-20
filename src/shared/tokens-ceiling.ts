@@ -21,10 +21,19 @@ export const TOOL_OVERHEAD_TOKENS = 32
  */
 export function utf8ByteLength(text: string): number {
   let bytes = 0
-  for (let i = 0; i < text.length; i += 1) {
+  const len = text.length
+  for (let i = 0; i < len; i += 1) {
     const unit = text.charCodeAt(i)
+    if (unit < 0x80) {
+      bytes += 1
+      continue
+    }
+    if (unit < 0x800) {
+      bytes += 2
+      continue
+    }
     if (unit >= 0xd800 && unit <= 0xdbff) {
-      const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0
+      const next = i + 1 < len ? text.charCodeAt(i + 1) : 0
       if (next >= 0xdc00 && next <= 0xdfff) {
         bytes += 4
         i += 1
@@ -33,13 +42,7 @@ export function utf8ByteLength(text: string): number {
       }
       continue
     }
-    if (unit >= 0xdc00 && unit <= 0xdfff) {
-      bytes += 3
-      continue
-    }
-    if (unit < 0x80) bytes += 1
-    else if (unit < 0x800) bytes += 2
-    else bytes += 3
+    bytes += 3
   }
   return bytes
 }
@@ -55,10 +58,12 @@ export function hardCeilingFromBytes(
   toolCount: number,
   mediaTokens: number,
 ): number {
+  const nonNegInt = (value: number): number =>
+    Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
   const total =
-    Math.max(0, Math.floor(bytes)) +
-    Math.max(0, Math.floor(messageCount)) * MESSAGE_OVERHEAD_TOKENS +
-    Math.max(0, Math.floor(toolCount)) * TOOL_OVERHEAD_TOKENS +
-    Math.max(0, Math.floor(mediaTokens))
+    nonNegInt(bytes) +
+    nonNegInt(messageCount) * MESSAGE_OVERHEAD_TOKENS +
+    nonNegInt(toolCount) * TOOL_OVERHEAD_TOKENS +
+    nonNegInt(mediaTokens)
   return Math.ceil(total)
 }

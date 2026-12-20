@@ -120,6 +120,23 @@ describe("炫彩渐近安慰进度条、迁移弹窗与跨插件侧栏交织渲�
     expect(s60).toBeGreaterThan(s20 + 0.15)
     expect(s120).toBeGreaterThan(s60 + 0.08)
     expect(s120).toBeLessThan(0.9)
+
+    // NaN / non-finite guards
+    expect(rainbowColorAt(Number.NaN)).toMatch(/^#[0-9a-f]{6}$/i)
+    expect(rainbowColorAt(Number.POSITIVE_INFINITY)).toMatch(/^#[0-9a-f]{6}$/i)
+    expect(rainbowColorAt(Number.NEGATIVE_INFINITY)).toMatch(/^#[0-9a-f]{6}$/i)
+    const nanRatio = comfortProgressRatio(
+      {
+        ...base,
+        completedStages: Number.NaN,
+        estimatedStages: Number.NaN,
+        stageStartedAt: Number.NaN,
+      },
+      Number.NaN,
+    )
+    expect(Number.isFinite(nanRatio)).toBe(true)
+    expect(nanRatio).toBeGreaterThanOrEqual(0)
+    expect(nanRatio).toBeLessThanOrEqual(1)
   })
 
   test("宽屏 (90列) 与手机 Termux 窄屏 (38列) 视觉渲染检查：交织顺序正确、不溢出不折行成一大坨", async () => {

@@ -85,13 +85,6 @@ export function emptyBuckets(): Record<BucketName, number> {
   }
 }
 
-/** 输入：桶名；输出：该维系数的合法区间（相对先验的一半到两倍）。 */
-export function bucketBand(name: BucketName): { readonly lo: number; readonly hi: number } {
-  const prior = DEFAULT_BUCKET_COEFS[name]
-  if (prior <= 0) return { lo: 0, hi: 0.6 }
-  return { lo: Math.max(0, prior * 0.5 - 0.05), hi: prior * 2 + 0.1 }
-}
-
 /** ASCII 分类位：128 字节查找表覆盖空格/数字/字母/标点/大小写，热路径免函数调用。 */
 const ASCII_SPACE = 1
 const ASCII_DIGIT = 2
@@ -118,45 +111,122 @@ function buildAsciiLut(): Uint8Array {
 
 const ASCII_LUT = buildAsciiLut()
 
-/** 桶在 `Float64Array` 草稿中的下标，与 `BUCKET_NAMES` 顺序一致。 */
-const IDX_CJK = 0
-const IDX_LATIN = 1
-const IDX_OTHER = 2
-const IDX_NUM = 3
-const IDX_WS = 4
-const IDX_ASCII_PUNCT = 5
-const IDX_PUNCT_RUN = 6
-const IDX_WORD2 = 7
-const IDX_WORD35 = 8
-const IDX_WORD68 = 9
-const IDX_LONG_CHARS = 10
-const IDX_CAMEL = 11
-const IDX_CAPS = 12
-
-/**
- * 扫描草稿计数器：`accumulateBuckets` 无回调、无重入，模块级单份草稿在每次扫描结束时刷回目标并清零，
- * 避免每次调用都分配 13 维数组、也免去热循环里的字符串键查找。
- */
-const scratch = new Float64Array(13)
-
 /**
  * 输入：文本 + 目标可变桶计数对象。
  * 输出：无（原地累加）。
  * 预期：单次左到右扫描，ASCII 词零子串分配；astral 字符按一个 `other` 计，与 `bucketize` 逐桶严格一致。
  */
 export function accumulateBuckets(text: string, b: Record<BucketName, number>): void {
-  const s = scratch
-  s.fill(0)
+  let cjk = 0
+  let latin = 0
+  let other = 0
+  let num = 0
+  let ws = 0
+  let asciiPunct = 0
+  let punctRun = 0
+  let word2 = 0
+  let word35 = 0
+  let word68 = 0
+  let longChars = 0
+  let camel = 0
+  let caps = 0
   const n = text.length
   const lut = ASCII_LUT
   let i = 0
   while (i < n) {
     const unit = text.charCodeAt(i)
+    if (unit < 128) {
+      const firstBits = lut[unit] ?? 0
+      if ((firstBits & ASCII_LETTER) !== 0) {
+        let j = i + 1
+        let hasNonAscii = false
+        let allAsciiUpper = (firstBits & ASCII_LOWER) === 0
+        let wordCamel = 0
+        let prevCode = unit
+        while (j < n) {
+          const next = text.charCodeAt(j)
+          if (next < 128) {
+            const nb = lut[next] ?? 0
+            if ((nb & ASCII_LETTER) === 0) break
+            if ((nb & ASCII_LOWER) !== 0) allAsciiUpper = false
+            else if (prevCode >= 0x61 && prevCode <= 0x7a) wordCamel += 1
+          } else if (isLetterCode(next)) {
+            hasNonAscii = true
+          } else {
+            break
+          }
+          prevCode = next
+          j += 1
+        }
+        const length = j - i
+        latin += length
+        let isAllUpper = allAsciiUpper
+        if (hasNonAscii && length >= 2) {
+          const word = text.slice(i, j)
+          isAllUpper = word === word.toUpperCase()
+        }
+        if (length >= 2 && isAllUpper) caps += length
+        else if (length <= 2) word2 += 1
+        else if (length <= 5) word35 += 1
+        else if (length <= 8) word68 += 1
+        else longChars += length
+        camel += wordCamel
+        i = j
+        continue
+      }
+      if ((firstBits & ASCII_SPACE) !== 0) {
+        let j = i + 1
+        while (j < n) {
+          const u = text.charCodeAt(j)
+          if (u < 128) {
+            if (((lut[u] ?? 0) & ASCII_SPACE) === 0) break
+            j += 1
+          } else if (isSpaceCode(u)) {
+            j += 1
+          } else {
+            break
+          }
+        }
+        ws += 1
+        i = j
+        continue
+      }
+      if ((firstBits & ASCII_DIGIT) !== 0) {
+        let j = i + 1
+        let count = 1
+        while (j < n) {
+          const next = text.charCodeAt(j)
+          if (next >= 128 || ((lut[next] ?? 0) & ASCII_DIGIT) === 0) break
+          count += 1
+          j += 1
+        }
+        num += Math.ceil(count / 3)
+        i = j
+        continue
+      }
+      if ((firstBits & ASCII_PUNCT) !== 0) {
+        let j = i + 1
+        let count = 1
+        while (j < n) {
+          const next = text.charCodeAt(j)
+          if (next >= 128 || ((lut[next] ?? 0) & ASCII_PUNCT) === 0) break
+          count += 1
+          j += 1
+        }
+        punctRun += 1
+        asciiPunct += count
+        i = j
+        continue
+      }
+      other += 1
+      i += 1
+      continue
+    }
+
     const code = unit >= 0xd800 && unit <= 0xdbff ? (text.codePointAt(i) ?? unit) : unit
     const size = code > 0xffff ? 2 : 1
-    const firstBits = code < 128 ? (lut[code] ?? 0) : 0
 
-    if ((firstBits & ASCII_SPACE) !== 0 || (code >= 128 && isSpaceCode(code))) {
+    if (isSpaceCode(code)) {
       let j = i + size
       while (j < n) {
         const u = text.charCodeAt(j)
@@ -164,7 +234,7 @@ export function accumulateBuckets(text: string, b: Record<BucketName, number>): 
         if (!((next < 128 && ((lut[next] ?? 0) & ASCII_SPACE) !== 0) || (next >= 128 && isSpaceCode(next)))) break
         j += next > 0xffff ? 2 : 1
       }
-      s[IDX_WS] = (s[IDX_WS] ?? 0) + 1
+      ws += 1
       i = j
       continue
     }
@@ -179,30 +249,16 @@ export function accumulateBuckets(text: string, b: Record<BucketName, number>): 
         count += 1
         j += next > 0xffff ? 2 : 1
       }
-      s[IDX_CJK] = (s[IDX_CJK] ?? 0) + count
+      cjk += count
       i = j
       continue
     }
 
-    if ((firstBits & ASCII_DIGIT) !== 0) {
-      let j = i + 1
-      let count = 1
-      while (j < n) {
-        const next = text.charCodeAt(j)
-        if (next >= 128 || ((lut[next] ?? 0) & ASCII_DIGIT) === 0) break
-        count += 1
-        j += 1
-      }
-      s[IDX_NUM] = (s[IDX_NUM] ?? 0) + Math.ceil(count / 3)
-      i = j
-      continue
-    }
-
-    if ((firstBits & ASCII_LETTER) !== 0 || (code >= 128 && isLetterCode(code))) {
+    if (isLetterCode(code)) {
       let j = i
       let hasNonAscii = false
       let allAsciiUpper = true
-      let camel = 0
+      let wordCamel = 0
       let prevCode = 0
       while (j < n) {
         const next = text.charCodeAt(j)
@@ -215,61 +271,46 @@ export function accumulateBuckets(text: string, b: Record<BucketName, number>): 
           allAsciiUpper = false
         }
         if (j > i && next >= 0x41 && next <= 0x5a && prevCode >= 0x61 && prevCode <= 0x7a) {
-          camel += 1
+          wordCamel += 1
         }
         prevCode = next
         j += 1
       }
       const length = j - i
-      s[IDX_LATIN] = (s[IDX_LATIN] ?? 0) + length
+      latin += length
       let isAllUpper = allAsciiUpper
       if (hasNonAscii && length >= 2) {
         const word = text.slice(i, j)
         isAllUpper = word === word.toUpperCase()
       }
-      if (length >= 2 && isAllUpper) s[IDX_CAPS] = (s[IDX_CAPS] ?? 0) + length
-      else if (length <= 2) s[IDX_WORD2] = (s[IDX_WORD2] ?? 0) + 1
-      else if (length <= 5) s[IDX_WORD35] = (s[IDX_WORD35] ?? 0) + 1
-      else if (length <= 8) s[IDX_WORD68] = (s[IDX_WORD68] ?? 0) + 1
-      else s[IDX_LONG_CHARS] = (s[IDX_LONG_CHARS] ?? 0) + length
-      s[IDX_CAMEL] = (s[IDX_CAMEL] ?? 0) + camel
-      i = j
-      continue
-    }
-
-    if ((firstBits & ASCII_PUNCT) !== 0) {
-      let j = i + 1
-      let count = 1
-      while (j < n) {
-        const next = text.charCodeAt(j)
-        if (next >= 128 || ((lut[next] ?? 0) & ASCII_PUNCT) === 0) break
-        count += 1
-        j += 1
-      }
-      s[IDX_PUNCT_RUN] = (s[IDX_PUNCT_RUN] ?? 0) + 1
-      s[IDX_ASCII_PUNCT] = (s[IDX_ASCII_PUNCT] ?? 0) + count
+      if (length >= 2 && isAllUpper) caps += length
+      else if (length <= 2) word2 += 1
+      else if (length <= 5) word35 += 1
+      else if (length <= 8) word68 += 1
+      else longChars += length
+      camel += wordCamel
       i = j
       continue
     }
 
     // 其余（emoji、全角符号、西里尔、变体选择符…）统一计入 other。
-    s[IDX_OTHER] = (s[IDX_OTHER] ?? 0) + 1
+    other += 1
     i += size
   }
 
-  b.cjk += s[IDX_CJK] ?? 0
-  b.latin += s[IDX_LATIN] ?? 0
-  b.other += s[IDX_OTHER] ?? 0
-  b.num += s[IDX_NUM] ?? 0
-  b.ws += s[IDX_WS] ?? 0
-  b.asciiPunct += s[IDX_ASCII_PUNCT] ?? 0
-  b.punctRun += s[IDX_PUNCT_RUN] ?? 0
-  b.word2 += s[IDX_WORD2] ?? 0
-  b.word35 += s[IDX_WORD35] ?? 0
-  b.word68 += s[IDX_WORD68] ?? 0
-  b.longChars += s[IDX_LONG_CHARS] ?? 0
-  b.camel += s[IDX_CAMEL] ?? 0
-  b.caps += s[IDX_CAPS] ?? 0
+  b.cjk += cjk
+  b.latin += latin
+  b.other += other
+  b.num += num
+  b.ws += ws
+  b.asciiPunct += asciiPunct
+  b.punctRun += punctRun
+  b.word2 += word2
+  b.word35 += word35
+  b.word68 += word68
+  b.longChars += longChars
+  b.camel += camel
+  b.caps += caps
 }
 
 /** 输入：码点；输出：是否空白。 */

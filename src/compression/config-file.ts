@@ -3,6 +3,8 @@ import { chmod, mkdir, open, readFile, rename, rm, stat } from "node:fs/promises
 import { dirname } from "node:path"
 import { applyEdits, modify, parse, printParseErrorCode, type ParseError } from "jsonc-parser"
 
+import { errorMessage } from "../shared/error-text.ts"
+
 /** 配置文件根对象；只接受 JSON 对象。 */
 export type ConfigValues = Record<string, unknown>
 
@@ -47,11 +49,6 @@ function isRecord(value: unknown): value is ConfigValues {
 /** 输入：未知异常；输出：是否 ENOENT。 */
 function isNotFound(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT"
-}
-
-/** 输入：未知异常；输出：人类可读消息。 */
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
 }
 
 /** 输入：JSONC 文本 + 路径；输出：对象或解析错误。预期：末尾 NUL 先自愈再解析。 */

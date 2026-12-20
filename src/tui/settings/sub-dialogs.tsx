@@ -111,6 +111,30 @@ function DialogFooter(props: { readonly context: Context; readonly text: string 
   )
 }
 
+function DialogShell(props: {
+  readonly context: Context
+  readonly title: string
+  readonly width: number
+  readonly onClose: () => void
+  readonly footer?: string
+  readonly children: JSX.Element
+}) {
+  return (
+    <box flexDirection="column" gap={1} paddingLeft={1} paddingRight={1} paddingBottom={1} width="100%">
+      <DialogHeader
+        context={props.context}
+        title={props.title}
+        width={props.width}
+        onClose={props.onClose}
+      />
+      {props.children}
+      <Show when={props.footer !== undefined}>
+        <DialogFooter context={props.context} text={props.footer ?? ""} />
+      </Show>
+    </box>
+  )
+}
+
 function DialogButton(props: {
   readonly theme: Context["theme"]
   readonly label: string
@@ -243,15 +267,13 @@ export function showUnifiedSelect<V extends string>(
         )
 
       return (
-        <box flexDirection="column" gap={1} paddingLeft={1} paddingRight={1} paddingBottom={1} width="100%">
-          <DialogHeader
-            context={context}
-            title={options.title}
-            width={width()}
-            onClose={() => {
-              finish(undefined)
-            }}
-          />
+        <DialogShell
+          context={context}
+          title={options.title}
+          width={width()}
+          onClose={() => { finish(undefined) }}
+          footer={options.hint ?? dialogCopy.selectHint}
+        >
           <Show when={options.description !== undefined && options.description.length > 0}>
             <box paddingLeft={1} paddingRight={1}>
               <text fg={theme().text.muted} wrapMode="word" selectable={false}>
@@ -384,8 +406,7 @@ export function showUnifiedSelect<V extends string>(
               </For>
             </Show>
           </scrollbox>
-          <DialogFooter context={context} text={options.hint ?? dialogCopy.selectHint} />
-        </box>
+        </DialogShell>
       )
     },
   )
@@ -429,15 +450,13 @@ export function showUnifiedConfirm(
           : theme().text.feedback.success.base
 
       return (
-        <box flexDirection="column" gap={1} paddingLeft={1} paddingRight={1} paddingBottom={1} width="100%">
-          <DialogHeader
-            context={context}
-            title={options.title}
-            width={width()}
-            onClose={() => {
-              finish(false)
-            }}
-          />
+        <DialogShell
+          context={context}
+          title={options.title}
+          width={width()}
+          onClose={() => { finish(false) }}
+          footer={options.hint ?? dialogCopy.confirmHint}
+        >
           <box paddingLeft={1} paddingRight={1}>
             <text fg={theme().text.base} wrapMode="word" selectable={false}>
               {options.message}
@@ -473,8 +492,7 @@ export function showUnifiedConfirm(
               onClick={() => { finish(false); }}
             />
           </box>
-          <DialogFooter context={context} text={options.hint ?? dialogCopy.confirmHint} />
-        </box>
+        </DialogShell>
       )
     },
   )
@@ -509,13 +527,13 @@ export function showUnifiedAlert(
       }))
 
       return (
-        <box flexDirection="column" gap={1} paddingLeft={1} paddingRight={1} paddingBottom={1} width="100%">
-          <DialogHeader
-            context={context}
-            title={options.title}
-            width={width()}
-            onClose={() => { finish(undefined); }}
-          />
+        <DialogShell
+          context={context}
+          title={options.title}
+          width={width()}
+          onClose={() => { finish(undefined) }}
+          footer={options.hint ?? dialogCopy.alertHint}
+        >
           <box paddingLeft={1} paddingRight={1}>
             <text fg={theme().text.base} wrapMode="word" selectable={false}>
               {options.message}
@@ -531,8 +549,7 @@ export function showUnifiedAlert(
               onClick={() => { finish(undefined); }}
             />
           </box>
-          <DialogFooter context={context} text={options.hint ?? dialogCopy.alertHint} />
-        </box>
+        </DialogShell>
       )
     },
   )
@@ -545,26 +562,20 @@ export function showUnifiedProgress(
   initial: string,
 ): UnifiedProgressHandle {
   const [message, setMessage] = createSignal(initial)
-  context.ui.dialog.show(() => {
-    const width = () => resolveDialogWidth(context)
-    return (
-      <box flexDirection="column" gap={1} paddingLeft={1} paddingRight={1} paddingBottom={1} width="100%">
-        <DialogHeader
-          context={context}
-          title={title}
-          width={width()}
-          onClose={() => {
-            context.ui.dialog.clear()
-          }}
-        />
-        <box paddingLeft={1} paddingRight={1}>
-          <text fg={context.theme.text.muted} wrapMode="word" selectable={false}>
-            {message()}
-          </text>
-        </box>
+  context.ui.dialog.show(() => (
+    <DialogShell
+      context={context}
+      title={title}
+      width={resolveDialogWidth(context)}
+      onClose={() => { context.ui.dialog.clear() }}
+    >
+      <box paddingLeft={1} paddingRight={1}>
+        <text fg={context.theme.text.muted} wrapMode="word" selectable={false}>
+          {message()}
+        </text>
       </box>
-    )
-  })
+    </DialogShell>
+  ))
   applyCompactCentered(context)
   return {
     update: (line: string) => {

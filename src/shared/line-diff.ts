@@ -56,7 +56,7 @@ export function diffLines(leftText: string, rightText: string): readonly LineDif
   for (let index = 0; index < start; index += 1) {
     rows.push(sameRow(index + 1, index + 1, left[index] ?? ""))
   }
-  rows.push(...diffMiddle(left.slice(start, endLeft), right.slice(start, endRight), start, start))
+  appendDiffMiddle(rows, left, start, endLeft, right, start, endRight)
   const tail = left.length - endLeft
   for (let index = 0; index < tail; index += 1) {
     rows.push(sameRow(endLeft + index + 1, endRight + index + 1, left[endLeft + index] ?? ""))
@@ -64,50 +64,109 @@ export function diffLines(leftText: string, rightText: string): readonly LineDif
   return rows
 }
 
-/** 输入：两侧行 + 行号偏移；输出：中间段的差异行。 */
-function diffMiddle(
+const OP_SAME = 0
+const OP_LEFT = 1
+const OP_RIGHT = 2
+
+/** 输入：两侧原数组与中间段区间；输出：无（原地追加中间段差异行）。 */
+function appendDiffMiddle(
+  rows: LineDiffRow[],
   left: readonly string[],
+  leftStart: number,
+  leftEnd: number,
   right: readonly string[],
-  leftOffset: number,
-  rightOffset: number,
-): readonly LineDiffRow[] {
-  if (left.length === 0) {
-    return right.map((text, index) => changeRow(undefined, { no: rightOffset + index + 1, text }))
+  rightStart: number,
+  rightEnd: number,
+): void {
+  const n = leftEnd - leftStart
+  const m = rightEnd - rightStart
+  if (n === 0) {
+    for (let i = 0; i < m; i += 1) {
+      rows.push(changeRow(undefined, { no: rightStart + i + 1, text: right[rightStart + i] ?? "" }))
+    }
+    return
   }
-  if (right.length === 0) {
-    return left.map((text, index) => changeRow({ no: leftOffset + index + 1, text }, undefined))
+  if (m === 0) {
+    for (let i = 0; i < n; i += 1) {
+      rows.push(changeRow({ no: leftStart + i + 1, text: left[leftStart + i] ?? "" }, undefined))
+    }
+    return
   }
-  if (left.length * right.length > MAX_MYERS_CELLS) return pairByIndex(left, right, leftOffset, rightOffset)
-  const ops = myersOps(left, right)
-  if (ops === undefined) return pairByIndex(left, right, leftOffset, rightOffset)
-  return pairOps(ops, left, right, leftOffset, rightOffset)
+  if (n * m > MAX_MYERS_CELLS) {
+    appendPairByIndex(rows, left, leftStart, n, right, rightStart, m)
+    return
+  }
+  const ops = myersOps(left, leftStart, n, right, rightStart, m)
+  if (ops === undefined) {
+    appendPairByIndex(rows, left, leftStart, n, right, rightStart, m)
+    return
+  }
+  appendPairOps(rows, ops, left, leftStart, right, rightStart)
 }
 
-/** LCS 回溯用的一步。 */
-type Op =
-  | { readonly kind: "same"; readonly left: number; readonly right: number }
-  | { readonly kind: "left"; readonly left: number }
-  | { readonly kind: "right"; readonly right: number }
-
 /**
- * 输入：两侧行。
- * 输出：最小编辑脚本对应的相同/删除/新增操作序列；编辑距离超过上限时 undefined。
- * 预期：Myers O((N+M)D) 前向搜索逐层推进对角线并记录轨迹，回溯得到正序操作；
- *       平局时优先删除左侧行，再由 `pairOps` 把连续变更块按位置配对；
- *       输出格式与行配对规则不变，重复行间的锚点选择由最小编辑脚本决定。
+ * 输入：两侧原数组及中间段起止。
+ * 输出：逆序存储的紧凑操作码（`OP_SAME`/`OP_LEFT`/`OP_RIGHT`）；超编辑距离上限时 undefined。
+ * 预期：行文本先 intern 为 32 位整数 ID，snake 内循环仅比较 Int32Array；
+ *       回溯轨迹使用单一连续 Int32Array slab（按需倍增），避免每层 d 分配切片。
  */
-function myersOps(left: readonly string[], right: readonly string[]): readonly Op[] | undefined {
-  const n = left.length
-  const m = right.length
+function myersOps(
+  left: readonly string[],
+  leftStart: number,
+  n: number,
+  right: readonly string[],
+  rightStart: number,
+  m: number,
+): { readonly buf: Uint8Array; readonly len: number } | undefined {
+  const ids = new Map<string, number>()
+  let nextId = 1
+  const leftIds = new Int32Array(n)
+  for (let i = 0; i < n; i += 1) {
+    const line = left[leftStart + i] ?? ""
+    let id = ids.get(line)
+    if (id === undefined) {
+      id = nextId
+      nextId += 1
+      ids.set(line, id)
+    }
+    leftIds[i] = id
+  }
+  const rightIds = new Int32Array(m)
+  for (let i = 0; i < m; i += 1) {
+    const line = right[rightStart + i] ?? ""
+    let id = ids.get(line)
+    if (id === undefined) {
+      id = nextId
+      nextId += 1
+      ids.set(line, id)
+    }
+    rightIds[i] = id
+  }
+
   const max = n + m
   const offset = max + 1
   const v = new Int32Array(2 * max + 3)
-  // trace[d] 是第 d 层搜索开始前的 V 切片，覆盖对角线 k ∈ [-(d+1), d+1]，下标 = k + d + 1。
-  const trace: Int32Array[] = []
+  // 扁平轨迹缓冲：traceStarts[d] 是第 d 层切片在 traceBuf 中的起始下标，长度 = 2*d + 3。
+  const maxD = Math.min(max, MAX_MYERS_D)
+  const traceStarts = new Int32Array(maxD + 1)
+  let traceBuf = new Int32Array(Math.min(4096, (maxD + 2) * (maxD + 2)))
+  let writePos = 0
   let foundD = -1
+
   for (let d = 0; d <= max; d += 1) {
     if (d > MAX_MYERS_D) return undefined
-    trace.push(v.slice(offset - d - 1, offset + d + 2))
+    const sliceLen = 2 * d + 3
+    if (writePos + sliceLen > traceBuf.length) {
+      let nextCap = traceBuf.length * 2
+      while (nextCap < writePos + sliceLen) nextCap *= 2
+      const grown = new Int32Array(nextCap)
+      grown.set(traceBuf.subarray(0, writePos))
+      traceBuf = grown
+    }
+    traceStarts[d] = writePos
+    traceBuf.set(v.subarray(offset - d - 1, offset + d + 2), writePos)
+    writePos += sliceLen
+
     for (let k = -d; k <= d; k += 2) {
       let x: number
       if (k === -d || (k !== d && (v[offset + k - 1] ?? 0) < (v[offset + k + 1] ?? 0))) {
@@ -116,7 +175,7 @@ function myersOps(left: readonly string[], right: readonly string[]): readonly O
         x = (v[offset + k - 1] ?? 0) + 1
       }
       let y = x - k
-      while (x < n && y < m && left[x] === right[y]) {
+      while (x < n && y < m && leftIds[x] === rightIds[y]) {
         x += 1
         y += 1
       }
@@ -130,95 +189,112 @@ function myersOps(left: readonly string[], right: readonly string[]): readonly O
   }
   if (foundD < 0) return undefined
 
-  const reversed: Op[] = []
+  const buf = new Uint8Array(max)
+  let len = 0
   let x = n
   let y = m
   for (let d = foundD; d >= 1; d -= 1) {
-    const vPrev = trace[d]
-    if (vPrev === undefined) return undefined
-    const base = d + 1
+    const startIdx = traceStarts[d] ?? 0
+    const base = startIdx + d + 1
     const k = x - y
     const prevK =
-      k === -d || (k !== d && (vPrev[k - 1 + base] ?? 0) < (vPrev[k + 1 + base] ?? 0)) ? k + 1 : k - 1
-    const prevX = vPrev[prevK + base] ?? 0
+      k === -d || (k !== d && (traceBuf[base + k - 1] ?? 0) < (traceBuf[base + k + 1] ?? 0)) ? k + 1 : k - 1
+    const prevX = traceBuf[base + prevK] ?? 0
     const prevY = prevX - prevK
     while (x > prevX && y > prevY) {
-      reversed.push({ kind: "same", left: x - 1, right: y - 1 })
+      buf[len] = OP_SAME
+      len += 1
       x -= 1
       y -= 1
     }
     if (x === prevX) {
-      reversed.push({ kind: "right", right: y - 1 })
+      buf[len] = OP_RIGHT
+      len += 1
       y -= 1
     } else {
-      reversed.push({ kind: "left", left: x - 1 })
+      buf[len] = OP_LEFT
+      len += 1
       x -= 1
     }
   }
   while (x > 0 && y > 0) {
-    reversed.push({ kind: "same", left: x - 1, right: y - 1 })
+    buf[len] = OP_SAME
+    len += 1
     x -= 1
     y -= 1
   }
-  reversed.reverse()
-  return reversed
+  return { buf, len }
 }
 
-/** 输入：差异操作序列 + 两侧行 + 行号偏移；输出：左右配对后的行。 */
-function pairOps(
-  ops: readonly Op[],
+/** 输入：目标行数组 + 逆序紧凑操作码 + 两侧原数组与偏移；输出：无（原地追加配对行）。 */
+function appendPairOps(
+  rows: LineDiffRow[],
+  ops: { readonly buf: Uint8Array; readonly len: number },
   left: readonly string[],
-  right: readonly string[],
   leftOffset: number,
+  right: readonly string[],
   rightOffset: number,
-): readonly LineDiffRow[] {
-  const rows: LineDiffRow[] = []
-  let pendingLeft: number[] = []
-  let pendingRight: number[] = []
+): void {
+  const { buf, len } = ops
+  let li = 0
+  let ri = 0
+  let pendingLeftStart = 0
+  let pendingLeftCount = 0
+  let pendingRightStart = 0
+  let pendingRightCount = 0
 
-  /** 输入：无；输出：无；预期：把待配对的两侧行按顺序合成 change 行。 */
   const flush = (): void => {
-    const count = Math.max(pendingLeft.length, pendingRight.length)
+    const count = pendingLeftCount > pendingRightCount ? pendingLeftCount : pendingRightCount
     for (let index = 0; index < count; index += 1) {
-      const leftIndex = pendingLeft[index]
-      const rightIndex = pendingRight[index]
+      const hasLeft = index < pendingLeftCount
+      const hasRight = index < pendingRightCount
+      const lIdx = leftOffset + pendingLeftStart + index
+      const rIdx = rightOffset + pendingRightStart + index
       rows.push(
         changeRow(
-          leftIndex === undefined ? undefined : { no: leftOffset + leftIndex + 1, text: left[leftIndex] ?? "" },
-          rightIndex === undefined ? undefined : { no: rightOffset + rightIndex + 1, text: right[rightIndex] ?? "" },
+          hasLeft ? { no: lIdx + 1, text: left[lIdx] ?? "" } : undefined,
+          hasRight ? { no: rIdx + 1, text: right[rIdx] ?? "" } : undefined,
         ),
       )
     }
-    pendingLeft = []
-    pendingRight = []
+    pendingLeftCount = 0
+    pendingRightCount = 0
   }
 
-  for (const op of ops) {
-    if (op.kind === "same") {
-      flush()
-      rows.push(sameRow(leftOffset + op.left + 1, rightOffset + op.right + 1, left[op.left] ?? ""))
-    } else if (op.kind === "left") {
-      pendingLeft.push(op.left)
+  for (let p = len - 1; p >= 0; p -= 1) {
+    const op = buf[p]
+    if (op === OP_SAME) {
+      if (pendingLeftCount > 0 || pendingRightCount > 0) flush()
+      rows.push(sameRow(leftOffset + li + 1, rightOffset + ri + 1, left[leftOffset + li] ?? ""))
+      li += 1
+      ri += 1
+    } else if (op === OP_LEFT) {
+      if (pendingLeftCount === 0) pendingLeftStart = li
+      pendingLeftCount += 1
+      li += 1
     } else {
-      pendingRight.push(op.right)
+      if (pendingRightCount === 0) pendingRightStart = ri
+      pendingRightCount += 1
+      ri += 1
     }
   }
-  flush()
-  return rows
+  if (pendingLeftCount > 0 || pendingRightCount > 0) flush()
 }
 
-/** 输入：两侧行 + 偏移；输出：按位置硬配对的行；用于超大中间段。 */
-function pairByIndex(
+/** 输入：目标行数组 + 两侧原数组与区间；输出：无（按位置硬配对；用于超大中间段）。 */
+function appendPairByIndex(
+  rows: LineDiffRow[],
   left: readonly string[],
-  right: readonly string[],
   leftOffset: number,
+  n: number,
+  right: readonly string[],
   rightOffset: number,
-): readonly LineDiffRow[] {
-  const rows: LineDiffRow[] = []
-  const count = Math.max(left.length, right.length)
+  m: number,
+): void {
+  const count = n > m ? n : m
   for (let index = 0; index < count; index += 1) {
-    const leftText = left[index]
-    const rightText = right[index]
+    const leftText = index < n ? left[leftOffset + index] : undefined
+    const rightText = index < m ? right[rightOffset + index] : undefined
     const leftLine = leftText === undefined ? undefined : { no: leftOffset + index + 1, text: leftText }
     const rightLine = rightText === undefined ? undefined : { no: rightOffset + index + 1, text: rightText }
     if (leftText !== undefined && leftText === rightText) {
@@ -227,7 +303,6 @@ function pairByIndex(
     }
     rows.push(changeRow(leftLine, rightLine))
   }
-  return rows
 }
 
 /** 输入：两侧行号 + 文本；输出：相同行。 */

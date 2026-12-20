@@ -6,10 +6,7 @@
  * drops（突变报文拆分读写）/io（历史读写与删除）/migration（旧格式迁移）/record（usage 记录）。
  */
 export {
-  CACHE_DROP_BODIES_PREFIX,
-  CACHE_DROPS_PREFIX,
   cacheDropBodiesKey,
-  cacheDropBodiesPrefix,
   cacheDropsKey,
 } from "./cache-history-keys.ts"
 export { flushAllCacheHistorySamples, flushCacheHistorySamples } from "./cache-history-samples.ts"
@@ -26,5 +23,4 @@ export {
   recordCacheHistory,
   recordCacheHistoryStep,
   recordCacheHistoryUsage,
-  type CacheUsageInput,
 } from "./cache-history-record.ts"

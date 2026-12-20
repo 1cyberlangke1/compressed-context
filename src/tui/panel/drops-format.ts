@@ -138,7 +138,9 @@ export function shortSegment(breakPoint: CacheDropBreak | undefined): string {
 
 /** 输入：毫秒时间戳；输出：`HH:MM`。预期：只显示本地时钟，跨天信息由面板顺序承担。 */
 export function timeLabel(at: number): string {
+  if (!Number.isFinite(at)) return "--:--"
   const date = new Date(at)
+  if (Number.isNaN(date.getTime())) return "--:--"
   return `${date.getHours().toString().padStart(2, "0")}:${date.getMinutes().toString().padStart(2, "0")}`
 }
 

@@ -30,8 +30,19 @@ export function explainBabelShape(clean: string): BabelShapeIssue | undefined {
   const goalOnly = GOAL_RE.exec(first)
   const secondIsGoal = GOAL_RE.exec(second) !== null
 
-  // 合法首行 `T=..|G=..`：只有当没有正文时才报错。
+  // 合法首行 `T=..|G=..`：检查 T/G 非空与正文非空。
   if (header !== null) {
+    const titleText = header[1]?.trim() ?? ""
+    const goalText = header[2]?.trim() ?? ""
+    if (titleText.length === 0 || goalText.length === 0) {
+      return {
+        at: "babel[1:1..1:first-line-end]",
+        expected: "non-empty T=<title>|G=<goal> on line 1",
+        got: first,
+        excerpt: first,
+        fix: "fill both the title after 'T=' and the goal after '|G=' on line 1",
+      }
+    }
     const body = lines.slice(1).join("\n").trim()
     if (body.length === 0) {
       return {
@@ -45,8 +56,20 @@ export function explainBabelShape(clean: string): BabelShapeIssue | undefined {
     return undefined
   }
 
-  // 两行写法 `T=..\nG=..`：首行是 T=，第二行是 G=，合法；只看有没有正文。
+  // 两行写法 `T=..\nG=..`：首行是 T=，第二行是 G=，检查 T/G 非空与正文非空。
   if (titleOnly !== null && secondIsGoal) {
+    const titleText = titleOnly[1]?.trim() ?? ""
+    const goalMatch = GOAL_RE.exec(second)
+    const goalText = goalMatch?.[1]?.trim() ?? ""
+    if (titleText.length === 0 || goalText.length === 0) {
+      return {
+        at: "babel[1:1..2:end]",
+        expected: "non-empty T=<title> on line 1 and non-empty G=<goal> on line 2",
+        got: `${first}\n${second}`,
+        excerpt: `${first}\n${second}`,
+        fix: "fill both 'T=<title>' on line 1 and 'G=<goal>' on line 2",
+      }
+    }
     const body = lines.slice(2).join("\n").trim()
     if (body.length === 0) {
       return {
@@ -120,13 +143,20 @@ export function babelShapeDiagnostic(value: unknown, format: string): Diagnostic
     }
   }
   if (text === undefined) {
+    let preview: string
+    try {
+      const serialized: unknown = JSON.stringify(value)
+      preview = typeof serialized === "string" ? serialized.slice(0, 120) : typeof value
+    } catch {
+      preview = String(value).slice(0, 120)
+    }
     return diagnostic({
       tool: "compress",
       code: "SUMMARY_SHAPE",
       summary: `no ${format} text found in tool arguments`,
       at: `input.${format}`,
       expected: `a '${format}' string`,
-      got: JSON.stringify(value).slice(0, 120),
+      got: preview,
       fix: `pass the summary as a '${format}' string, e.g. { "${format}": "..." }`,
     })
   }

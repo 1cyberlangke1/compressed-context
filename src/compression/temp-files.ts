@@ -103,7 +103,7 @@ export function createTempFileStore(options: TempFileStoreOptions = {}): TempFil
    * 预期：只淘汰该会话自己的文件；未超限时直接跳过所有 stat 系统调用。
    */
   const enforceCap = async (sessionID: string, cap: number): Promise<void> => {
-    if (cap <= 0) return
+    if (!Number.isFinite(cap) || cap <= 0) return
     const paths = await sessionFiles(sessionID)
     if (paths.length <= cap) return
     const stats = await Promise.all(
