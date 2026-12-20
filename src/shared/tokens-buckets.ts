@@ -244,7 +244,18 @@ export function accumulateBuckets(text: string, b: Record<BucketName, number>): 
       let count = 0
       while (j < n) {
         const u = text.charCodeAt(j)
-        const next = u >= 0xd800 && u <= 0xdbff ? (text.codePointAt(j) ?? u) : u
+        if (u >= 0x4e00 && u <= 0x9fff) {
+          count += 1
+          j += 1
+          continue
+        }
+        if (u < 0xd800 || u > 0xdbff) {
+          if (!isCjkCode(u)) break
+          count += 1
+          j += 1
+          continue
+        }
+        const next = text.codePointAt(j) ?? u
         if (!isCjkCode(next)) break
         count += 1
         j += next > 0xffff ? 2 : 1
@@ -331,20 +342,19 @@ function isSpaceCode(code: number): boolean {
 
 /** 输入：码点；输出：是否 CJK 类（汉字/假名/谚文/CJK 标点/全角）。 */
 function isCjkCode(code: number): boolean {
+  if (code >= 0x4e00 && code <= 0x9fff) return true
+  if (code < 0x2e80) return false
   return (
-    (code >= 0x2e80 && code <= 0x2fff) ||
-    (code >= 0x3000 && code <= 0x303f) ||
-    (code >= 0x3040 && code <= 0x30ff) ||
-    (code >= 0x3100 && code <= 0x312f) ||
-    (code >= 0x3130 && code <= 0x318f) ||
-    (code >= 0x31f0 && code <= 0x31ff) ||
+    (code >= 0x3000 && code <= 0x30ff) ||
     (code >= 0x3400 && code <= 0x4dbf) ||
-    (code >= 0x4e00 && code <= 0x9fff) ||
+    (code >= 0xff00 && code <= 0xffef) ||
+    (code >= 0x2e80 && code <= 0x2fff) ||
+    (code >= 0x3100 && code <= 0x318f) ||
+    (code >= 0x31f0 && code <= 0x31ff) ||
     (code >= 0xa000 && code <= 0xa4cf) ||
     (code >= 0xac00 && code <= 0xd7af) ||
     (code >= 0xf900 && code <= 0xfaff) ||
     (code >= 0xfe30 && code <= 0xfe4f) ||
-    (code >= 0xff00 && code <= 0xffef) ||
     (code >= 0x20000 && code <= 0x2fa1f)
   )
 }

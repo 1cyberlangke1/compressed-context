@@ -9,7 +9,7 @@
  */
 import { attachmentTokens } from "./media.ts"
 import { CHECKPOINT_PREFIX, RECENT_TAG, SUMMARY_TAG, stringify, toolInput, toolResult, toolResultText } from "./parts.ts"
-import { BUCKET_NAMES, emptyBuckets, type BucketCoefs, type BucketCounts, type BucketName } from "./tokens-buckets.ts"
+import { emptyBuckets, type BucketCoefs, type BucketCounts, type BucketName } from "./tokens-buckets.ts"
 import { utf8ByteLength } from "./tokens-ceiling.ts"
 import { bucketize, priceBuckets } from "./tokens-pricing.ts"
 import type { ContentPartLike, MessageLike, SystemPartLike, ToolDefinitionLike } from "./tokens-types.ts"
@@ -26,6 +26,40 @@ function emptyAcc(): Acc {
   return { buckets: emptyBuckets(), extra: 0, bytes: 0 }
 }
 
+/** 输入：目标桶对象 + 源桶对象；输出：无；预期：展开 13 个固定字段累加，避免热路径 `for..of` 动态查找。 */
+function addBuckets(target: Record<BucketName, number>, source: BucketCounts): void {
+  target.cjk += source.cjk
+  target.latin += source.latin
+  target.other += source.other
+  target.num += source.num
+  target.ws += source.ws
+  target.asciiPunct += source.asciiPunct
+  target.punctRun += source.punctRun
+  target.word2 += source.word2
+  target.word35 += source.word35
+  target.word68 += source.word68
+  target.longChars += source.longChars
+  target.camel += source.camel
+  target.caps += source.caps
+}
+
+/** 输入：目标桶对象 + 源桶对象；输出：无；预期：展开 13 个固定字段覆盖赋值。 */
+function assignBuckets(target: Record<BucketName, number>, source: BucketCounts): void {
+  target.cjk = source.cjk
+  target.latin = source.latin
+  target.other = source.other
+  target.num = source.num
+  target.ws = source.ws
+  target.asciiPunct = source.asciiPunct
+  target.punctRun = source.punctRun
+  target.word2 = source.word2
+  target.word35 = source.word35
+  target.word68 = source.word68
+  target.longChars = source.longChars
+  target.camel = source.camel
+  target.caps = source.caps
+}
+
 /**
  * 输入：累加器 + 文本。
  * 输出：无。
@@ -34,8 +68,7 @@ function emptyAcc(): Acc {
  */
 function addText(acc: Acc, text: string): void {
   if (text.length === 0) return
-  const counts = bucketize(text)
-  for (const name of BUCKET_NAMES) acc.buckets[name] += counts[name]
+  addBuckets(acc.buckets, bucketize(text))
   acc.bytes += utf8ByteLength(text)
 }
 
@@ -54,6 +87,7 @@ const partContributionCache = new WeakMap<object, TextContribution>()
 
 const toolDefCache = new WeakMap<object, { readonly name: string; readonly description: string | undefined; readonly input: unknown; readonly contribution: TextContribution }>()
 const toolInputCache = new WeakMap<object, { readonly name: string | undefined; readonly input: unknown; readonly contribution: TextContribution }>()
+const toolResultPrimitiveCache = new WeakMap<object, { readonly result: string | number | boolean | null | undefined; readonly contribution: TextContribution }>()
 
 function cachedToolDefContribution(
   definition: ToolDefinitionLike,
@@ -92,7 +126,7 @@ function contributionOf(part: object, text: string): TextContribution {
 
 /** 输入：累加器 + 贡献；输出：无；预期：原地累加，与 `addText` 的逐桶相加完全一致。 */
 function addContribution(acc: Acc, contribution: TextContribution): void {
-  for (const name of BUCKET_NAMES) acc.buckets[name] += contribution.counts[name]
+  addBuckets(acc.buckets, contribution.counts)
   acc.bytes += contribution.bytes
 }
 
@@ -154,8 +188,8 @@ function collectToolResultItem(item: unknown, acc: Acc): void {
   addText(acc, toolResultText(item))
 }
 
-/** 输入：工具结果；输出：无；预期：v2 的 content 数组和旧 result 都能计数。 */
-function collectToolResult(result: unknown, acc: Acc): void {
+/** 输入：工具结果；输出：无；预期：v2 的 content 数组和旧 result 都能计数；原始值结果按部件缓存避免重复扫描。 */
+function collectToolResult(result: unknown, acc: Acc, owner?: object): void {
   if (Array.isArray(result)) {
     for (const item of result) collectToolResultItem(item, acc)
     return
@@ -171,9 +205,25 @@ function collectToolResult(result: unknown, acc: Acc): void {
       return
     }
     if (typed.output !== undefined) {
-      collectToolResult(typed.output, acc)
+      collectToolResult(typed.output, acc, typed)
       return
     }
+  }
+  if (
+    owner !== undefined &&
+    (result === null || result === undefined || typeof result === "string" || typeof result === "number" || typeof result === "boolean")
+  ) {
+    const hit = toolResultPrimitiveCache.get(owner)
+    if (hit !== undefined && hit.result === result) {
+      addContribution(acc, hit.contribution)
+      return
+    }
+    const text = toolResultText(result)
+    const contribution: TextContribution =
+      text.length === 0 ? { text: "", counts: emptyBuckets(), bytes: 0 } : { text, counts: bucketize(text), bytes: utf8ByteLength(text) }
+    toolResultPrimitiveCache.set(owner, { result, contribution })
+    if (text.length > 0) addContribution(acc, contribution)
+    return
   }
   addText(acc, toolResultText(result))
 }
@@ -260,19 +310,19 @@ export function collectBuckets(input: {
 
   for (const message of input.messages) {
     const content: readonly ContentPartLike[] = Array.isArray(message.content) ? message.content : []
-    const contentHasText = content.some((part) => part.type === "text")
-    if (!contentHasText && typeof message.text === "string") addText(categories.text, message.text)
+    let contentHasText = false
     for (const part of content) {
       switch (part.type) {
         case "text": {
+          contentHasText = true
           const value = part.text ?? ""
           if (value.trimStart().startsWith(CHECKPOINT_PREFIX)) {
             const checkpoint = collectCheckpoint(part, value)
-            for (const name of BUCKET_NAMES) categories.summaries.buckets[name] += checkpoint.summary.buckets[name]
+            addBuckets(categories.summaries.buckets, checkpoint.summary.buckets)
             categories.summaries.extra += checkpoint.summary.extra
             categories.summaries.bytes += checkpoint.summary.bytes
             // 只保留最后一个 checkpoint 的 recent：旧 checkpoint 的 recent 不应再累加。
-            for (const name of BUCKET_NAMES) categories.recent.buckets[name] = checkpoint.recent.buckets[name]
+            assignBuckets(categories.recent.buckets, checkpoint.recent.buckets)
             categories.recent.extra = checkpoint.recent.extra
             categories.recent.bytes = checkpoint.recent.bytes
           } else {
@@ -289,16 +339,16 @@ export function collectBuckets(input: {
           break
         }
         case "tool-result": {
-          collectToolResult(toolResult(part), categories.tool)
+          collectToolResult(toolResult(part), categories.tool, part)
           break
         }
         case "tool": {
           addContribution(categories.tool, cachedToolInputContribution(part))
-          collectToolResult(toolResult(part), categories.tool)
+          collectToolResult(toolResult(part), categories.tool, part)
           break
         }
         case "compaction": {
-          addText(categories.summaries, part.text ?? "")
+          addPartText(categories.summaries, part, part.text ?? "")
           break
         }
         case "file": {
@@ -330,6 +380,7 @@ export function collectBuckets(input: {
         }
       }
     }
+    if (!contentHasText && typeof message.text === "string") addPartText(categories.text, message, message.text)
   }
 
   return categories

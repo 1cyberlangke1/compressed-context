@@ -4,6 +4,13 @@ import { resolveForModel, resolveSummaryLimits } from "../shared/settings.ts"
 import { priceText } from "../shared/tokens.ts"
 import { renderActiveSummary } from "./active-summary-cache.ts"
 import { resolveLimit } from "./auto.ts"
+import {
+  estimateTotalStages,
+  hasSubstantiveTranscriptBody,
+  recordCompactionFailure,
+  saveCompactionState,
+  type CompactionChain,
+} from "./compaction-state.ts"
 import { createT1Block } from "./block.ts"
 import { distillOnce, pickMergeGroup, planT1Phase } from "./distill.ts"
 import {
@@ -20,12 +27,9 @@ import {
   loadState,
   MAX_DISTILL_ROUNDS,
   MAX_TIER,
-  type Block,
   type CompactionPhase,
   type State,
 } from "./state.ts"
-import { MAX_RETRY_ATTEMPTS } from "./state/transitions.ts"
-import { stateStore } from "./state-store.ts"
 import { buildT1Instruction, sessionGenerator, summarizeInstruction } from "./summarize.ts"
 import type { ModelRefLike } from "./summarize.ts"
 import { buildTranscript } from "./transcript.ts"
@@ -40,38 +44,6 @@ export interface CompactionEvent {
   readonly signal?: AbortSignal
   readonly generateTimeoutMs?: number
   result?: { summary: string; metadata?: Record<string, unknown> }
-}
-
-/** 摘要链的一次推进：已落盘块、未提交块、已合并轮数。 */
-interface Chain {
-  readonly blocks: readonly Block[]
-  readonly pending: Block | undefined
-  readonly rounds: number
-}
-
-/**
- * 输入：当前摘要估算 token + 预算 token + 是否需要折 T1。
- * 输出：预估总阶段数（至少 1，上限 MAX_DISTILL_ROUNDS + 1）。
- * 预期：用于安慰进度条的分段锚点；实际阶段数动态修正，不会卡死。
- */
-function estimateTotalStages(
-  currentSummaryTokens: number,
-  budgetTokens: number,
-  willFold: boolean,
-): number {
-  const base = willFold ? 1 : 0
-  if (budgetTokens <= 0 || currentSummaryTokens <= budgetTokens) return Math.max(1, base)
-  const ratio = currentSummaryTokens / budgetTokens
-  const extraMerges = Math.min(MAX_DISTILL_ROUNDS, Math.max(1, Math.ceil(Math.log2(ratio) + 0.5)))
-  return Math.max(1, base + extraMerges)
-}
-
-function preserveNudgeFields(current: State) {
-  return {
-    ...(current.nudgeBaselineTokens === undefined ? {} : { nudgeBaselineTokens: current.nudgeBaselineTokens }),
-    ...(current.nudgeAnchorTokens === undefined ? {} : { nudgeAnchorTokens: current.nudgeAnchorTokens }),
-    ...(current.nudgeCount === undefined ? {} : { nudgeCount: current.nudgeCount }),
-  }
 }
 
 /**
@@ -106,55 +78,36 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
       showBlockTokens: settings.showBlockTokens,
     }
 
-    const renderInput = (chain: Chain): Pick<State, "blocks" | "pending"> =>
+    const renderInput = (chain: CompactionChain): Pick<State, "blocks" | "pending"> =>
       chain.pending === undefined
         ? { blocks: chain.blocks }
         : { blocks: chain.blocks, pending: chain.pending }
 
-    const renderChain = (chain: Chain): string =>
+    const renderChain = (chain: CompactionChain): string =>
       renderActiveSummary(event.sessionID, renderInput(chain), renderOptions)
 
     /** 持久化当前链（支持阶段中途断点落盘，也可在收尾写入最终 phase / error / attempts）。 */
-    const save = async (
-      chain: Chain,
+    const save = (
+      chain: CompactionChain,
       phase: CompactionPhase | undefined,
       error: string | undefined,
       attemptsMode?: number | "increment",
-    ): Promise<number> => {
-      if (!isCompactionLockOwner(event.sessionID, lockToken)) {
-        throw new Error("compaction lock lost")
-      }
-      return stateStore(ctx.storage).transact(event.sessionID, (current) => {
-        const pending = chain.pending
-        const attempts =
-          attemptsMode === "increment"
-            ? current.attempts + 1
-            : (attemptsMode ?? (error === undefined ? 0 : current.attempts))
-        const resolvedPhase = attempts >= MAX_RETRY_ATTEMPTS && error !== undefined ? undefined : phase
-        const next: State = {
-          blocks: chain.blocks,
-          attempts,
-          ...(pending === undefined ? {} : { pending, pendingAt: Date.now() }),
-          ...(resolvedPhase === undefined ? {} : { phase: resolvedPhase }),
-          distillRounds: chain.rounds,
-          ...(error === undefined ? { nudgeCount: 0 } : { lastError: error, lastErrorAt: Date.now(), ...preserveNudgeFields(current) }),
-        }
-        return { next, result: attempts }
+    ): Promise<number> =>
+      saveCompactionState({
+        storage: ctx.storage,
+        sessionID: event.sessionID,
+        lockToken,
+        chain,
+        phase,
+        error,
+        ...(attemptsMode === undefined ? {} : { attemptsMode }),
       })
-    }
 
     const older = olderMessages(event.messages)
     const transcript = buildTranscript(older)
-    // 剔除角色标签行与空工具外壳（{} / []）后若全是空白，说明没有实质内容可压，避免白调模型再报 summary > source。
-    const strippedBody = transcript
-      .replace(/^\[[^\]]+\]\s*/gm, "")
-      .replace(/^(?:USER|ASSISTANT|SYSTEM|TOOL):/gim, "")
-      .replace(/^\s*(?:\{\}|\[\])\s*$/gm, "")
-      .trim()
-    const hasSubstantiveBody = strippedBody.length > 0
-    const sourceChars = hasSubstantiveBody ? transcript.length : 0
+    const sourceChars = hasSubstantiveTranscriptBody(transcript) ? transcript.length : 0
 
-    let chain: Chain = {
+    let chain: CompactionChain = {
       blocks: state.blocks,
       pending: state.pending,
       rounds: state.distillRounds ?? 0,
@@ -256,7 +209,7 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
           // best effort
         }
 
-        const nextChain: Chain = { ...chain, pending, rounds: 0 }
+        const nextChain: CompactionChain = { ...chain, pending, rounds: 0 }
         // 阶段一成功立刻落盘 checkpoint：先落盘再更新内存进度，哪怕后面多级合并失败，T1 成果也不会丢！
         const intermediatePhase = planT1Phase(
           renderChain(nextChain),
@@ -353,7 +306,7 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
         break
       }
 
-      const nextChain: Chain = {
+      const nextChain: CompactionChain = {
         blocks: result.blocks,
         pending: result.pending,
         rounds: result.distillRounds ?? chain.rounds + 1,
@@ -372,7 +325,7 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
       }
 
       // 若已触达物理压缩极限，把 distillRounds 顶到 MAX_DISTILL_ROUNDS，防止下轮 auto/trigger 立即重新入队死循环。
-      const persistedChain: Chain = uncompressible ? { ...nextChain, rounds: MAX_DISTILL_ROUNDS } : nextChain
+      const persistedChain: CompactionChain = uncompressible ? { ...nextChain, rounds: MAX_DISTILL_ROUNDS } : nextChain
       const nextPhase = uncompressible
         ? undefined
         : planT1Phase(renderChain(persistedChain), nextActive, limits.budgetTokens)
@@ -425,7 +378,7 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
 
     // 全部阶段正常收敛（预算内 / 达到 MAX_DISTILL_ROUNDS / 已达压缩极限 uncompressible）：
     // 若已达轮数上限或压不下去，清掉 phase 绝不无限重试。
-    const finalChain: Chain = uncompressible ? { ...chain, rounds: MAX_DISTILL_ROUNDS } : chain
+    const finalChain: CompactionChain = uncompressible ? { ...chain, rounds: MAX_DISTILL_ROUNDS } : chain
     const finalPhase =
       uncompressible || finalChain.rounds >= MAX_DISTILL_ROUNDS
         ? undefined
@@ -440,27 +393,8 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
       },
     }
   } catch (error) {
-    if (!stateFlags.failureRecorded && isCompactionLockOwner(event.sessionID, lockToken)) {
-      try {
-        await stateStore(ctx.storage).transact(event.sessionID, (current) => {
-          const nextAttempts = current.attempts + 1
-          const nextPhase = nextAttempts >= MAX_RETRY_ATTEMPTS ? undefined : current.phase
-          const next: State = {
-            blocks: current.blocks,
-            attempts: nextAttempts,
-            ...(current.pending === undefined ? {} : { pending: current.pending }),
-            ...(current.pendingAt === undefined ? {} : { pendingAt: current.pendingAt }),
-            ...(nextPhase === undefined ? {} : { phase: nextPhase }),
-            ...(current.distillRounds === undefined ? {} : { distillRounds: current.distillRounds }),
-            ...preserveNudgeFields(current),
-            lastError: error instanceof Error ? (error.stack ?? error.message) : String(error),
-            lastErrorAt: Date.now(),
-          }
-          return { next, result: undefined }
-        })
-      } catch {
-        // 存储写入失败不得掩盖原始压缩错误
-      }
+    if (!stateFlags.failureRecorded) {
+      await recordCompactionFailure(ctx.storage, event.sessionID, lockToken, error)
     }
     throw error
   } finally {
