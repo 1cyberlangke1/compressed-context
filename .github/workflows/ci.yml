@@ -99,6 +99,7 @@ jobs:
           - shard: tui
             run: |
               bun scripts/build-tui.mjs
+              bun scripts/e2e-tui.mjs
               bun scripts/e2e-native-compaction.mjs
               bun scripts/e2e-compaction-progress.mjs
               bun scripts/e2e-block-edit.mjs

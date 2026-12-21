@@ -60,11 +60,27 @@ export function canonicalJson(value: unknown): string {
 }
 
 /**
+ * 输入：原始字符串。
+ * 输出：`codePointLength(JSON.stringify(text))` 的精确码点数。
+ * 预期：无控制字符、引号、反斜杠与代理对的普通 BMP 字符串直接返回 `text.length + 2`，避免 `JSON.stringify` 临时分配。
+ */
+function jsonStringCodePointLength(text: string): number {
+  const n = text.length
+  for (let i = 0; i < n; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code < 0x20 || code === 0x22 || code === 0x5c || (code >= 0xd800 && code <= 0xdfff)) {
+      return codePointLength(JSON.stringify(text))
+    }
+  }
+  return n + 2
+}
+
+/**
  * 输入：任意 JSON 值 + 当前层级 + 剩余节点预算 + 剩余原文预算。
  * 输出：该值规范 JSON 的码点数 + 子节点（若有）+ 叶子才需要的规范原文。
  * 预期：单趟自底向上构建——子节点的 `chars` 直接累加成父节点的规范长度，
  *       不再逐层重复 `canonicalJson` 整棵子树；只有成为叶子的节点才物化规范原文，
- *       预算截断后未访问的兄弟子树只在首个截断点序列化一次计量。
+ *       预算截断后未访问的兄弟子树只用 `canonicalJsonChars` 累加计量，不物化字符串。
  *       节点预算与原文预算的扣减顺序仍与旧实现相同的先序语义。
  */
 function buildValue(
@@ -84,24 +100,23 @@ function buildValue(
     return { chars: codePointLength(canonical), canonical }
   }
   const isArray = Array.isArray(value)
-  const keys: readonly string[] = isArray
-    ? value.map((_, index) => `[${index.toString()}]`)
-    : Object.keys(value)
-  const record: Record<string, unknown> = isArray ? {} : (value as Record<string, unknown>)
-  const items: readonly unknown[] = isArray ? value : keys.map((key) => record[key])
+  const keys: readonly string[] | undefined = isArray ? undefined : Object.keys(value)
+  const record: Record<string, unknown> | undefined = isArray ? undefined : (value as Record<string, unknown>)
+  const count = isArray ? value.length : (keys?.length ?? 0)
   // 规范 JSON 长度：括号 2 + 条目本身 + 条目间逗号；对象条目还要 `JSON.stringify(键)` 与冒号。
   let chars = 2
   const nodes: CacheDropNode[] = []
-  for (let index = 0; index < keys.length; index += 1) {
-    const key = keys[index] ?? ""
-    const item = items[index]
-    const keyChars = isArray ? 0 : codePointLength(JSON.stringify(key)) + 1
+  for (let index = 0; index < count; index += 1) {
+    const objKey = isArray ? "" : (keys?.[index] ?? "")
+    const item: unknown = isArray ? value[index] : record?.[objKey]
+    const keyChars = isArray ? 0 : jsonStringCodePointLength(objKey) + 1
     if (index > 0) chars += 1
     chars += keyChars
     if (budget.left <= 0) {
-      chars += codePointLength(canonicalJson(item))
+      chars += canonicalJsonChars(item)
       continue
     }
+    const key = isArray ? `[${index.toString()}]` : objKey
     budget.left -= 1
     const child = buildValue(item, depth + 1, budget, textBudget)
     chars += child.chars
@@ -130,6 +145,7 @@ function buildValue(
  * 预期：数值累加不物化整棵规范字符串，避免逐层拼接的分配。
  */
 export function canonicalJsonChars(value: unknown): number {
+  if (typeof value === "string") return jsonStringCodePointLength(value)
   if (value === null || typeof value !== "object") {
     return codePointLength(value === undefined ? "null" : JSON.stringify(value))
   }
@@ -143,7 +159,7 @@ export function canonicalJsonChars(value: unknown): number {
   const keys = Object.keys(record)
   if (keys.length === 0) return 2
   let total = 2 + (keys.length - 1)
-  for (const key of keys) total += codePointLength(JSON.stringify(key)) + 1 + canonicalJsonChars(record[key])
+  for (const key of keys) total += jsonStringCodePointLength(key) + 1 + canonicalJsonChars(record[key])
   return total
 }
 
