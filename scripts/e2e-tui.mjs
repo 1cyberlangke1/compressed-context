@@ -51,7 +51,24 @@ try {
   await session.sendKey("down", 2, 100)
   await session.sendKey("up", 1, 100)
 
-  // 4. 纯键盘 Esc 干净关闭弹窗，验证 2D 屏幕不再显示设置标题
+  // 4. 纯键盘 Tab 循环回到「压缩」分页，Space 切换「自动压缩」开关再切回，验证原地生效不关窗
+  await session.sendKey("tab", 1, 150)
+  await session.waitForScreen(
+    ({ text }) =>
+      shows(text, (copy) => copy.settings.autoCompress) &&
+      shows(text, (copy) => copy.settings.threshold),
+    8_000,
+    "Tab wraps back to compression settings tab",
+  )
+  await session.sendKey("space", 1, 180)
+  await session.waitForScreen(
+    ({ text }) => text.includes("[○]"),
+    8_000,
+    "Space toggles autoCompress off in place",
+  )
+  await session.sendKey("space", 1, 180)
+
+  // 5. 纯键盘 Esc 干净关闭弹窗，验证 2D 屏幕不再显示设置标题
   await session.sendKey("esc", 1, 200)
   await session.waitForScreen(
     ({ text }) => !shows(text, (copy) => copy.settings.title),
@@ -59,7 +76,18 @@ try {
     "Esc cleanly closes /compressed-context settings modal",
   )
 
-  console.log("case passed: real OpenCode /compressed-context pure-keyboard E2E (open, tabs, nav, Esc close)")
+  // 6. 纯键盘触发 `/cache-drops`，验证在首页无会话时弹出本地化提示（证明命令已注册）
+  await session.runSlashCommand("/cache-drops", {
+    waitDescription: (text) => shows(text, (copy) => copy.drops.command.description),
+    timeoutMs: 12_000,
+  })
+  await session.waitForScreen(
+    ({ text }) => shows(text, (copy) => copy.drops.noSession),
+    8_000,
+    "/cache-drops shows noSession toast outside a session",
+  )
+
+  console.log("case passed: real OpenCode /compressed-context + /cache-drops pure-keyboard E2E (open, tabs, nav, toggle, Esc close, drops guard)")
 } finally {
   await session.cleanup()
 }
