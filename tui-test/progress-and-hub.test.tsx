@@ -3,12 +3,13 @@ import { afterEach, describe, expect, test } from "bun:test"
 import type { Context } from "@opencode/plugin/tui/context"
 import { createSignal } from "solid-js"
 
-import type { CompactionProgressPayload, MigrationProgressPayload } from "../src/shared/rpc.ts"
+import type { CompactionProgressPayload, MigrationProgressPayload, ProgressGroupPayload } from "../src/shared/rpc.ts"
 import { DEFAULT_SETTINGS, type Settings } from "../src/shared/settings.ts"
 import { showMigrationNoticeDialog } from "../src/tui/migration-notice-dialog.ts"
 import {
   comfortProgressRatio,
   CompactionProgressPanel,
+  GroupedProgressPanel,
   formatCompactionTransition,
   MigrationProgressPanel,
   RainbowBarView,
@@ -355,5 +356,68 @@ describe("炫彩渐近安慰进度条、迁移弹窗与跨插件侧栏交织渲�
     expect(narrowFrame).toContain("1/3")
     expect(narrowFrame).toContain("65%")
     narrow.renderer.destroy()
+  })
+
+  test("GroupedProgressPanel 按任务分组渲染下载与索引进度，并受 showBackgroundProgress 开关控制", async () => {
+    const ctx = fakeContext(42)
+    const now = Date.now()
+    const items: readonly ProgressGroupPayload[] = [
+      {
+        id: "semantic-model-download",
+        group: "model",
+        label: "blink-64M (hf-mirror.com)",
+        badge: "18.4/72.1 MB",
+        ratio: 0.25,
+        active: true,
+        startedAt: now - 1000,
+        updatedAt: now,
+      },
+      {
+        id: "semantic-vector-indexing",
+        group: "indexing",
+        label: "Vector index",
+        badge: "32/100",
+        ratio: 0.32,
+        active: true,
+        startedAt: now - 1000,
+        updatedAt: now,
+      },
+    ]
+
+    const onSettings: Settings = { ...DEFAULT_SETTINGS, locale: "zh", showBackgroundProgress: true }
+    const shown = await testRender(
+      () => (
+        <GroupedProgressPanel
+          context={ctx}
+          sessionID="ses_grp"
+          settings={onSettings}
+          overrideItems={() => items}
+        />
+      ),
+      { width: 42, height: 10 },
+    )
+    await shown.renderOnce()
+    const frame = shown.captureCharFrame()
+    expect(frame).toContain("向量模型")
+    expect(frame).toContain("索引构建")
+    expect(frame).toContain("18.4/72.1 MB")
+    expect(frame).toContain("32/100")
+    shown.renderer.destroy()
+
+    const offSettings: Settings = { ...DEFAULT_SETTINGS, locale: "zh", showBackgroundProgress: false }
+    const hidden = await testRender(
+      () => (
+        <GroupedProgressPanel
+          context={ctx}
+          sessionID="ses_grp"
+          settings={offSettings}
+          overrideItems={() => items}
+        />
+      ),
+      { width: 42, height: 10 },
+    )
+    await hidden.renderOnce()
+    expect(hidden.captureCharFrame().trim()).toBe("")
+    hidden.renderer.destroy()
   })
 })

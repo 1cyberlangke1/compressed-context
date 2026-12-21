@@ -15,17 +15,27 @@ export interface TranscriptSearchHit {
   readonly score: number
 }
 
-/** 输入：单条 StoredPart；输出：可供全文检索的纯文本片段。 */
+/** 完整序列化（不截断入库），仅防范循环引用或不可序列化值。 */
+function safeFullJson(value: unknown): string {
+  if (typeof value === "string") return value
+  try {
+    return JSON.stringify(value)
+  } catch {
+    return safeJsonSnippet(value, Number.MAX_SAFE_INTEGER)
+  }
+}
+
+/** 输入：单条 StoredPart；输出：完整无截断的全文检索文本。 */
 function partPlainText(part: StoredPart): string {
   if (part.type === "text" && typeof part.text === "string") return part.text
   if (part.type === "tool-call") {
     const name = part.name ?? "tool"
-    const input = part.input === undefined ? "" : safeJsonSnippet(part.input, 1500)
+    const input = part.input === undefined ? "" : safeFullJson(part.input)
     return `[tool:${name}] ${input}`
   }
   if (part.type === "tool-result") {
     const name = part.name ?? "tool"
-    const result = part.result === undefined ? "" : safeJsonSnippet(part.result, 2000)
+    const result = part.result === undefined ? "" : safeFullJson(part.result)
     return `[result:${name}] ${result}`
   }
   if (part.type === "media") {

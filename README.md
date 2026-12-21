@@ -81,18 +81,22 @@ OpenCode 的上下文压缩插件。它会将较早的对话历史折叠成独�
 | `contextLimit`         | `"auto"`           | 上下文窗口上限。填具体数字时，实际取该值与模型原生窗口的较小值 |
 | `triggerPercent`       | `80`               | 上下文占用达到百分之多少时触发自动压缩                         |
 | `autoCompress`         | `true`             | 是否开启自动压缩                                               |
-| `summaryBlockPercent`  | `10` | 单个摘要块的 Token 预算（占窗口的百分比）                      |
-| `summaryTotalPercent`  | `50` | 所有摘要的总 Token 预算占比，超出后触发合并（最高 T3）           |
+| `summaryBlockPercent`  | `3`  | 单个摘要块的 Token 预算（占窗口的百分比）                      |
+| `summaryTotalPercent`  | `10` | 所有摘要的总 Token 预算占比，超出后触发合并（最高 T3）           |
 | `recentT1Blocks`       | `2`  | 保留区：最新这么多个 T1 块不参与合并；`0` 关闭                  |
-| `summaryFormat`        | `"markdown"`       | 摘要格式：`markdown` 或 `babel`                                |
+| `summaryFormat`        | `"markdown"`       | 摘要格式：`markdown`、`babel` 或 `json`                        |
 | `summaryLanguage`      | `"auto"`           | 摘要语言（`babel` 格式下忽略此项）                             |
 | `nudgeGrowthTokens`    | `50000`            | 触发“主动压缩提醒”的 Token 增长阈值，设为 `0` 则关闭；`compress` 工具关闭时跳过 |
 | `enableCompressTool`   | `true`             | 是否允许模型调用 `compress` 工具                               |
 | `enableDecompressTool` | `true`             | 是否允许模型调用 `decompress` 工具                             |
+| `enableSearchContextTool` | `true`          | 是否允许模型调用 `search_context` 检索工具                     |
 | `cacheDropsEnabled`    | `false`            | 记录本会话的缓存突变（命中率跌幅 ≥ 阈值）；主对话、压缩、标题、插件摘要都记录 |
 | `cacheDropsThreshold`  | `10`               | 命中率下降达到多少个百分点才记录                               |
 | `cacheDropsMaxRecords` | `100`              | 每个会话最多保留多少条突变记录                                 |
 | `showCacheDrops`       | `true`             | 是否在侧栏显示「缓存突变」分区                                 |
+| `showBackgroundProgress` | `true`           | 是否在侧栏显示统一分组的后台任务进度条（模型下载、索引构建、迁移等） |
+| `searchSemanticEnabled`  | `false`          | 是否启用静态向量混合检索增强（关闭时不加载模型、0 MB 额外内存） |
+| `searchDefaultSort`      | `"newest"`       | `search_context` 默认排序：`newest`（最新优先）或 `relevance`（相关度） |
 | `decompressTempMaxAgeHours` | `24`          | 启动时清理超过这个小时数的解压临时文件（1–720）               |
 
 关闭 `compress` 工具后，主动提醒会直接跳过，但不会改写你的 `nudgeGrowthTokens` 设置；重新打开工具后提醒会按原设置恢复。
@@ -146,10 +150,27 @@ bun scripts/e2e-update.mjs     # E2E 测试：真实 TUI 更新入口（本地 r
 
 在 Terminal-Bench 的 `schemelike-metacircular-eval` 任务上做过初步实测：在 100k 窗口限制下，插件成功将单步上下文峰值压在 93,560 tokens 并顺利通过验证。由于单次测试存在随机波动，数据仅供参考，详细记录见 [docs/benchmark.md](docs/benchmark.md)。
 
-## 致谢与灵感
+## 致谢与第三方依赖
 
+感谢以下开源项目、研究论文与模型为本插件提供灵感与基础能力：
+
+### 灵感与模型
 - [billion-context](https://github.com/ranxianglei/billion-context)
 - [Large Language Models Do Not Always Need Readable Language](https://arxiv.org/abs/2606.19857) —— Babel 摘要格式（BabelTele）的灵感来源
+- [MinishLab / model2vec](https://github.com/MinishLab/model2vec) —— 轻量静态向量模型框架
+- [minishlab/blink-multilingual-64M-int8](https://huggingface.co/minishlab/blink-multilingual-64M-int8) —— 跨语言 / 中文 / 代码全能静态向量模型（可选混合检索增强）
+
+### 运行时与宿主依赖
+- [OpenCode](https://github.com/anomalyco/opencode)（`@opencode/plugin`、`@opencode/theme`）
+- [OpenTUI](https://github.com/anomalyco/opentui)（`@opentui/core`、`@opentui/solid`）
+- [SolidJS](https://www.solidjs.com/)（`solid-js`）
+- [Effect](https://effect.website/)（`effect`）
+- [jsonc-parser](https://github.com/microsoft/node-jsonc-parser)
+- [jsonrepair](https://github.com/josdejong/jsonrepair)
+
+### 开发与测试工具
+- [TypeScript](https://www.typescriptlang.org/) / `@types/node` / [ESLint](https://eslint.org/)（`@eslint/js`）/ [typescript-eslint](https://typescript-eslint.io/)
+- [Vitest](https://vitest.dev/) / [Bun](https://bun.sh/) / [@xterm/headless](https://xtermjs.org/)
 
 ## 协议
 

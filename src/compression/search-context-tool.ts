@@ -19,6 +19,7 @@ import { isSubagentSession } from "./session-role.ts"
 import { loadServerSettings } from "./settings.ts"
 import type { Disposable } from "./settings-rpc.ts"
 import { loadState } from "./state.ts"
+import { getSemanticRuntime } from "./semantic-engine.ts"
 import { getSharedTranscriptDb, type TranscriptSearchDb } from "./transcript-db.ts"
 
 export { renderContextTree }
@@ -64,6 +65,8 @@ export interface SearchContextOptions {
   readonly inlineMax?: number
   readonly tempCap?: number
   readonly showTokens?: boolean
+  readonly defaultSort?: "newest" | "relevance"
+  readonly semanticEnabled?: boolean
 }
 
 /**
@@ -121,21 +124,33 @@ export async function executeSearchContext(
   if (query !== undefined && query.length > 0) {
     const offset = finiteInt(input.offset, 0, 0, Number.MAX_SAFE_INTEGER)
     const limit = finiteInt(input.limit, 12, 1, 50)
-    const sort = input.sort === "relevance" ? "relevance" : "newest"
+    const sort = input.sort === "relevance" ? "relevance" : input.sort === "newest" ? "newest" : (options.defaultSort ?? "newest")
 
     let dbHits: ReturnType<TranscriptSearchDb["search"]> = []
     let dbTotal = 0
     try {
       const db = options.db ?? (await getSharedTranscriptDb())
       const blockFilter = block !== undefined && block.length > 0 ? { blockID: block } : {}
-      dbTotal = db.countSearch(sessionID, query, blockFilter)
-      if (offset < dbTotal) {
-        dbHits = db.search(sessionID, query, {
+      const semanticModel = options.semanticEnabled === true ? getSemanticRuntime().getReadyModel() : undefined
+      if (semanticModel !== undefined) {
+        const hybrid = db.hybridSearch(sessionID, query, semanticModel, {
           ...blockFilter,
           limit,
           offset,
           sort,
         })
+        dbHits = hybrid.hits
+        dbTotal = hybrid.total
+      } else {
+        dbTotal = db.countSearch(sessionID, query, blockFilter)
+        if (offset < dbTotal) {
+          dbHits = db.search(sessionID, query, {
+            ...blockFilter,
+            limit,
+            offset,
+            sort,
+          })
+        }
       }
     } catch {
       // SQLite 不可用或损坏时优雅降级到摘要检索，绝不崩溃整个工具
@@ -324,6 +339,8 @@ export async function registerSearchContextTool(ctx: Plugin.Context): Promise<Di
           inlineMax: effectiveDecompressInlineMax(settings),
           tempCap: effectiveDecompressTempCap(settings),
           showTokens: settings.decompressShowTokens,
+          defaultSort: settings.searchDefaultSort,
+          semanticEnabled: settings.searchSemanticEnabled,
         })
       },
     })

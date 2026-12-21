@@ -12,7 +12,7 @@ import {
 import { editBlock } from "./block-edit.ts"
 import { isSessionDeleted } from "./deleted-sessions.ts"
 import { isCompactionInFlight } from "./inflight.ts"
-import { getCompactionProgress, getMigrationProgress, onCompactionProgress, onMigrationProgress } from "./progress.ts"
+import { getCompactionProgress, getGroupProgressList, getMigrationProgress, onCompactionProgress, onGroupProgress, onMigrationProgress } from "./progress.ts"
 import { disableNativeCompaction } from "./native-compaction.ts"
 import { activeBlocks, renderAll, renderSummary } from "./render.ts"
 import { isBabelSummary, isMarkdownSummary } from "./schema.ts"
@@ -243,6 +243,7 @@ export async function registerSettingsRpc(
       const progress = getMigrationProgress()
       return Promise.resolve(progress === undefined ? {} : { progress })
     },
+    groupProgressGet: () => Promise.resolve({ items: getGroupProgressList() }),
     nativeCompactionDisable: async (input) => {
       const path = (input as { readonly path: string }).path
       return disableNativeCompaction(path)
@@ -282,11 +283,15 @@ export async function registerSettingsRpc(
   const offMigrationProgress = onMigrationProgress((progress) => {
     void rpcEvents.emit("migrationProgress", progress).catch(() => undefined)
   })
+  const offGroupProgress = onGroupProgress((item) => {
+    void rpcEvents.emit("groupProgress", item).catch(() => undefined)
+  })
 
   return {
     dispose: async () => {
       offCompactionProgress()
       offMigrationProgress()
+      offGroupProgress()
       watcher.dispose()
       await rpc.dispose()
     },

@@ -310,6 +310,12 @@ describe("独立低内存 SQLite FTS5 搜索库、后台迁移与 search_context
       countSearch: () => {
         throw new Error("SQLITE_CORRUPT: simulated failure")
       },
+      hybridSearch: () => { throw new Error("SQLITE_IOERR") },
+      backfillSearchTokens: () => Promise.resolve(0),
+      countUnindexedVectors: () => 0,
+      listUnindexedVectors: () => [],
+      upsertVectors: () => undefined,
+      clearVectorCache: () => undefined,
       deleteSession: () => undefined,
       close: () => undefined,
     }

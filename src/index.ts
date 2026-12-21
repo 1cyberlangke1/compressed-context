@@ -19,6 +19,7 @@ import { updateSessionMetadata } from "./compression/session-metadata.ts"
 import { registerSettingsRpc, type Disposable } from "./compression/settings-rpc.ts"
 import { registerCompressTool } from "./compression/tool.ts"
 import { registerSearchContextTool } from "./compression/search-context-tool.ts"
+import { getSemanticRuntime } from "./compression/semantic-engine.ts"
 import { closeSharedTranscriptDb, defaultSearchDbPath, getSharedTranscriptDb } from "./compression/transcript-db.ts"
 import { scheduleLegacyTranscriptMigration } from "./compression/transcript-migration.ts"
 import { createKernel, defineFeature, type Feature } from "./core/kernel.ts"
@@ -198,6 +199,7 @@ export default Plugin.define({
       signal: migrationAbort.signal,
       lockPath: `${defaultSearchDbPath()}.migrate.lock`,
     })
+    let lastSemanticEnabled = initialSettings.searchSemanticEnabled
     // 功能特征只声明一次：工具可见性与设置变化响应都从内核派生，不再手写同步列表。
     const features: readonly Feature<ServerSettings>[] = [
       defineFeature<ServerSettings>({
@@ -217,6 +219,14 @@ export default Plugin.define({
         name: "cache-drops-capture",
         onSettingsChange: async (settings) => {
           await syncHttpHooks(settings.cacheDropsEnabled)
+        },
+      }),
+      defineFeature<ServerSettings>({
+        name: "semantic-search",
+        onSettingsChange: (settings) => {
+          if (settings.searchSemanticEnabled === lastSemanticEnabled) return
+          lastSemanticEnabled = settings.searchSemanticEnabled
+          void getSemanticRuntime().syncEnabled(settings.searchSemanticEnabled, () => getSharedTranscriptDb())
         },
       }),
     ]
@@ -379,6 +389,18 @@ export default Plugin.define({
 
     // 仅在开启缓存突变记录时挂载 http 钩子，关闭时避免宿主克隆完整请求体。
     await syncHttpHooks(initialSettings.cacheDropsEnabled)
+    // 将旧库分词回填串行排在历史迁移之后，避免两者同时争抢 SQLite 写锁。
+    const migrationAndBackfillPromise = migrationPromise
+      .catch(() => undefined)
+      .then(async () => {
+        if (migrationAbort.signal.aborted) return
+        const db = await getSharedTranscriptDb()
+        await db.backfillSearchTokens(migrationAbort.signal)
+      })
+      .catch(() => undefined)
+    if (initialSettings.searchSemanticEnabled) {
+      void getSemanticRuntime().syncEnabled(true, () => getSharedTranscriptDb())
+    }
 
     return async () => {
       disposed = true
@@ -391,10 +413,12 @@ export default Plugin.define({
       const all = [...httpHooks, ...disposables]
       httpHooks = []
       httpHooksEnabled = false
-      migrationAbort.abort()
-      await migrationPromise.catch(() => undefined)
-      await closeSharedTranscriptDb()
+      // 先卸载工具/RPC/钩子防止新写入，再中止并等待全部后台任务退出，最后关闭 SQLite。
       await disposeAll(all)
+      migrationAbort.abort()
+      await getSemanticRuntime().disposeAndWait()
+      await migrationAndBackfillPromise
+      await closeSharedTranscriptDb()
     }
   },
 })

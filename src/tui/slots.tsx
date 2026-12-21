@@ -13,7 +13,7 @@ import type { Settings } from "../shared/settings.ts"
 import { DropsCommand } from "./drops-command.tsx"
 import { DropsSection } from "./panel/drops.tsx"
 import { CachePanel, ModelPanel, Panel, SummaryPanel } from "./panel/panels.tsx"
-import { CompactionProgressPanel, MigrationProgressPanel } from "./panel/progress-panels.tsx"
+import { CompactionProgressPanel, GroupedProgressPanel, MigrationProgressPanel } from "./panel/progress-panels.tsx"
 import { SettingsCommand } from "./settings.tsx"
 import { registerSidebarItem, SIDEBAR_PRIORITY } from "./sidebar-hub.tsx"
 import type { UpdateSettings } from "./types.ts"
@@ -97,6 +97,14 @@ const TUI_SLOTS: readonly TuiSlotDefinition[] = [
     priority: SIDEBAR_PRIORITY.MIGRATION_PROGRESS,
     render: ({ context, settings }: SidebarSlotInput) => (
       <MigrationProgressPanel context={context} settings={settings} />
+    ),
+  }),
+  defineTuiSlot({
+    name: "grouped-progress-panel",
+    append: "sidebar.content",
+    priority: SIDEBAR_PRIORITY.BACKGROUND_PROGRESS,
+    render: ({ context, sessionID, settings }: SidebarSlotInput) => (
+      <GroupedProgressPanel context={context} sessionID={sessionID} settings={settings} />
     ),
   }),
   defineTuiSlot({

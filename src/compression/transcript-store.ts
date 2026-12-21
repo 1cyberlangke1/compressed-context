@@ -4,6 +4,7 @@ import { isSessionDeleted } from "./deleted-sessions.ts"
 import { forEachScannedEntry, type ScanStorageLike } from "../shared/scan.ts"
 import type { Block, StorageLike } from "./state.ts"
 import type { MessageLike } from "./select.ts"
+import { getSemanticRuntime } from "./semantic-engine.ts"
 import { getSharedTranscriptDb } from "./transcript-db.ts"
 
 import { toStoredMessage, type StoredMessage, type StoredPart } from "./transcript-format.ts"
@@ -121,7 +122,7 @@ export async function saveTranscriptToIndex(
   if (isSessionDeleted(sessionID)) return
   try {
     const db = await getSharedTranscriptDb()
-    db.saveBlock(sessionID, block, messages)
+    db.saveBlock(sessionID, block, messages, getSemanticRuntime().getReadyModel())
     return
   } catch {
     // 极端环境 SQLite 不可用时无缝降级到旧 KV

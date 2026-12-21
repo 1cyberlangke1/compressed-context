@@ -12,7 +12,7 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show, type JSX 
 
 import { resolveMessages } from "../../i18n/index.ts"
 import { displayWidth, truncateDisplay } from "../../shared/display-width.ts"
-import type { CompactionProgressPayload, MigrationProgressPayload } from "../../shared/rpc.ts"
+import type { CompactionProgressPayload, MigrationProgressPayload, ProgressGroupKind, ProgressGroupPayload } from "../../shared/rpc.ts"
 import { contextRpc, rpcLocation } from "../../shared/rpc.ts"
 import { localeArgument, type Settings } from "../../shared/settings.ts"
 import { mix, toHex, type Rgb } from "../chart/color.ts"
@@ -328,7 +328,7 @@ export function MigrationProgressPanel(props: {
   const cells = createMemo(() => computeBarCells(props.context.renderer.width))
 
   return (
-    <Show when={props.settings.enabled && migration()?.active === true ? migration() : undefined}>
+    <Show when={props.settings.enabled && props.settings.showBackgroundProgress && migration()?.active === true ? migration() : undefined}>
       {(current) => {
         const done = () => current().migrated + current().failed
         const total = () => Math.max(1, current().total)
@@ -344,6 +344,152 @@ export function MigrationProgressPanel(props: {
           />
         )
       }}
+    </Show>
+  )
+}
+
+/** 侧边栏统一分组后台进度面板：自动按任务分组展示索引构建、模型下载、迁移、检索等耗时操作。 */
+export function GroupedProgressPanel(props: {
+  readonly context: Context
+  readonly sessionID: string
+  readonly settings: Settings
+  /** 可选注入进度列表（供 TUI 单测直接驱动渲染）。 */
+  readonly overrideItems?: () => readonly ProgressGroupPayload[]
+}): JSX.Element {
+  const theme = props.context.theme
+  const copy = createMemo(() => resolveMessages(localeArgument(props.settings.locale)))
+  const [liveItems, setLiveItems] = createSignal<readonly ProgressGroupPayload[]>([])
+
+  createEffect(() => {
+    if (props.overrideItems !== undefined) return
+    // 同步读取 sessionID 让 SolidJS 追踪会话切换并重新拉取该会话的分组进度。
+    const currentSessionID = props.sessionID
+    const rpc = contextRpc(props.context.client)
+    const loc = rpcLocation(props.context)
+    let cancelled = false
+
+    const latestOrder = new Map<string, { readonly seq: number; readonly updatedAt: number; readonly active: boolean }>()
+    const lastReceivedAt = new Map<string, number>()
+
+    const isStaleUpdate = (item: ProgressGroupPayload): boolean => {
+      const seen = latestOrder.get(item.id)
+      if (seen === undefined) return false
+      if (item.seq !== undefined && seen.seq > 0) {
+        if (item.seq < seen.seq) return true
+        if (item.seq === seen.seq && item.active && !seen.active) return true
+        return false
+      }
+      if (item.updatedAt < seen.updatedAt) return true
+      if (item.updatedAt === seen.updatedAt && item.active && !seen.active) return true
+      return false
+    }
+
+    const applyItem = (item: ProgressGroupPayload): void => {
+      if (item.sessionID !== undefined && item.sessionID !== currentSessionID) return
+      if (isStaleUpdate(item)) return
+      latestOrder.set(item.id, {
+        seq: item.seq ?? 0,
+        updatedAt: item.updatedAt,
+        active: item.active,
+      })
+      if (item.active) {
+        lastReceivedAt.set(item.id, Date.now())
+      } else {
+        lastReceivedAt.delete(item.id)
+      }
+      setLiveItems((prev) => {
+        const rest = prev.filter((entry) => entry.id !== item.id)
+        return item.active ? [...rest, item] : rest
+      })
+    }
+
+    const sweepTimer = setInterval(() => {
+      const now = Date.now()
+      const expired = new Set<string>()
+      for (const [id, receivedAt] of lastReceivedAt.entries()) {
+        if (now - receivedAt > MIGRATION_STALE_TTL_MS) {
+          expired.add(id)
+          lastReceivedAt.delete(id)
+        }
+      }
+      if (expired.size > 0) {
+        setLiveItems((prev) => prev.filter((entry) => !expired.has(entry.id)))
+      }
+    }, 15_000)
+
+    const off = rpc.events.on("groupProgress", (event) => {
+      applyItem(event.data)
+    })
+
+    void rpc.groupProgressGet({}, loc)
+      .then((res) => {
+        if (cancelled) return
+        for (const item of res.items) {
+          applyItem(item)
+        }
+      })
+      .catch(() => undefined)
+
+    onCleanup(() => {
+      cancelled = true
+      clearInterval(sweepTimer)
+      off()
+    })
+  })
+
+  const items = createMemo(() => {
+    const raw = props.overrideItems !== undefined ? props.overrideItems() : liveItems()
+    return raw.filter((item) => item.active && (item.sessionID === undefined || item.sessionID === props.sessionID))
+  })
+
+  const grouped = createMemo(() => {
+    const byGroup = new Map<ProgressGroupKind, ProgressGroupPayload[]>()
+    for (const item of items()) {
+      const list = byGroup.get(item.group) ?? []
+      list.push(item)
+      byGroup.set(item.group, list)
+    }
+    return [...byGroup.entries()]
+  })
+
+  const cells = createMemo(() => computeBarCells(props.context.renderer.width))
+
+  return (
+    <Show when={props.settings.enabled && props.settings.showBackgroundProgress && grouped().length > 0}>
+      <box width="100%" flexDirection="column" gap={0}>
+        <For each={grouped()}>
+          {([group, groupItems]) => (
+            <box width="100%" flexDirection="column">
+              <text fg={theme.text.muted}>
+                <b>{
+                  group === "compaction"
+                    ? copy().progress.groups.compaction
+                    : group === "indexing"
+                      ? copy().progress.groups.indexing
+                      : group === "model"
+                        ? copy().progress.groups.model
+                        : group === "migration"
+                          ? copy().progress.groups.migration
+                          : copy().progress.groups.search
+                }</b>
+              </text>
+              <For each={groupItems}>
+                {(item) => (
+                  <RainbowBarView
+                    title={item.label}
+                    badge={item.badge}
+                    ratio={item.ratio}
+                    cells={cells()}
+                    mutedColor={theme.text.muted}
+                    titleColor={theme.text.feedback.info.base}
+                    maxHeaderWidth={maxHeaderWidth(props.context.renderer.width)}
+                  />
+                )}
+              </For>
+            </box>
+          )}
+        </For>
+      </box>
     </Show>
   )
 }

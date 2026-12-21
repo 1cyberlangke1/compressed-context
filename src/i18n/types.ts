@@ -106,6 +106,13 @@ export interface Messages {
     readonly compacting: string
     readonly rawSource: string
     readonly migrating: string
+    readonly groups: {
+      readonly compaction: string
+      readonly indexing: string
+      readonly model: string
+      readonly migration: string
+      readonly search: string
+    }
     readonly migrationDialogTitle: string
     readonly migrationDialogBody: (total: number) => string
     readonly migrationDialogOk: string
@@ -160,11 +167,16 @@ export interface Messages {
     readonly autoCompress: string
     readonly enableCompressTool: string
     readonly enableSearchContextTool: string
+    readonly searchSemanticEnabled: string
+    readonly searchDefaultSort: string
+    readonly searchSortNewest: string
+    readonly searchSortRelevance: string
     readonly showTimeline: string
     readonly showBlockTokens: string
     readonly showCacheChart: string
     readonly showCacheLog: string
     readonly showCompactionProgress: string
+    readonly showBackgroundProgress: string
     readonly showSummaries: string
     readonly categories: {
       readonly compression: string

@@ -93,6 +93,23 @@ export interface MigrationProgressPayload {
   readonly done: boolean
 }
 
+/** 统一分组侧边进度条的任务分组类别。 */
+export type ProgressGroupKind = "compaction" | "indexing" | "model" | "migration" | "search"
+
+/** 统一分组实时进度项负载（服务端 → TUI）。 */
+export interface ProgressGroupPayload {
+  readonly id: string
+  readonly group: ProgressGroupKind
+  readonly label: string
+  readonly badge: string
+  readonly ratio: number
+  readonly active: boolean
+  readonly startedAt: number
+  readonly updatedAt: number
+  readonly seq?: number
+  readonly sessionID?: string
+}
+
 const EmptyObjectJson = {
   type: "object",
   properties: {},
@@ -164,6 +181,33 @@ const MigrationProgressGetOutputJson = {
   additionalProperties: false,
 } as const
 
+const ProgressGroupJson = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    group: { type: "string", enum: ["compaction", "indexing", "model", "migration", "search"] },
+    label: { type: "string" },
+    badge: { type: "string" },
+    ratio: { type: "number", minimum: 0, maximum: 1 },
+    active: { type: "boolean" },
+    startedAt: { type: "number" },
+    updatedAt: { type: "number" },
+    seq: { type: "number" },
+    sessionID: { type: "string" },
+  },
+  required: ["id", "group", "label", "badge", "ratio", "active", "startedAt", "updatedAt"],
+  additionalProperties: false,
+} as const
+
+const GroupProgressGetOutputJson = {
+  type: "object",
+  properties: {
+    items: { type: "array", items: ProgressGroupJson },
+  },
+  required: ["items"],
+  additionalProperties: false,
+} as const
+
 /** 原生压缩写配置：TUI 只传路径，jsonc-parser 留在服务端。 */
 const NativeCompactionDisableInputJson = {
   type: "object",
@@ -187,6 +231,7 @@ export const ContextRpc: Rpc.PortableDefinition = {
     cacheDropBodiesGet: { input: CacheDropBodiesInputJson, output: CacheDropBodiesOutputJson },
     compactionProgressGet: { input: SessionInputJson, output: CompactionProgressGetOutputJson },
     migrationProgressGet: { input: EmptyObjectJson, output: MigrationProgressGetOutputJson },
+    groupProgressGet: { input: EmptyObjectJson, output: GroupProgressGetOutputJson },
     nativeCompactionDisable: {
       input: NativeCompactionDisableInputJson,
       output: OkJson,
@@ -196,6 +241,7 @@ export const ContextRpc: Rpc.PortableDefinition = {
     settingsUpdated: { schema: SettingsOutputJson },
     compactionProgress: { schema: CompactionProgressJson },
     migrationProgress: { schema: MigrationProgressJson },
+    groupProgress: { schema: ProgressGroupJson },
   },
 }
 
@@ -256,6 +302,10 @@ export interface ContextRpcClient {
     input: Record<string, never>,
     options?: RpcCallOptions,
   ): Promise<{ readonly progress?: MigrationProgressPayload }>
+  groupProgressGet(
+    input: Record<string, never>,
+    options?: RpcCallOptions,
+  ): Promise<{ readonly items: readonly ProgressGroupPayload[] }>
   nativeCompactionDisable(input: { readonly path: string }, options?: RpcCallOptions): Promise<OkResult>
   readonly events: {
     on(
@@ -269,6 +319,10 @@ export interface ContextRpcClient {
     on(
       name: "migrationProgress",
       handler: (event: { readonly data: MigrationProgressPayload }) => void,
+    ): () => void
+    on(
+      name: "groupProgress",
+      handler: (event: { readonly data: ProgressGroupPayload }) => void,
     ): () => void
   }
 }

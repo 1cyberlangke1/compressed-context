@@ -24,6 +24,8 @@ export const SIDEBAR_PRIORITY = {
   COMPACTION_PROGRESS: 12,
   /** 历史索引迁移进度条（迁移时显示）。 */
   MIGRATION_PROGRESS: 15,
+  /** 统一分组后台进度条（模型下载、索引构建等耗时任务显示）。 */
+  BACKGROUND_PROGRESS: 16,
   /** 目标面板（toolkit）。 */
   GOAL: 20,
   /** 模型设置面板（compressed-context）。 */

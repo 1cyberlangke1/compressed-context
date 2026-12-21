@@ -382,6 +382,7 @@ describe("注册表穷举对账", () => {
       "context-panel",
       "compaction-progress-panel",
       "migration-progress-panel",
+      "grouped-progress-panel",
       "model-panel",
       "cache-panel",
       "summary-panel",

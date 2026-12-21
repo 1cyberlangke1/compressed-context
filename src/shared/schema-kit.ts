@@ -101,6 +101,12 @@ export const SETTINGS_SPEC = {
   enableSearchContextTool: defineBooleanSetting("enableSearchContextTool", {
     defaultValue: true, server: true, action: "enableSearchContextTool", group: "compression",
   }),
+  searchSemanticEnabled: defineBooleanSetting("searchSemanticEnabled", {
+    defaultValue: false, server: true, action: "searchSemanticEnabled", group: "compression",
+  }),
+  searchDefaultSort: defineEnumSetting("searchDefaultSort", ["newest", "relevance"] as const, {
+    defaultValue: "newest", server: true, action: "searchDefaultSort", group: "compression",
+  }),
   showTimeline: defineBooleanSetting("showTimeline", {
     defaultValue: false, server: true, action: "showTimeline", group: "summary",
   }),
@@ -148,6 +154,9 @@ export const SETTINGS_SPEC = {
   }),
   showCompactionProgress: defineBooleanSetting("showCompactionProgress", {
     defaultValue: true, action: "showCompactionProgress", group: "panel",
+  }),
+  showBackgroundProgress: defineBooleanSetting("showBackgroundProgress", {
+    defaultValue: true, action: "showBackgroundProgress", group: "panel",
   }),
   showSummaries: defineBooleanSetting("showSummaries", {
     defaultValue: true, action: "showSummaries", group: "panel",

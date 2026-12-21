@@ -141,6 +141,23 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
     }),
     enableCompressTool: toggleRow("enableCompressTool", copy.settings.enableCompressTool, "enableCompressTool"),
     enableSearchContextTool: toggleRow("enableSearchContextTool", copy.settings.enableSearchContextTool, "enableSearchContextTool"),
+    searchSemanticEnabled: toggleRow("searchSemanticEnabled", copy.settings.searchSemanticEnabled, "searchSemanticEnabled", {
+      indent: 1,
+      dimmed: !settings.enableSearchContextTool,
+    }),
+    searchDefaultSort: {
+      kind: "segment",
+      id: "searchDefaultSort",
+      label: copy.settings.searchDefaultSort,
+      indent: 1,
+      dimmed: !settings.enableSearchContextTool,
+      value: settings.searchDefaultSort,
+      options: [
+        { value: "newest", label: copy.settings.searchSortNewest },
+        { value: "relevance", label: copy.settings.searchSortRelevance },
+      ],
+      onChange: (next) => updateSettings((draft) => { draft.searchDefaultSort = next === "relevance" ? "relevance" : "newest" }),
+    },
     decompressInlineMax: stepperRow({
       id: "decompressInlineMax",
       label: copy.settings.decompressInlineMax,
@@ -226,6 +243,7 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
     showBlockTokens: toggleRow("showBlockTokens", copy.settings.showBlockTokens, "showBlockTokens"),
     show: toggleRow("show", copy.settings.show, "enabled"),
     showCompactionProgress: toggleRow("showCompactionProgress", copy.settings.showCompactionProgress, "showCompactionProgress", { indent: 1, dimmed: !settings.enabled }),
+    showBackgroundProgress: toggleRow("showBackgroundProgress", copy.settings.showBackgroundProgress, "showBackgroundProgress", { indent: 1, dimmed: !settings.enabled }),
     showSummaries: toggleRow("showSummaries", copy.settings.showSummaries, "showSummaries", { indent: 1, dimmed: !settings.enabled }),
     showCacheChart: toggleRow("showCacheChart", copy.settings.showCacheChart, "showCacheChart", { indent: 1, dimmed: !settings.enabled }),
     showCacheLog: toggleRow("showCacheLog", copy.settings.showCacheLog, "showCacheLog", { indent: 1, dimmed: !settings.enabled }),
@@ -280,6 +298,8 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
         { kind: "header", id: "header-tools", label: copy.settings.toolsHeader },
         rowByAction.enableCompressTool,
         rowByAction.enableSearchContextTool,
+        rowByAction.searchSemanticEnabled,
+        rowByAction.searchDefaultSort,
         rowByAction.decompressInlineMax,
         rowByAction.decompressTempCap,
         rowByAction.decompressTempMaxAgeHours,
@@ -304,6 +324,7 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
       rows: [
         rowByAction.show,
         rowByAction.showCompactionProgress,
+        rowByAction.showBackgroundProgress,
         rowByAction.showSummaries,
         rowByAction.showCacheChart,
         rowByAction.showCacheLog,
