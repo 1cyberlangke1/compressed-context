@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
+import { pathToFileURL } from "node:url"
 import { afterEach, describe, expect, it } from "vitest"
 
 import { saveCacheHistory, loadCacheHistoryLight } from "../src/compression/cache-history-io.ts"
@@ -368,7 +369,7 @@ describe("Round-5 regressions (RED -> GREEN)", () => {
   })
 
   it("P2 #24 displayColumn uses Bun.stringWidth accurately for ASCII and CJK", () => {
-    const helperUrl = resolve("scripts/lib/real-tui-e2e.mjs")
+    const helperUrl = pathToFileURL(resolve("scripts/lib/real-tui-e2e.mjs")).href
     const out = execFileSync(
       "bun",
       [

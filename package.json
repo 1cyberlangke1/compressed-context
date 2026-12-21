@@ -57,7 +57,7 @@
     "build:tui": "bun scripts/build-tui.mjs",
     "bench": "bun scripts/bench.ts --assert",
     "prepack": "bun run sync:version && bun run build:tui",
-    "test": "vitest run",
+    "test": "bun ./node_modules/vitest/vitest.mjs run",
     "test:changed": "vitest run --changed --passWithNoTests",
     "test:tui": "cd tui-test && bun test",
     "test:e2e:nudge": "bun scripts/e2e-nudge.mjs",
