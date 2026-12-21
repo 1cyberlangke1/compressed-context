@@ -44,11 +44,22 @@ export function parseJsonSafe(text: string): unknown {
  * 输出：优先按 JSON 解析，失败再按 Markdown 原文解析。
  * 预期：模型无视格式要求直接回 JSON 时，不把原始 JSON 当成摘要正文。
  */
+function looksLikeJsonObject(text: string): boolean {
+  const cleaned = text
+    .trim()
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/, "")
+    .trim()
+  return cleaned.startsWith("{") && cleaned.endsWith("}")
+}
+
 export function decodeMarkdownSummary(text: string): Summary | undefined {
-  const parsed = parseJsonSafe(text)
-  if (parsed !== undefined) {
-    const fromJson = toSummary(parsed, "markdown")
-    if (fromJson !== undefined) return fromJson
+  if (looksLikeJsonObject(text)) {
+    const parsed = parseJsonSafe(text)
+    if (parsed !== undefined) {
+      const fromJson = toSummary(parsed, "markdown")
+      if (fromJson !== undefined) return fromJson
+    }
   }
   return toSummary(text, "markdown")
 }
@@ -68,9 +79,13 @@ export function splitCandidate(value: unknown): { readonly candidate: unknown; r
  *       两种形状都解析失败才返回 undefined。
  */
 export function splitMarkdownCandidate(text: string): { readonly candidate: unknown; readonly summary: unknown } | undefined {
-  const match = /^\s*(?:#{1,6}\s*)?(?:\*\*)?candidate(?:\*\*)?\s*[:：]\s*(\d+)\s*$/im.exec(text)
+  const cleaned = text
+    .trim()
+    .replace(/^```(?:markdown|md)?\s*\r?\n/i, "")
+    .replace(/\r?\n```$/, "")
+  const match = /^\s*(?:#{1,6}\s*)?(?:\*\*)?candidate(?:\*\*)?\s*[:：]\s*(\d+)[ \t]*(?:\r?\n|$)/i.exec(cleaned)
   if (match !== null) {
-    return { candidate: Number(match[1]), summary: text.replace(match[0], "").trim() }
+    return { candidate: Number(match[1]), summary: cleaned.slice(match[0].length).trim() }
   }
-  return splitCandidate(parseJsonSafe(text))
+  return looksLikeJsonObject(text) ? splitCandidate(parseJsonSafe(text)) : undefined
 }

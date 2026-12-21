@@ -10,7 +10,7 @@ export function appendBlockUnique(blocks: readonly Block[], next: Block): readon
   return blocks.map((block, current) => (current === index ? next : block))
 }
 
-function carryCounters(state: State): Partial<State> {
+export function carryCounters(state: State): Partial<State> {
   return {
     ...(state.nudgeBaselineTokens === undefined ? {} : { nudgeBaselineTokens: state.nudgeBaselineTokens }),
     ...(state.nudgeAnchorTokens === undefined ? {} : { nudgeAnchorTokens: state.nudgeAnchorTokens }),

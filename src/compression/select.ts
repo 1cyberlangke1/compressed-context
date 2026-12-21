@@ -1,54 +1,15 @@
-import { CHECKPOINT_PREFIX, stringify, toolInput, toolResult, toolResultText } from "../shared/parts.ts"
+import { CHECKPOINT_PREFIX } from "../shared/parts.ts"
+import type {
+  ContentPartLike,
+  MediaSourceLike,
+  MessageLike as SharedMessageLike,
+} from "../shared/tokens-types.ts"
 
-/** 媒体 source 的最小结构；bytes/base64 可落盘，url/ref 只保留引用。 */
-export interface MediaSourceLike {
-  readonly type: string
-  readonly data?: string | Uint8Array | undefined
-  readonly mediaType?: string | undefined
-  readonly url?: string | undefined
-  readonly provider?: string | undefined
-  readonly id?: string | undefined
-  readonly expiresAt?: number | undefined
-}
+export type { ContentPartLike, MediaSourceLike }
 
-/** 单条内容 part 的最小结构，避免绑定 @opencode/ai 的具体类。 */
-export interface ContentPartLike {
-  readonly type: string
-  readonly text?: string | null | undefined
-  readonly name?: string | undefined
-  readonly input?: unknown
-  readonly result?: unknown
-  readonly state?:
-    | {
-        readonly input?: unknown
-        readonly content?: unknown
-        readonly output?: unknown
-      }
-    | undefined
-  readonly filename?: string | undefined
-  readonly media?:
-    | {
-        readonly source?: MediaSourceLike | undefined
-        readonly mediaType?: string | undefined
-        readonly info?:
-          | {
-              readonly width?: number | undefined
-              readonly height?: number | undefined
-              readonly durationSeconds?: number | undefined
-            }
-          | undefined
-        readonly providerMetadata?: unknown
-      }
-    | undefined
-}
-
-/** 单条消息的最小结构。 */
-export interface MessageLike {
-  readonly id?: string | undefined
+/** 单条消息的最小结构（select.ts 侧要求 role 必填）。 */
+export interface MessageLike extends SharedMessageLike {
   readonly role: string
-  readonly content: readonly ContentPartLike[]
-  /** v2 用户消息把正文放在 text，而不是 content 数组。 */
-  readonly text?: string | null | undefined
 }
 
 /** 输入：消息；输出：纯文本（只拼 text part）。 */
@@ -130,23 +91,3 @@ export function messageRange(
   return { fromId: first.id, toId: last.id }
 }
 
-/** 输入：消息列表；输出：所有 text part 的总字符数。 */
-export function textChars(messages: readonly MessageLike[]): number {
-  let total = 0
-  for (const message of messages) {
-    if (typeof message.text === "string") total += message.text.length
-    const content: readonly ContentPartLike[] = Array.isArray(message.content)
-      ? message.content
-      : []
-    for (const part of content) {
-      if (part.type === "text") {
-        total += (part.text ?? "").length
-        continue
-      }
-      if (part.type === "tool" || part.type === "tool-call" || part.type === "tool-result") {
-        total += `${stringify(toolInput(part))}${toolResultText(toolResult(part))}`.length
-      }
-    }
-  }
-  return total
-}

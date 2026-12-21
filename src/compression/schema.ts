@@ -61,14 +61,8 @@ export function isBabelSummary(summary: Summary): summary is BabelSummary {
  *
  * 预期：JSON 模式在归一化时要求 goal；Markdown 模式要求 markdown。
  */
-export const SummaryInput = Schema.Struct({
-  format: Schema.optional(
-    Schema.Union([Schema.Literal("json"), Schema.Literal("markdown"), Schema.Literal("babel")]),
-  ),
-  markdown: Schema.optional(Schema.String),
-  babel: Schema.optional(Schema.String),
+const OptionalJsonSummaryFields = {
   title: Schema.optional(Schema.String),
-  goal: Schema.optional(Schema.String),
   constraints: Schema.optional(Schema.Array(Schema.String)),
   decisions: Schema.optional(Schema.Array(Schema.String)),
   progress: Schema.optional(
@@ -81,6 +75,16 @@ export const SummaryInput = Schema.Struct({
   open_items: Schema.optional(Schema.Array(Schema.String)),
   files: Schema.optional(Schema.Array(Schema.String)),
   facts: Schema.optional(Schema.Array(Schema.String)),
+}
+
+export const SummaryInput = Schema.Struct({
+  format: Schema.optional(
+    Schema.Union([Schema.Literal("json"), Schema.Literal("markdown"), Schema.Literal("babel")]),
+  ),
+  markdown: Schema.optional(Schema.String),
+  babel: Schema.optional(Schema.String),
+  goal: Schema.optional(Schema.String),
+  ...OptionalJsonSummaryFields,
 })
 
 export type SummaryInput = Schema.Schema.Type<typeof SummaryInput>
@@ -92,19 +96,7 @@ export type SummaryInput = Schema.Schema.Type<typeof SummaryInput>
  */
 const JsonSummaryInput = Schema.Struct({
   goal: Schema.String,
-  title: Schema.optional(Schema.String),
-  constraints: Schema.optional(Schema.Array(Schema.String)),
-  decisions: Schema.optional(Schema.Array(Schema.String)),
-  progress: Schema.optional(
-    Schema.Struct({
-      completed: Schema.optional(Schema.Array(Schema.String)),
-      active: Schema.optional(Schema.Array(Schema.String)),
-      blocked: Schema.optional(Schema.Array(Schema.String)),
-    }),
-  ),
-  open_items: Schema.optional(Schema.Array(Schema.String)),
-  files: Schema.optional(Schema.Array(Schema.String)),
-  facts: Schema.optional(Schema.Array(Schema.String)),
+  ...OptionalJsonSummaryFields,
 })
 
 /** Markdown 模式的模型输入：正文必填；title 可选，传了就省掉从首行提取。 */
@@ -128,4 +120,15 @@ export function summaryInputFor(format: SummaryFormat) {
   if (format === "markdown") return MarkdownSummaryInput
   if (format === "babel") return BabelSummaryInput
   return JsonSummaryInput
+}
+
+/** 工具输出共用的诊断可选字段。 */
+export const DIAGNOSTIC_OUTPUT_FIELDS = {
+  error: Schema.optional(Schema.String),
+  code: Schema.optional(Schema.String),
+  at: Schema.optional(Schema.String),
+  expected: Schema.optional(Schema.String),
+  got: Schema.optional(Schema.String),
+  excerpt: Schema.optional(Schema.String),
+  fix: Schema.optional(Schema.String),
 }

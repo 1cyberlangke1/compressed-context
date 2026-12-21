@@ -7,29 +7,13 @@ import {
   applyScaleTokens,
   computeScaleUpdate,
   exactScaleKey,
+  flushAllScaleFeedback,
   loadEffectiveScale,
   modelScaleKey,
   recordScaleFeedback,
   type ScaleState,
 } from "../src/compression/estimate-scale.ts"
-import type { StorageLike } from "../src/compression/state.ts"
-
-/** 内存 storage：键值对，行为与插件 ctx.storage 一致。 */
-function memoryStorage(): StorageLike & { readonly values: Map<string, unknown> } {
-  const values = new Map<string, unknown>()
-  return {
-    values,
-    get: (key) => Promise.resolve(values.get(key) as never),
-    set: (key, value) => {
-      values.set(key, value)
-      return Promise.resolve()
-    },
-    remove: (key) => {
-      values.delete(key)
-      return Promise.resolve()
-    },
-  }
-}
+import { createMemoryStorage as memoryStorage } from "./helpers.ts"
 
 let seq = 0
 /** 每个用例用独立模型 id：避免 storage key 撞车。 */
@@ -144,4 +128,64 @@ describe("estimate-scale 全局与供应商层", () => {
   })
 })
 
+describe("estimate-scale 写盘合并与稳态跳过", () => {
+  it("稳态抖动 (< 0.005) 跳过写盘，默认 1x 无变化不落盘", async () => {
+    const storage = memoryStorage()
+    const model = freshModel()
+    let sets = 0
+    const origSet = storage.set.bind(storage)
+    storage.set = async (key, value) => {
+      sets += 1
+      await origSet(key, value)
+    }
 
+    // 真实值小于估算，倍率保持 1：无持久化记录时也不写盘。
+    await recordScaleFeedback(storage, model, { baseTokens: 10_000, realTokens: 9_000 })
+    expect(sets).toBe(0)
+
+    // 先抬升到 1.5x（上升尖峰立即落盘）。
+    await recordScaleFeedback(storage, model, { baseTokens: 10_000, realTokens: 15_000 })
+    expect(sets).toBe(1)
+
+    // 观察到 1.499x：decay 后 1.499 (|diff|=0.001 < 0.005)，跳过写盘。
+    await recordScaleFeedback(storage, model, { baseTokens: 10_000, realTokens: 14_990 })
+    await flushAllScaleFeedback(storage)
+    expect(sets).toBe(1)
+  })
+
+  it("向下衰减先更新内存缓存，flushAllScaleFeedback 后才落盘", async () => {
+    const storage = memoryStorage()
+    const model = freshModel()
+    await recordScaleFeedback(storage, model, { baseTokens: 10_000, realTokens: 15_000 })
+    const key = modelScaleKey(model)
+    expect((storage.values.get(key) as ScaleState).factor).toBeCloseTo(1.5, 8)
+
+    // 向下衰减：内存立即生效，磁盘暂保持旧值。
+    const decayed = await recordScaleFeedback(storage, model, { baseTokens: 10_000, realTokens: 10_000 })
+    expect(decayed).toBeCloseTo(1 + 0.5 * SCALE_DECAY, 8)
+    expect((await loadEffectiveScale(storage, model)).factor).toBeCloseTo(decayed ?? 0, 8)
+    expect((storage.values.get(key) as ScaleState).factor).toBeCloseTo(1.5, 8)
+
+    // 显式 flush 后落盘。
+    await flushAllScaleFeedback(storage)
+    expect((storage.values.get(key) as ScaleState).factor).toBeCloseTo(decayed ?? 0, 8)
+  })
+
+  it("多步微小衰减累积超过 0.005 后仍会在 flush 时落盘（不发生累积漂移漏写）", async () => {
+    const storage = memoryStorage()
+    const model = freshModel()
+    await recordScaleFeedback(storage, model, { baseTokens: 10_000, realTokens: 15_000 })
+    const key = modelScaleKey(model)
+
+    // 连续多步每次变化 < 0.005，但相对已落盘值 1.500 累积超过 0.005。
+    await recordScaleFeedback(storage, model, { baseTokens: 10_000, realTokens: 14_700 })
+    await recordScaleFeedback(storage, model, { baseTokens: 10_000, realTokens: 14_700 })
+    await recordScaleFeedback(storage, model, { baseTokens: 10_000, realTokens: 14_700 })
+    const expected = (await loadEffectiveScale(storage, model)).factor
+    expect(1.5 - expected).toBeGreaterThanOrEqual(0.005)
+    expect((storage.values.get(key) as ScaleState).factor).toBeCloseTo(1.5, 8)
+
+    await flushAllScaleFeedback(storage)
+    expect((storage.values.get(key) as ScaleState).factor).toBeCloseTo(expected, 8)
+  })
+})

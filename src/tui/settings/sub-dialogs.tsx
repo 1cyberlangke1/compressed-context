@@ -42,6 +42,7 @@ export interface UnifiedSelectOptions<V extends string = string> {
   readonly emptyText?: string
   readonly hint?: string
   readonly placeholder?: string
+  readonly locale?: string | undefined
 }
 
 export interface UnifiedConfirmOptions {
@@ -51,6 +52,7 @@ export interface UnifiedConfirmOptions {
   readonly cancelLabel?: string
   readonly danger?: boolean
   readonly hint?: string
+  readonly locale?: string | undefined
 }
 
 export interface UnifiedAlertOptions {
@@ -58,6 +60,7 @@ export interface UnifiedAlertOptions {
   readonly message: string
   readonly okLabel?: string
   readonly hint?: string
+  readonly locale?: string | undefined
 }
 
 export interface UnifiedProgressHandle {
@@ -235,6 +238,7 @@ export function showUnifiedSelect<V extends string>(
         </DialogShell>
       )
     },
+    options.locale,
   )
 }
 
@@ -307,6 +311,7 @@ export function showUnifiedConfirm(
         </DialogShell>
       )
     },
+    options.locale,
   )
 }
 
@@ -360,6 +365,7 @@ export function showUnifiedAlert(
         </DialogShell>
       )
     },
+    options.locale,
   )
 }
 

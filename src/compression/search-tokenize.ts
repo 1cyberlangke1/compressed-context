@@ -52,7 +52,7 @@ export function tokenizeForSearch(text: string): string[] {
 }
 
 /** 32 位整数 popcount（SWAR，纯 JS 零查表，极快）。 */
-export function popcount32(x: number): number {
+function popcount32(x: number): number {
   let v = x | 0
   v -= (v >>> 1) & 0x55555555
   v = (v & 0x33333333) + ((v >>> 2) & 0x33333333)

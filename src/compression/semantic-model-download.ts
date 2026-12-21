@@ -14,7 +14,6 @@ import { randomUUID } from "node:crypto"
 import {
   closeSync,
   createWriteStream,
-  existsSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -32,7 +31,7 @@ import { withGroupProgress } from "./progress.ts"
 
 export const BLINK_MODEL_ID = "minishlab/blink-multilingual-64M-int8"
 
-export const DEFAULT_HF_ENDPOINTS: readonly string[] = [
+const DEFAULT_HF_ENDPOINTS: readonly string[] = [
   "https://huggingface.co",
   "https://hf-mirror.com",
 ]
@@ -65,7 +64,7 @@ export interface ModelDownloadOptions {
   readonly skipProbe?: boolean
 }
 
-export interface ModelDownloadResult {
+interface ModelDownloadResult {
   readonly ok: boolean
   readonly modelDir: string
   readonly endpoint?: string
@@ -74,23 +73,28 @@ export interface ModelDownloadResult {
   readonly error?: string
 }
 
-/** 默认模型缓存目录：独立存放，全平台与 Termux 通用。 */
-export function defaultSemanticModelDir(): string {
-  const env = process.env["OPENCODE_COMPRESSED_CONTEXT_MODEL_DIR"]?.trim()
-  if (env !== undefined && env.length > 0) return env
+/** 跨平台应用数据目录路径解析（优先 XDG_DATA_HOME，其次 HOME/.local/share，最后 tmpdir）。 */
+export function resolveDataPath(...segments: string[]): string {
   const xdg = process.env["XDG_DATA_HOME"]?.trim()
   if (xdg !== undefined && xdg.length > 0) {
-    return join(xdg, "opencode", "compressed-context", "models", "blink-multilingual-64M-int8")
+    return join(xdg, "opencode", "compressed-context", ...segments)
   }
   try {
     const home = homedir().trim()
     if (home.length > 0 && home !== "/") {
-      return join(home, ".local", "share", "opencode", "compressed-context", "models", "blink-multilingual-64M-int8")
+      return join(home, ".local", "share", "opencode", "compressed-context", ...segments)
     }
   } catch {
     // Termux/容器无 HOME 时退回临时目录
   }
-  return join(tmpdir(), "opencode", "compressed-context", "models", "blink-multilingual-64M-int8")
+  return join(tmpdir(), "opencode", "compressed-context", ...segments)
+}
+
+/** 默认模型缓存目录：独立存放，全平台与 Termux 通用。 */
+export function defaultSemanticModelDir(): string {
+  const env = process.env["OPENCODE_COMPRESSED_CONTEXT_MODEL_DIR"]?.trim()
+  if (env !== undefined && env.length > 0) return env
+  return resolveDataPath("models", "blink-multilingual-64M-int8")
 }
 
 /** 严格校验并归一化 HuggingFace 镜像地址（仅允许无凭据、无查询串的 http/https URL）。 */
@@ -121,6 +125,14 @@ function fileDownloadUrl(endpoint: string, fileName: BlinkModelFileName): string
   return `${norm}/${BLINK_MODEL_ID}/resolve/main/${fileName}`
 }
 
+function unlinkQuietly(filePath: string): void {
+  try {
+    unlinkSync(filePath)
+  } catch {
+    // ignore
+  }
+}
+
 function safeFileSize(filePath: string): number {
   try {
     return statSync(filePath).size
@@ -138,23 +150,81 @@ async function cancelBodyQuietly(res: Response): Promise<void> {
 }
 
 /** 校验单个模型文件是否结构完整（防半截文件、恶意畸形 safetensors 或 HTML 错误页误落盘）。 */
+interface SafetensorsEmbeddingsHeader {
+  readonly vocabSize: number
+  readonly dim: number
+  readonly dataStart: number
+  readonly byteLength: number
+}
+
+export function parseSafetensorsHeaderLength(lenBuf: Buffer, totalSize: number): number | undefined {
+  if (totalSize < 16 || lenBuf.byteLength < 8) return undefined
+  const hdrLenBig = lenBuf.readBigUInt64LE(0)
+  if (hdrLenBig <= 0n || hdrLenBig > 16n * 1024n * 1024n) return undefined
+  const hdrLen = Number(hdrLenBig)
+  return 8 + hdrLen <= totalSize ? hdrLen : undefined
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+export function parseSafetensorsEmbeddingsHeader(
+  hdrBuf: Buffer,
+  hdrLen: number,
+  totalSize: number,
+): SafetensorsEmbeddingsHeader | undefined {
+  let hdr: unknown
+  try {
+    hdr = JSON.parse(hdrBuf.toString("utf8")) as unknown
+  } catch {
+    return undefined
+  }
+  if (!isPlainRecord(hdr)) return undefined
+  const emb = hdr["embeddings"]
+  if (!isPlainRecord(emb)) return undefined
+  const { dtype, shape, data_offsets } = emb
+  if (dtype !== "I8" || !Array.isArray(shape) || shape.length !== 2 || !Array.isArray(data_offsets) || data_offsets.length !== 2) {
+    return undefined
+  }
+  const [vocabSize, dim] = shape as unknown[]
+  const [dataStart, dataEnd] = data_offsets as unknown[]
+  if (
+    typeof vocabSize !== "number" ||
+    typeof dim !== "number" ||
+    typeof dataStart !== "number" ||
+    typeof dataEnd !== "number" ||
+    !Number.isSafeInteger(vocabSize) ||
+    !Number.isSafeInteger(dim) ||
+    !Number.isSafeInteger(dataStart) ||
+    !Number.isSafeInteger(dataEnd) ||
+    vocabSize <= 0 ||
+    dim <= 0 ||
+    dataStart < 0 ||
+    dataEnd <= dataStart
+  ) {
+    return undefined
+  }
+  const byteLength = dataEnd - dataStart
+  if (BigInt(vocabSize) * BigInt(dim) !== BigInt(byteLength) || 8 + hdrLen + dataEnd > totalSize) {
+    return undefined
+  }
+  return { vocabSize, dim, dataStart, byteLength }
+}
+
 export function verifyModelFile(fileName: BlinkModelFileName, filePath: string): boolean {
-  if (!existsSync(filePath)) return false
   const size = safeFileSize(filePath)
   if (size <= 0) return false
 
   try {
     if (fileName === "config.json") {
-      const parsed = JSON.parse(readFileSync(filePath, "utf8")) as unknown
-      return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+      return isPlainRecord(JSON.parse(readFileSync(filePath, "utf8")) as unknown)
     }
     if (fileName === "tokenizer.json") {
       const parsed = JSON.parse(readFileSync(filePath, "utf8")) as unknown
-      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return false
-      const model = (parsed as { readonly model?: unknown }).model
-      if (typeof model !== "object" || model === null || Array.isArray(model)) return false
-      const vocab = (model as { readonly vocab?: unknown }).vocab
-      return typeof vocab === "object" && vocab !== null && !Array.isArray(vocab)
+      if (!isPlainRecord(parsed)) return false
+      const model = parsed["model"]
+      return isPlainRecord(model) && isPlainRecord(model["vocab"])
     }
     // model.safetensors：只读前 8 字节 header 长度与 header JSON，不把 64MB 全部读入内存。
     if (size < 16) return false
@@ -162,47 +232,11 @@ export function verifyModelFile(fileName: BlinkModelFileName, filePath: string):
     try {
       const lenBuf = Buffer.alloc(8)
       if (readSync(fd, lenBuf, 0, 8, 0) < 8) return false
-      const hdrLenBig = lenBuf.readBigUInt64LE(0)
-      if (hdrLenBig <= 0n || hdrLenBig > 16n * 1024n * 1024n) return false
-      const hdrLen = Number(hdrLenBig)
-      if (8 + hdrLen > size) return false
+      const hdrLen = parseSafetensorsHeaderLength(lenBuf, size)
+      if (hdrLen === undefined) return false
       const hdrBuf = Buffer.alloc(hdrLen)
       if (readSync(fd, hdrBuf, 0, hdrLen, 8) < hdrLen) return false
-      const hdr = JSON.parse(hdrBuf.toString("utf8")) as unknown
-      if (typeof hdr !== "object" || hdr === null || Array.isArray(hdr)) return false
-      const emb = (hdr as { readonly embeddings?: unknown }).embeddings
-      if (typeof emb !== "object" || emb === null || Array.isArray(emb)) return false
-      const embObj = emb as {
-        readonly dtype?: unknown
-        readonly shape?: unknown
-        readonly data_offsets?: unknown
-      }
-      if (embObj.dtype !== "I8") return false
-      if (!Array.isArray(embObj.shape) || embObj.shape.length !== 2) return false
-      if (!Array.isArray(embObj.data_offsets) || embObj.data_offsets.length !== 2) return false
-      const rows = embObj.shape[0] as unknown
-      const dim = embObj.shape[1] as unknown
-      const start = embObj.data_offsets[0] as unknown
-      const end = embObj.data_offsets[1] as unknown
-      if (
-        typeof rows !== "number" ||
-        typeof dim !== "number" ||
-        typeof start !== "number" ||
-        typeof end !== "number"
-      ) {
-        return false
-      }
-      if (
-        !Number.isSafeInteger(rows) ||
-        !Number.isSafeInteger(dim) ||
-        !Number.isSafeInteger(start) ||
-        !Number.isSafeInteger(end)
-      ) {
-        return false
-      }
-      if (rows <= 0 || dim <= 0 || start < 0 || end <= start) return false
-      if (BigInt(rows) * BigInt(dim) !== BigInt(end - start)) return false
-      return 8 + hdrLen + end <= size
+      return parseSafetensorsEmbeddingsHeader(hdrBuf, hdrLen, size) !== undefined
     } finally {
       closeSync(fd)
     }
@@ -288,7 +322,7 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
-function acquireDownloadLock(modelDir: string): (() => void) | undefined {
+export function acquireDownloadLock(modelDir: string): (() => void) | undefined {
   mkdirSync(modelDir, { recursive: true, mode: 0o700 })
   const lockPath = join(modelDir, DOWNLOAD_LOCK_NAME)
   const token = randomUUID()
@@ -306,27 +340,82 @@ function acquireDownloadLock(modelDir: string): (() => void) | undefined {
     }
   }
   if (!tryCreate()) {
-    try {
-      const raw = JSON.parse(readFileSync(lockPath, "utf8")) as {
-        readonly pid?: unknown
-        readonly at?: unknown
-      }
-      const pid = typeof raw.pid === "number" ? raw.pid : 0
-      const at = typeof raw.at === "number" ? raw.at : 0
-      const stale = Date.now() - at > STALE_LOCK_MS || !isPidAlive(pid)
-      if (!stale) return undefined
-      unlinkSync(lockPath)
-    } catch {
-      // 文件刚创建正在写入时给予短宽限，避免误删并发写锁者的活跃锁。
+    const reclaimPath = `${lockPath}.reclaim`
+    const tryAcquireReclaim = (): boolean => {
       try {
-        const ageMs = Date.now() - statSync(lockPath).mtimeMs
-        if (ageMs < LOCK_PARSE_GRACE_MS) return undefined
-        unlinkSync(lockPath)
+        const fd = openSync(reclaimPath, "wx", 0o600)
+        try {
+          writeFileSync(fd, JSON.stringify({ pid: process.pid, at: Date.now(), token }))
+        } finally {
+          closeSync(fd)
+        }
+        return true
       } catch {
-        return undefined
+        return false
       }
     }
-    if (!tryCreate()) return undefined
+    const isStaleFile = (path: string): "stale" | "fresh" | "missing" => {
+      try {
+        const raw = JSON.parse(readFileSync(path, "utf8")) as {
+          readonly pid?: unknown
+          readonly at?: unknown
+        }
+        const pid = typeof raw.pid === "number" ? raw.pid : 0
+        const at = typeof raw.at === "number" ? raw.at : 0
+        return Date.now() - at > STALE_LOCK_MS || !isPidAlive(pid) ? "stale" : "fresh"
+      } catch {
+        try {
+          return Date.now() - statSync(path).mtimeMs >= LOCK_PARSE_GRACE_MS ? "stale" : "fresh"
+        } catch (error) {
+          return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "fresh"
+        }
+      }
+    }
+    const lockState = isStaleFile(lockPath)
+    if (lockState === "fresh") return undefined
+    if (lockState === "missing" && tryCreate()) {
+      return () => {
+        try {
+          const raw = JSON.parse(readFileSync(lockPath, "utf8")) as { readonly token?: unknown }
+          if (raw.token === token) unlinkSync(lockPath)
+        } catch {
+          // ignore
+        }
+      }
+    }
+    if (lockState === "missing") return undefined
+    let hasReclaim = tryAcquireReclaim()
+    if (!hasReclaim) {
+      try {
+        const reclaimState = isStaleFile(reclaimPath)
+        if (reclaimState === "stale") {
+          unlinkSync(reclaimPath)
+          hasReclaim = tryAcquireReclaim()
+        } else if (reclaimState === "missing") {
+          hasReclaim = tryAcquireReclaim()
+        }
+      } catch {
+        // ignore
+      }
+    }
+    if (!hasReclaim) return undefined
+    try {
+      if (isStaleFile(lockPath) === "stale") {
+        try {
+          unlinkSync(lockPath)
+        } catch {
+          // ignore if already removed
+        }
+      }
+      if (!tryCreate()) return undefined
+    } finally {
+      try {
+        const raw = JSON.parse(readFileSync(reclaimPath, "utf8")) as { readonly token?: unknown }
+        if (raw.token === token) unlinkSync(reclaimPath)
+      } catch {
+        // ignore
+      }
+    }
   }
   return () => {
     try {
@@ -374,11 +463,6 @@ function parseRangeAndTotal(res: Response, existingBytes: number): ParsedRangeIn
   return {}
 }
 
-function hasNonIdentityEncoding(res: Response): boolean {
-  const enc = res.headers.get("content-encoding")?.trim().toLowerCase()
-  return enc !== undefined && enc.length > 0 && enc !== "identity"
-}
-
 async function withStallAndAbort<T>(
   promise: Promise<T>,
   stallTimeoutMs: number,
@@ -421,21 +505,27 @@ async function withStallAndAbort<T>(
   })
 }
 
-async function waitForWriterDrain(
+async function waitForStreamEvent(
   writer: WriteStream,
-  stallTimeoutMs: number,
-  signal?: AbortSignal,
+  options: {
+    readonly okEvent: "drain" | "finish"
+    readonly closeRejects?: boolean
+    readonly stallTimeoutMs?: number
+    readonly signal?: AbortSignal
+    readonly beforeWait?: () => void
+  },
 ): Promise<void> {
-  if (signal?.aborted === true) throw new Error("Download aborted")
+  if (options.signal?.aborted === true) throw new Error("Download aborted")
   return new Promise<void>((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined
     const cleanup = (): void => {
-      clearTimeout(timer)
-      writer.off("drain", onDrain)
+      if (timer !== undefined) clearTimeout(timer)
+      writer.off(options.okEvent, onOk)
       writer.off("error", onError)
       writer.off("close", onClose)
-      signal?.removeEventListener("abort", onAbort)
+      options.signal?.removeEventListener("abort", onAbort)
     }
-    const onDrain = (): void => {
+    const onOk = (): void => {
       cleanup()
       resolve()
     }
@@ -445,21 +535,41 @@ async function waitForWriterDrain(
     }
     const onClose = (): void => {
       cleanup()
-      reject(new Error("Write stream closed unexpectedly"))
+      if (options.closeRejects === true) {
+        reject(new Error("Write stream closed unexpectedly"))
+      } else {
+        resolve()
+      }
     }
     const onAbort = (): void => {
       cleanup()
       reject(new Error("Download aborted"))
     }
-    const timer = setTimeout(() => {
-      cleanup()
-      reject(new Error(`Disk write stalled for ${stallTimeoutMs.toString()}ms`))
-    }, stallTimeoutMs)
-
-    writer.once("drain", onDrain)
+    if (options.stallTimeoutMs !== undefined) {
+      const timeoutMs = options.stallTimeoutMs
+      timer = setTimeout(() => {
+        cleanup()
+        reject(new Error(`Disk write stalled for ${timeoutMs.toString()}ms`))
+      }, timeoutMs)
+    }
+    writer.once(options.okEvent, onOk)
     writer.once("error", onError)
     writer.once("close", onClose)
-    signal?.addEventListener("abort", onAbort, { once: true })
+    options.signal?.addEventListener("abort", onAbort, { once: true })
+    options.beforeWait?.()
+  })
+}
+
+async function waitForWriterDrain(
+  writer: WriteStream,
+  stallTimeoutMs: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  await waitForStreamEvent(writer, {
+    okEvent: "drain",
+    closeRejects: true,
+    stallTimeoutMs,
+    ...(signal !== undefined ? { signal } : {}),
   })
 }
 
@@ -468,28 +578,12 @@ async function closeWriterSafely(writer: WriteStream, destroy: boolean): Promise
     writer.destroy()
     return
   }
-  await new Promise<void>((resolve, reject) => {
-    const cleanup = (): void => {
-      writer.off("finish", onFinish)
-      writer.off("error", onError)
-      writer.off("close", onClose)
-    }
-    const onFinish = (): void => {
-      cleanup()
-      resolve()
-    }
-    const onError = (err: Error): void => {
-      cleanup()
-      reject(err)
-    }
-    const onClose = (): void => {
-      cleanup()
-      resolve()
-    }
-    writer.once("finish", onFinish)
-    writer.once("error", onError)
-    writer.once("close", onClose)
-    writer.end()
+  if (writer.destroyed || writer.closed || writer.writableFinished) return
+  await waitForStreamEvent(writer, {
+    okEvent: "finish",
+    beforeWait: () => {
+      writer.end()
+    },
   })
 }
 
@@ -507,10 +601,6 @@ async function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
     }, ms)
     signal?.addEventListener("abort", onAbort, { once: true })
   })
-}
-
-function formatMb(bytes: number): string {
-  return (bytes / (1024 * 1024)).toFixed(1)
 }
 
 async function downloadSingleFile(params: {
@@ -539,7 +629,7 @@ async function downloadSingleFile(params: {
     const endpoint = params.endpoints[attempt % params.endpoints.length]
     if (endpoint === undefined) break
 
-    const existingBytes = existsSync(partPath) ? safeFileSize(partPath) : 0
+    const existingBytes = safeFileSize(partPath)
     const reqController = new AbortController()
     const onParentAbort = (): void => {
       reqController.abort()
@@ -569,11 +659,7 @@ async function downloadSingleFile(params: {
           params.onBytes(size, size, endpoint, 0)
           return { endpoint, size }
         }
-        try {
-          unlinkSync(partPath)
-        } catch {
-          // ignore
-        }
+        unlinkQuietly(partPath)
         lastError = new Error("HTTP 416 range mismatch, retrying from 0")
         continue
       }
@@ -587,15 +673,13 @@ async function downloadSingleFile(params: {
       let append = false
       if (res.status === 206) {
         // 严格校验 Content-Range 起始字节与现有 .part 长度一致且未启用压缩编码，防止错位拼接损坏文件。
-        if (existingBytes > 0 && rangeInfo.start === existingBytes && !hasNonIdentityEncoding(res)) {
+        const enc = res.headers.get("content-encoding")?.trim().toLowerCase()
+        const nonIdentity = enc !== undefined && enc.length > 0 && enc !== "identity"
+        if (existingBytes > 0 && rangeInfo.start === existingBytes && !nonIdentity) {
           append = true
         } else {
           await cancelBodyQuietly(res)
-          try {
-            unlinkSync(partPath)
-          } catch {
-            // ignore
-          }
+          unlinkQuietly(partPath)
           throw new Error("HTTP 206 Content-Range mismatch, resetting partial file")
         }
       }
@@ -613,6 +697,15 @@ async function downloadSingleFile(params: {
         const err = writeState.error
         if (err !== undefined) throw err
       }
+      const writeChunk = async (bytes: Uint8Array, fallbackTotal = false): Promise<void> => {
+        throwIfWriteError()
+        if (!writer.write(bytes)) {
+          await waitForWriterDrain(writer, params.stallTimeoutMs, params.signal)
+        }
+        throwIfWriteError()
+        written += bytes.byteLength
+        params.onBytes(written, fallbackTotal ? (totalBytes ?? written) : totalBytes, endpoint, bytes.byteLength)
+      }
 
       let failed = false
       try {
@@ -625,14 +718,7 @@ async function downloadSingleFile(params: {
               params.signal,
             ),
           )
-          throwIfWriteError()
-          const ok = writer.write(buf)
-          if (!ok) {
-            await waitForWriterDrain(writer, params.stallTimeoutMs, params.signal)
-          }
-          throwIfWriteError()
-          written += buf.byteLength
-          params.onBytes(written, totalBytes ?? written, endpoint, buf.byteLength)
+          await writeChunk(buf, true)
         } else {
           const reader = res.body.getReader()
           try {
@@ -648,16 +734,8 @@ async function downloadSingleFile(params: {
                 },
               )
               if (chunk.done) break
-              const value = chunk.value
-              if (value.byteLength === 0) continue
-              throwIfWriteError()
-              const canContinue = writer.write(value)
-              if (!canContinue) {
-                await waitForWriterDrain(writer, params.stallTimeoutMs, params.signal)
-              }
-              throwIfWriteError()
-              written += value.byteLength
-              params.onBytes(written, totalBytes, endpoint, value.byteLength)
+              if (chunk.value.byteLength === 0) continue
+              await writeChunk(chunk.value)
             }
           } finally {
             reader.releaseLock()
@@ -674,20 +752,12 @@ async function downloadSingleFile(params: {
       throwIfWriteError()
       if (totalBytes !== undefined && written !== totalBytes) {
         if (written > totalBytes) {
-          try {
-            unlinkSync(partPath)
-          } catch {
-            // ignore
-          }
+          unlinkQuietly(partPath)
         }
         throw new Error(`Incomplete download (${written.toString()}/${totalBytes.toString()} bytes)`)
       }
       if (!verifyModelFile(params.fileName, partPath)) {
-        try {
-          unlinkSync(partPath)
-        } catch {
-          // ignore
-        }
+        unlinkQuietly(partPath)
         throw new Error(`Corrupt file checksum/header for ${params.fileName}`)
       }
       renameSync(partPath, finalPath)
@@ -705,6 +775,7 @@ async function downloadSingleFile(params: {
         await sleepAbortable(delay, params.signal)
       }
     } finally {
+      clearTimeout(connectTimer)
       params.signal?.removeEventListener("abort", onParentAbort)
     }
   }
@@ -775,7 +846,7 @@ export async function ensureBlinkModelDownloaded(
             perFileTotal.set(f.name, sz)
           } else {
             const partPath = `${p}.part`
-            const partial = existsSync(partPath) ? safeFileSize(partPath) : 0
+            const partial = safeFileSize(partPath)
             perFileDownloaded.set(f.name, partial)
             perFileTotal.set(f.name, Math.max(f.approxBytes, partial))
           }
@@ -802,7 +873,7 @@ export async function ensureBlinkModelDownloaded(
           const speedText = speedMb >= 0.05 ? ` · ${speedMb.toFixed(1)} MB/s` : ""
           report(
             ratio,
-            `${formatMb(doneBytes)}/${formatMb(totalBytes)} MB${speedText}`,
+            `${(doneBytes / (1024 * 1024)).toFixed(1)}/${(totalBytes / (1024 * 1024)).toFixed(1)} MB${speedText}`,
             `blink-64M (${host})`,
           )
         }

@@ -14,9 +14,8 @@ import { readSessionSnapshot } from "../session-ownership.ts"
 import { loadServerSettings, type ServerSettings } from "../settings.ts"
 import { MAX_DISTILL_ROUNDS, type State } from "../state.ts"
 import { MAX_RETRY_ATTEMPTS } from "../state/transitions.ts"
+import { hasMinSourceChars } from "../nudge.ts"
 import type { ModelRefLike } from "../summarize.ts"
-import { buildTranscript } from "../transcript.ts"
-import { MIN_SOURCE_CHARS } from "../validate.ts"
 import { effectiveLimit, resolveLimit } from "../window-limit.ts"
 import {
   armMergePhase,
@@ -28,11 +27,9 @@ import {
 import { hasSinceCompaction } from "./history.ts"
 import { expireStalePendingStorage, recordCompressionFailure } from "./pending.ts"
 import {
-  cachedPromptTokens,
+  loadMeasuredPromptTokens,
   promptTokens,
-  promptTokensFrom,
   rememberPromptTokens,
-  type ContextMessage,
 } from "./prompt-tokens.ts"
 import { requestCompaction } from "./wait.ts"
 
@@ -124,32 +121,17 @@ export async function maybeAutoCompress(input: AutoInput): Promise<void> {
             estimateCategories({ system: input.system, tools: input.tools, messages: input.messages }),
           )
     // 真实 usage 缺失时才读一次历史；读到的消息同时供 hasSinceCompaction 复用。
-    let sessionMessages: readonly ContextMessage[] | undefined
-    let measured = cachedPromptTokens(input.ctx, input.sessionID)
-    if (measured === undefined) {
-      try {
-        sessionMessages = await input.ctx.session.context({ sessionID: input.sessionID })
-      } catch {
-        sessionMessages = undefined
-      }
-      if (sessionMessages !== undefined) {
-        measured = promptTokensFrom(sessionMessages)
-        if (measured !== undefined) {
-          rememberPromptTokens(input.ctx, input.sessionID, {
-            input: measured,
-            cache: { read: 0, write: 0 },
-          })
-        }
-      }
-    }
+    const { tokens: measured, messages: sessionMessages } = await loadMeasuredPromptTokens(
+      input.ctx,
+      input.sessionID,
+    )
     // 本轮请求已有本地估算（context 路径会附带锚定后的分类）时优先用它，避免用到上一轮旧 usage。
     const total = input.categories !== undefined ? estimated : (measured ?? estimated)
     const threshold = triggerTokens(settings, limit)
     if (threshold === undefined || total < threshold) return
     if (!(await hasSinceCompaction(input.ctx, input.sessionID, "user", sessionMessages))) return
     const eligible = eligibleMessages(input.messages)
-    if (eligible.length === 0) return
-    if (buildTranscript(eligible).length < MIN_SOURCE_CHARS) return
+    if (eligible.length === 0 || !hasMinSourceChars(eligible)) return
 
     await requestCompaction(input.ctx, input.sessionID)
   } catch (error) {

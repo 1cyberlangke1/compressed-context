@@ -281,6 +281,9 @@ export function requestPreview(body: string, segment = "request"): CacheDropRequ
 export function segmentTextOf(body: string, segment: string): string | undefined {
   const record = parseJsonObject(body)
   if (record === undefined) return undefined
+  if (Object.prototype.hasOwnProperty.call(record, segment)) {
+    return canonicalJson(record[segment])
+  }
   const match = /^(.*)\[(\d+)\]$/.exec(segment)
   const key = match === null ? segment : (match[1] ?? "")
   const index = match === null ? undefined : Number(match[2])

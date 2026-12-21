@@ -7,49 +7,16 @@
  */
 
 import type { Context } from "@opencode/plugin/tui/context"
-import { Show, type JSX } from "solid-js"
+import { createSignal, Show, type JSX } from "solid-js"
 
 import { resolveMessages } from "../../i18n/index.ts"
 import { CloseButton, fitSingleLine, StaticText } from "./ui-kit-primitives.tsx"
 
 export function resolveDialogWidth(context: Context): number {
-  return Math.max(44, Math.min(84, context.renderer.width - 4))
-}
-
-function DialogHeader(props: {
-  readonly context: Context
-  readonly title: string
-  readonly width: number
-  readonly onClose: () => void
-}) {
-  const theme = () => props.context.theme
-  return (
-    <box
-      flexDirection="row"
-      justifyContent="space-between"
-      width="100%"
-      height={1}
-      flexShrink={0}
-      paddingLeft={1}
-      paddingRight={1}
-      gap={2}
-    >
-      <StaticText fg={theme().text.base}>
-        <b>{fitSingleLine(props.title, Math.max(12, props.width - 10))}</b>
-      </StaticText>
-      <CloseButton theme={theme()} onClose={props.onClose} />
-    </box>
-  )
-}
-
-function DialogFooter(props: { readonly context: Context; readonly text: string }) {
-  return (
-    <box flexDirection="row" width="100%" flexShrink={0} minHeight={1} paddingLeft={1} paddingRight={1}>
-      <text fg={props.context.theme.text.muted} wrapMode="word" selectable={false}>
-        {props.text}
-      </text>
-    </box>
-  )
+  const raw = context.renderer.width
+  const effective = Number.isFinite(raw) && raw > 0 ? raw : 84
+  const margin = effective < 50 ? 2 : 4
+  return Math.max(24, Math.min(84, effective - margin))
 }
 
 export function DialogShell(props: {
@@ -60,12 +27,31 @@ export function DialogShell(props: {
   readonly footer?: string
   readonly children: JSX.Element
 }) {
+  const theme = () => props.context.theme
   return (
     <box flexDirection="column" gap={1} paddingLeft={1} paddingRight={1} paddingBottom={1} width="100%">
-      <DialogHeader context={props.context} title={props.title} width={props.width} onClose={props.onClose} />
+      <box
+        flexDirection="row"
+        justifyContent="space-between"
+        width="100%"
+        height={1}
+        flexShrink={0}
+        paddingLeft={1}
+        paddingRight={1}
+        gap={2}
+      >
+        <StaticText fg={theme().text.base}>
+          <b>{fitSingleLine(props.title, Math.max(12, props.width - 10))}</b>
+        </StaticText>
+        <CloseButton theme={theme()} onClose={props.onClose} />
+      </box>
       {props.children}
       <Show when={props.footer !== undefined}>
-        <DialogFooter context={props.context} text={props.footer ?? ""} />
+        <box flexDirection="row" width="100%" flexShrink={0} minHeight={1} paddingLeft={1} paddingRight={1}>
+          <text fg={theme().text.muted} wrapMode="word" selectable={false}>
+            {props.footer ?? ""}
+          </text>
+        </box>
       </Show>
     </box>
   )
@@ -109,22 +95,23 @@ export function runUnifiedDialog<T>(
     readonly dialogCopy: ReturnType<typeof resolveMessages>["dialog"]
     readonly km: ReturnType<typeof resolveMessages>["dialog"]["keymap"]
   }) => JSX.Element,
+  locale?: string,
 ): Promise<T> {
   return new Promise((resolve) => {
-    let settled = false
+    const [settled, setSettled] = createSignal(false)
     const finish = (value: T): void => {
-      if (settled) return
-      settled = true
+      if (settled()) return
+      setSettled(true)
       setTimeout(() => {
         if (clearOn(value)) context.ui.dialog.clear()
         resolve(value)
       }, 0)
     }
-    const dialogCopy = resolveMessages(undefined).dialog
+    const dialogCopy = resolveMessages(locale).dialog
     context.ui.dialog.show(() =>
       render({
         finish,
-        isSettled: () => settled,
+        isSettled: settled,
         theme: () => context.theme,
         width: () => resolveDialogWidth(context),
         dialogCopy,

@@ -9,25 +9,9 @@ import type { CacheDrop } from "../src/shared/cache-drops.ts"
 import { DEFAULT_SETTINGS, type Settings } from "../src/shared/settings.ts"
 import { DropsDialog } from "../src/tui/panel/drops-dialog.tsx"
 import { DropsSection } from "../src/tui/panel/drops.tsx"
+import { fakeTheme } from "./helpers.ts"
 
 const copy = resolveMessages("zh")
-
-/** 输入：无；输出：缓存突变组件需要的最小主题。 */
-function fakeTheme(): Context["theme"] {
-  return {
-    text: {
-      base: "#ffffff",
-      muted: "#888888",
-      feedback: {
-        success: { base: "#00ff00" },
-        warning: { base: "#ffff00" },
-        error: { base: "#ff0000" },
-        info: { base: "#00aaff" },
-      },
-    },
-    background: { raised: { high: "#222222" } },
-  } as unknown as Context["theme"]
-}
 
 /** 输入：id + 跌幅 + 报文差异；输出：一条缓存突变记录。 */
 function drop(id: string, dropPp: number, before: string, after: string, withBreak = true): CacheDrop {

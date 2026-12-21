@@ -85,6 +85,8 @@ export async function registerSettingsRpc(
   const directory = ctx.location.directory
   const configFiles = resolveConfigFiles(directory, undefined)
   const selfSaveRef: { mark?: (filePath: string) => void } = {}
+  let disposed = false
+  const isDisposed = (): boolean => disposed
   /** 同一会话同一时刻只跑一次后台补写，避免 TUI 反复刷新叠加历史重建。 */
   const backfills = new Set<string>()
 
@@ -92,7 +94,7 @@ export async function registerSettingsRpc(
     settingsGet: async (input) => {
       const layers = readLayers(input)
       const settings = await loadSettings(ctx, layers)
-      const requested = (input as { readonly sessionID?: unknown }).sessionID
+      const requested = typeof input === "object" && input !== null ? (input as { readonly sessionID?: unknown }).sessionID : undefined
       const sessionID = typeof requested === "string" && requested.length > 0 ? requested : undefined
       // 优先返回当前会话模型自己的窗口；拿不到再退回最近一次解析值。
       // 没有 sessionID 时只读全局值——这是设置面板在会话创建前的行为。
@@ -115,7 +117,7 @@ export async function registerSettingsRpc(
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : String(error) }
       }
-      if (options?.onSaved !== undefined) await options.onSaved(parsed)
+      if (!isDisposed() && options?.onSaved !== undefined) await options.onSaved(parsed)
       return { ok: true }
     },
     statsGet: async (input) => {
@@ -212,12 +214,15 @@ export async function registerSettingsRpc(
     },
     cacheHistoryGet: async (input) => {
       const sessionID = (input as { readonly sessionID: string }).sessionID
+      if (!(await checkSessionOwnership(ctx, sessionID)).owned) {
+        return { samples: [], drops: [] }
+      }
       const history = await loadCacheHistoryLight(ctx.storage, sessionID)
       // 旧格式在后台完整拆表；TUI 只读轻量键，绝不为打开面板同步解析 300MB 级对象。
       const migrating =
         history.samples.length === 0 && scheduleLegacyMigration(ctx.storage, sessionID)
       // 没有历史时后台补写一次，不阻塞本次 RPC；后续刷新即可看到。
-      if (history.samples.length === 0 && !backfills.has(sessionID)) {
+      if (!isDisposed() && history.samples.length === 0 && !backfills.has(sessionID)) {
         backfills.add(sessionID)
         void recordCacheHistory(ctx, sessionID).finally(() => {
           backfills.delete(sessionID)
@@ -231,6 +236,7 @@ export async function registerSettingsRpc(
     },
     cacheDropBodiesGet: async (input) => {
       const request = input as { readonly sessionID: string; readonly messageID: string }
+      if (!(await checkSessionOwnership(ctx, request.sessionID)).owned) return {}
       const bodies = await loadCacheDropBodies(ctx.storage, request.sessionID, request.messageID)
       return bodies ?? {}
     },
@@ -254,14 +260,18 @@ export async function registerSettingsRpc(
   const watcher = watchConfigFiles({
     files: configFiles,
     onChange: async () => {
+      if (isDisposed()) return
       clearConfigCache()
       try {
         const settings = await loadSettings(ctx)
+        if (isDisposed()) return
         const parsed = parseServerSettings(settings)
         if (parsed !== undefined && options?.onSaved !== undefined) {
           await options.onSaved(parsed)
         }
+        if (isDisposed()) return
         const resolvedWindow = await readStoredWindow(ctx)
+        if (isDisposed()) return
         void rpcEvents
           .emit("settingsUpdated", {
             ...settings,
@@ -289,6 +299,7 @@ export async function registerSettingsRpc(
 
   return {
     dispose: async () => {
+      disposed = true
       offCompactionProgress()
       offMigrationProgress()
       offGroupProgress()

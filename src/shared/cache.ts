@@ -6,7 +6,7 @@
  * 本模块只放纯函数：采样、追加、校验、排序，方便单测。
  */
 
-import { cacheDropsEqual, parseCacheDrops, type CacheDrop } from "./cache-drops.ts"
+import { parseCacheDrops, type CacheDrop } from "./cache-drops.ts"
 
 /** 每个会话一份，key 里带 sessionID，父/子会话互不影响。 */
 const CACHE_HISTORY_PREFIX = "cache:history:"
@@ -45,8 +45,8 @@ const EMPTY_CACHE_HISTORY: CacheHistory = { v: 2, samples: [], drops: [] }
  * 预期：不四舍五入；99.999% 显示 99.99，不会变成 100.00。
  */
 export function hitRatePercent(input: number, cached: number): number {
-  if (input <= 0) return 0
-  return Math.floor(Math.min(1, cached / input) * 10_000) / 100
+  if (!Number.isFinite(input) || !Number.isFinite(cached) || input <= 0 || cached <= 0) return 0
+  return Math.floor((Math.min(input, cached) * 10_000) / input) / 100
 }
 
 /** 输入：命中率；输出：固定两位小数的百分比文本（不含 `%`）。 */
@@ -197,11 +197,6 @@ function parseSampleArray(value: unknown): CacheSample[] {
     samples.push({ messageID, at, input, output, cached, hitRate: hitRatePercent(input, cached) })
   }
   return samples
-}
-
-/** 输入：两条历史；输出：样本与突变记录是否完全一致；用于避免无变化的重复写盘。 */
-export function cacheHistoryEquals(left: CacheHistory, right: CacheHistory): boolean {
-  return samplesEqual(left.samples, right.samples) && cacheDropsEqual(left.drops, right.drops)
 }
 
 /** 输入：两组样本；输出：是否逐条一致（含 hitRate，便于发现重算差异）。 */

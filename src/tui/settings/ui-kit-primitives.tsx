@@ -8,7 +8,7 @@
 
 import type { Context } from "@opencode/plugin/tui/context"
 import type { MouseEvent, TextareaRenderable } from "@opentui/core"
-import { createSignal, Show, type JSX } from "solid-js"
+import { createSignal, onCleanup, Show, type JSX } from "solid-js"
 
 import { charDisplayWidth, displayWidth, truncateDisplay } from "../../shared/display-width.ts"
 
@@ -105,6 +105,15 @@ export function FocusTextarea(props: {
   readonly onRef?: (el: TextareaRenderable) => void
 }) {
   let node: TextareaRenderable | undefined
+  let focusTimer: ReturnType<typeof setTimeout> | undefined
+  let disposed = false
+  onCleanup(() => {
+    disposed = true
+    if (focusTimer !== undefined) {
+      clearTimeout(focusTimer)
+      focusTimer = undefined
+    }
+  })
   return (
     <textarea
       height={1}
@@ -120,7 +129,11 @@ export function FocusTextarea(props: {
       ref={(el: TextareaRenderable) => {
         node = el
         props.onRef?.(el)
-        setTimeout(() => { if (!el.isDestroyed) el.focus() }, 1)
+        if (focusTimer !== undefined) clearTimeout(focusTimer)
+        focusTimer = setTimeout(() => {
+          focusTimer = undefined
+          if (!disposed && !el.isDestroyed) el.focus()
+        }, 1)
       }}
     />
   )
@@ -177,58 +190,37 @@ export function CloseButton(props: {
 }) {
   const [hovered, setHovered] = createSignal(false)
   return (
-    <StaticText
-      fg={hovered() ? props.theme.text.feedback.error.base : props.theme.text.muted}
-      onHover={setHovered}
-      onClick={(event) => {
-        event.stopPropagation()
-        props.onClose()
-      }}
-    >
-      {props.label ?? "esc"}
-    </StaticText>
+    <box flexShrink={0}>
+      <StaticText
+        fg={hovered() ? props.theme.text.feedback.error.base : props.theme.text.muted}
+        onHover={setHovered}
+        onClick={(event) => {
+          event.stopPropagation()
+          props.onClose()
+        }}
+      >
+        {props.label ?? "esc"}
+      </StaticText>
+    </box>
   )
 }
 
-export type HoverButtonAccent = "info" | "success" | "warning" | "danger"
-
-/** 统一悬浮变色交互按钮：默认背景可选、悬浮/激活自动高亮并带颜色语义。 */
+/** 统一悬浮变色交互按钮：悬浮自动高亮（success 语义色）并加粗。 */
 export function HoverButton(props: {
   readonly theme: Context["theme"]
   readonly label: string
-  readonly active?: boolean
-  readonly accent?: HoverButtonAccent
-  readonly bold?: boolean
-  readonly boldOnHover?: boolean
-  readonly paddingX?: number
-  readonly idleBg?: Context["theme"]["background"]["base"] | string
   readonly onPress: () => void
 }) {
   const [hovered, setHovered] = createSignal(false)
-  const accentFg = () => {
-    const fb = props.theme.text.feedback
-    if (props.accent === "success") return fb.success.base
-    if (props.accent === "warning") return fb.warning.base
-    if (props.accent === "danger") return fb.error.base
-    return fb.info.base
-  }
-  const fg = () => {
-    if (hovered()) return accentFg()
-    if (props.active === true) return props.theme.text.base
-    return props.theme.text.muted
-  }
+  const fg = () =>
+    hovered() ? props.theme.text.feedback.success.base : props.theme.text.muted
   const bg = () =>
-    hovered() || props.active === true
-      ? props.theme.background.raised.high
-      : (props.idleBg ?? props.theme.background.base)
-  const isBold = () =>
-    props.bold === true || (props.boldOnHover === true && hovered())
-  const px = () => props.paddingX ?? 1
+    hovered() ? props.theme.background.raised.high : props.theme.background.base
   return (
     <box
       flexShrink={0}
-      paddingLeft={px()}
-      paddingRight={px()}
+      paddingLeft={1}
+      paddingRight={1}
       backgroundColor={bg()}
       onMouseOver={() => { setHovered(true) }}
       onMouseOut={() => { setHovered(false) }}
@@ -237,13 +229,13 @@ export function HoverButton(props: {
         props.onPress()
       }}
     >
-      <StaticText fg={fg()}>{isBold() ? <b>{props.label}</b> : props.label}</StaticText>
+      <StaticText fg={fg()}>{hovered() ? <b>{props.label}</b> : props.label}</StaticText>
     </box>
   )
 }
 
 /**
- * 统一风格搜索栏（`▍ ⌕` 图标 + 自动聚焦单行输入框 + 可选计数/附属控件）。
+ * 统一风格搜索栏（`▍ ⌕` 图标 + 自动聚焦单行输入框 + 可选计数）。
  * 供 `showUnifiedSelect`、`SettingsPickerOverlay` 与后续弹窗复用，保证全插件搜索框外观与交互一致。
  */
 export function SearchBar(props: {
@@ -253,14 +245,12 @@ export function SearchBar(props: {
   readonly onChange: (text: string) => void
   readonly countText?: string
   readonly countEmpty?: boolean
-  readonly rightExtra?: JSX.Element
-  readonly width?: number | `${number}%` | "auto"
 }) {
   return (
     <box
       flexDirection="row"
       alignItems="center"
-      width={props.width ?? "100%"}
+      width="100%"
       height={1}
       paddingRight={1}
       gap={1}
@@ -278,7 +268,6 @@ export function SearchBar(props: {
           onChange={props.onChange}
         />
       </box>
-      <Show when={props.rightExtra !== undefined}>{props.rightExtra}</Show>
       <Show when={props.countText !== undefined}>
         <StaticText
           fg={props.countEmpty === true ? props.theme.text.feedback.warning.base : props.theme.text.muted}
@@ -286,6 +275,27 @@ export function SearchBar(props: {
           {props.countText ?? ""}
         </StaticText>
       </Show>
+    </box>
+  )
+}
+
+/** 侧边栏统一可折叠分区标题行（箭头 + 加粗标题 + 可选右侧附加元素）。 */
+export function SectionHeader(props: {
+  readonly theme: Context["theme"]
+  readonly title: string
+  readonly expanded: boolean
+  readonly onToggle: () => void
+  readonly suffix?: JSX.Element
+}) {
+  return (
+    <box flexDirection="row" height={1} onMouseDown={props.onToggle}>
+      <box flexDirection="row" gap={1}>
+        <text fg={props.theme.text.base}>{props.expanded ? "▼" : "▶"}</text>
+        <text fg={props.theme.text.base}>
+          <b>{props.title}</b>
+        </text>
+        {props.suffix}
+      </box>
     </box>
   )
 }

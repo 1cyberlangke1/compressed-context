@@ -18,7 +18,7 @@ const REQUIRED = [
   "dist/tui.js",
 ]
 
-const npmArgs = ["pack", "--dry-run", "--json"]
+const npmArgs = ["pack", "--dry-run", "--json", "--ignore-scripts"]
 // Windows 上 npm 是 .cmd，execFileSync 不能直接 spawn；交给 cmd.exe。
 const raw =
   process.platform === "win32"

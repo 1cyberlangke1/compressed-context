@@ -2,13 +2,10 @@ import type { DialogSelectOption } from "@opencode/plugin/tui/context"
 
 import type { Messages } from "../../i18n/index.ts"
 import { formatTokens } from "../../shared/format.ts"
-import { effectiveWindow } from "../../shared/model-summary.ts"
 import {
   resolveForModel,
-  triggerTokens,
   type ModelIdentity,
   type ModelOverride,
-  type ModelOverrideField,
   type ScopedSettings,
   type Settings,
 } from "../../shared/settings.ts"
@@ -22,16 +19,9 @@ export interface ModelEntry {
 }
 
 /** 选择器的值就是配置里的键：`provider/id` 或单独的 `id`。 */
-export interface PickerValue {
+interface PickerValue {
   readonly key: string
 }
-
-/** 编辑屏可执行的动作。 */
-export type OverrideAction =
-  | { readonly kind: "field"; readonly field: ModelOverrideField }
-  | { readonly kind: "resetAll" }
-  | { readonly kind: "delete" }
-  | { readonly kind: "back" }
 
 /** 输入：模型身份；输出：配置键。预期：`providerID/modelID`。 */
 export function modelKey(model: ModelIdentity): string {
@@ -118,93 +108,6 @@ export function buildPickerOptions(input: {
   return ordered
 }
 
-/** 输入：查询串 + 选项；输出：命中的选项。预期：标题与 footer 都不区分大小写匹配。 */
-export function filterPicker(
-  query: string,
-  options: readonly DialogSelectOption<PickerValue>[],
-): readonly DialogSelectOption<PickerValue>[] {
-  const needle = query.trim().toLowerCase()
-  if (needle.length === 0) return options
-  return options.filter((option) => {
-    const haystack = `${option.title} ${option.footer ?? ""} ${option.description ?? ""}`.toLowerCase()
-    return haystack.includes(needle)
-  })
-}
-
-/**
- * 输入：全局设置 + 覆盖 + 窗口 + 文案。
- * 输出：编辑屏的五行字段信息。
- * 预期：每行都给出「继承/已设」与实际值，并折算成当前模型的 token 数。
- */
-export function buildFieldRows(input: {
-  readonly settings: Settings
-  readonly key: string
-  readonly window: number | undefined
-  readonly copy: Messages
-}): readonly {
-  readonly field: ModelOverrideField
-  readonly label: string
-  readonly overridden: boolean
-  readonly value: string
-  readonly preview: string
-}[] {
-  const { settings, key, window, copy } = input
-  const override = settings.models[key] ?? {}
-  const scoped = resolveScoped(settings, key)
-  const limit = effectiveWindow(scoped, window)
-  const threshold = triggerTokens(scoped, limit)
-  const fields: readonly (readonly [ModelOverrideField, string])[] = [
-    ["contextLimit", copy.settings.limit],
-    ["triggerPercent", copy.settings.threshold],
-    ["nudgeGrowthTokens", copy.settings.nudgeGrowth],
-    ["summaryBlockPercent", copy.settings.summaryBlockPercent],
-    ["summaryTotalPercent", copy.settings.summaryTotalPercent],
-    ["recentT1Blocks", copy.settings.recentT1Blocks],
-  ]
-  return fields.map(([field, label]) => ({
-    field,
-    label,
-    overridden: override[field] !== undefined,
-    value: formatFieldValue(field, scoped[field], copy),
-    preview: formatPreview(field, limit, threshold, scoped, window, copy),
-  }))
-}
-
-/** 输入：字段 + 值 + 文案；输出：展示文本。 */
-function formatFieldValue(field: ModelOverrideField, value: unknown, copy: Messages): string {
-  if (field === "contextLimit") {
-    return typeof value === "number" ? formatTokens(value) : copy.settings.limitAuto
-  }
-  if (field === "nudgeGrowthTokens") {
-    return typeof value === "number" && value > 0 ? formatTokens(value) : copy.settings.off
-  }
-  if (field === "recentT1Blocks") {
-    return typeof value === "number" ? value.toString() : "—"
-  }
-  return typeof value === "number" ? `${value.toString()}%` : "—"
-}
-
-/** 输入：字段 + 窗口 + 阈值 + 设置；输出：折算说明。 */
-function formatPreview(
-  field: ModelOverrideField,
-  limit: number | undefined,
-  threshold: number | undefined,
-  settings: ScopedSettings,
-  native: number | undefined,
-  copy: Messages,
-): string {
-  if (field === "contextLimit") {
-    // 值那一列已经是绝对 token，这里只说明原生窗口，避免重复显示同一个数。
-    if (settings.contextLimit === "auto" || native === undefined) return ""
-    return copy.modelPanel.windowNative(formatTokens(native))
-  }
-  if (field === "triggerPercent") return threshold === undefined ? "" : formatTokens(threshold)
-  if (field === "nudgeGrowthTokens" || field === "recentT1Blocks" || limit === undefined) return ""
-  const pct =
-    field === "summaryBlockPercent" ? settings.summaryBlockPercent : settings.summaryTotalPercent
-  return `≈ ${formatTokens(Math.round((limit * pct) / 100))}`
-}
-
 function splitExactKey(key: string): readonly [string, string] | undefined {
   const slash = key.indexOf("/")
   return slash >= 0 ? [key.slice(0, slash), key.slice(slash + 1)] : undefined
@@ -220,30 +123,6 @@ export function resolveScoped(settings: Settings, key: string): ScopedSettings {
   return exact !== undefined
     ? resolveForModel(settings, { providerID: exact[0], id: exact[1] })
     : resolveForModel(settings, { providerID: "", id: key })
-}
-
-/**
- * 输入：字段行 + 文案。
- * 输出：编辑屏选项。
- * 预期：5 个字段 + 重置全部 / 删除 / 返回；footer 显示「继承 x」或「已设 x」并带折算值。
- */
-export function buildEditorOptions(input: {
-  readonly rows: ReturnType<typeof buildFieldRows>
-  readonly copy: Messages
-}): readonly DialogSelectOption<OverrideAction>[] {
-  const { rows, copy } = input
-  const fields = rows.map<DialogSelectOption<OverrideAction>>((row) => ({
-    title: row.label,
-    value: { kind: "field", field: row.field },
-    footer: `${row.overridden ? copy.settings.overrideSet(row.value) : copy.settings.overrideInherited(row.value)}${
-      row.preview.length > 0 ? `  ${row.preview}` : ""
-    }`,
-  }))
-  return [
-    ...fields,
-    { title: copy.settings.overrideResetAll, value: { kind: "resetAll" } },
-    { title: copy.settings.overrideDelete, value: { kind: "delete" } },
-  ]
 }
 
 /** 输入：设置 + 条目；输出：当前模型键；预期：找不到时 undefined。 */

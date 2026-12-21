@@ -1,11 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import {
+  acquireCompactionLock,
   endCompaction,
   endCompactionRequest,
   isCompactionInFlight,
-  markCompactionInFlight,
-  tryBeginCompaction,
   tryBeginCompactionRequest,
 } from "../src/compression/inflight.ts"
 
@@ -21,38 +20,27 @@ function freshID(prefix: string): string {
 }
 
 describe("compaction 互斥", () => {
-  it("tryBeginCompaction 抢占后，其它调用被拒绝，end 后释放", () => {
+  it("acquireCompactionLock 抢占后，其它调用被拒绝，end 后释放", () => {
     const sessionID = freshID("begin")
-    expect(tryBeginCompaction(sessionID)).toBe(true)
-    expect(tryBeginCompaction(sessionID)).toBe(false)
+    expect(acquireCompactionLock(sessionID)).toBeDefined()
+    expect(acquireCompactionLock(sessionID)).toBeUndefined()
     expect(isCompactionInFlight(sessionID)).toBe(true)
 
     endCompaction(sessionID)
     expect(isCompactionInFlight(sessionID)).toBe(false)
-    expect(tryBeginCompaction(sessionID)).toBe(true)
+    expect(acquireCompactionLock(sessionID)).toBeDefined()
     endCompaction(sessionID)
-  })
-
-  it("markCompactionInFlight 深度归零才真正清除", () => {
-    const sessionID = freshID("depth")
-    markCompactionInFlight(sessionID, true)
-    markCompactionInFlight(sessionID, true)
-    markCompactionInFlight(sessionID, false)
-    expect(isCompactionInFlight(sessionID)).toBe(true)
-
-    markCompactionInFlight(sessionID, false)
-    expect(isCompactionInFlight(sessionID)).toBe(false)
   })
 
   it("超过 TTL 的 running 条目被视为崩溃残留并自动失效", () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date("2026-01-01T00:00:00Z"))
     const sessionID = freshID("ttl-running")
-    expect(tryBeginCompaction(sessionID)).toBe(true)
+    expect(acquireCompactionLock(sessionID)).toBeDefined()
 
     vi.setSystemTime(new Date("2026-01-01T00:31:00Z"))
     expect(isCompactionInFlight(sessionID)).toBe(false)
-    expect(tryBeginCompaction(sessionID)).toBe(true)
+    expect(acquireCompactionLock(sessionID)).toBeDefined()
     endCompaction(sessionID)
   })
 
@@ -71,7 +59,7 @@ describe("compaction 互斥", () => {
 
   it("正在压缩时拒绝发起请求", () => {
     const sessionID = freshID("inflight-request")
-    expect(tryBeginCompaction(sessionID)).toBe(true)
+    expect(acquireCompactionLock(sessionID)).toBeDefined()
     expect(tryBeginCompactionRequest(sessionID)).toBe(false)
     endCompaction(sessionID)
   })

@@ -1,6 +1,6 @@
 import type { Plugin } from "@opencode/plugin"
 
-import { createKernel, defineFeature } from "../../core/kernel.ts"
+import { defineFeature } from "../../core/kernel.ts"
 
 export type CompactionEventType = "ended" | "failed"
 
@@ -17,7 +17,6 @@ const SESSION_EVENT_TYPES = [
   "session.compaction.failed",
   "session.revert.committed",
   "session.usage.updated",
-  "session.idle",
   "session.execution.succeeded",
   "session.moved",
   "session.model.selected",
@@ -35,11 +34,8 @@ export const sessionEventsFeature = defineFeature({
   events: SESSION_EVENT_TYPES,
 })
 
-const sessionEventsKernel = createKernel([sessionEventsFeature])
-
-/** 已处理事件类型：从特征派生，类型仍收窄为声明元组。 */
-export const HANDLED_EVENT_TYPES: typeof SESSION_EVENT_TYPES =
-  sessionEventsKernel.handledEventTypes as typeof SESSION_EVENT_TYPES
+/** 已处理事件类型：直接复用声明元组，避免模块加载时构造临时内核。 */
+export const HANDLED_EVENT_TYPES: typeof SESSION_EVENT_TYPES = SESSION_EVENT_TYPES
 
 /** 输入：无（类型派生）。输出：`HANDLED_EVENT_TYPES` 的元素联合类型。 */
 export type HandledEventType = (typeof HANDLED_EVENT_TYPES)[number]
@@ -67,9 +63,10 @@ export type EventSubscribeOptions = NonNullable<Parameters<Plugin.Context["event
 }
 
 export interface SessionEventOptions {
-  readonly onSessionIdle?: (sessionID: string) => void
+  readonly onSessionIdle?: (sessionID: string) => void | Promise<void>
   readonly onSessionDeleted?: (sessionID: string) => void
-  readonly onCompactionEnded?: (sessionID: string) => void
+  readonly onSessionMoved?: (sessionID: string) => void | Promise<void>
+  readonly onCompactionEnded?: (sessionID: string) => void | Promise<void>
   readonly onStepEnded?: (input: {
     readonly sessionID: string
     readonly messageID: string

@@ -1,3 +1,4 @@
+import { weakMapEntry } from "../shared/bounded.ts"
 import { sessionChains, withSessionLock } from "./session-lock.ts"
 import type { StorageLike } from "./state.ts"
 
@@ -113,33 +114,135 @@ export function applyScaleTokens(total: number, factor: number): number {
   return Math.ceil(total * clamped)
 }
 
-/** 输入：storage + 模型；输出：生效倍率与来源层。预期：精确层 > 全局层 > 默认 1。 */
+/** 稳态变化阈值：倍率变动小于该值且已有持久化记录时跳过写盘。 */
+const SCALE_WRITE_EPSILON = 0.005
+/** 向下衰减写盘合并延迟；毫秒。定时器 unref，不阻止进程退出。 */
+const SCALE_FLUSH_DELAY_MS = 30_000
+
+interface CachedScaleEntry {
+  state: ScaleState
+  /** 最近一次已落盘的倍率；未落盘过时 undefined。 */
+  persistedFactor: number | undefined
+  /** Exact lock key used by recordScaleFeedback (avoids `/` splitting mismatch). */
+  lockKey?: string
+}
+
+interface PendingScaleWrites {
+  readonly dirty: Set<string>
+  timer: ReturnType<typeof setTimeout> | undefined
+}
+
+const scaleCache = new WeakMap<StorageLike, Map<string, CachedScaleEntry>>()
+const pendingScaleWrites = new WeakMap<StorageLike, PendingScaleWrites>()
+
+function cacheFor(storage: StorageLike): Map<string, CachedScaleEntry> {
+  return weakMapEntry(scaleCache, storage, () => new Map())
+}
+
+function pendingFor(storage: StorageLike): PendingScaleWrites {
+  return weakMapEntry(pendingScaleWrites, storage, () => ({ dirty: new Set<string>(), timer: undefined }))
+}
+
+function scheduleScaleFlush(storage: StorageLike, pending: PendingScaleWrites): void {
+  if (pending.timer !== undefined) return
+  pending.timer = setTimeout(() => {
+    pending.timer = undefined
+    void flushAllScaleFeedback(storage)
+  }, SCALE_FLUSH_DELAY_MS)
+  pending.timer.unref()
+}
+
+/** 输入：storage + 模型；输出：生效倍率与来源层。预期：优先读进程内实时缓存，精确层 > 全局层 > 默认 1。 */
 export async function loadEffectiveScale(
   storage: StorageLike,
   model: ModelIdentityLike,
 ): Promise<EffectiveScale> {
+  const cache = cacheFor(storage)
+  const exactKey = exactScaleKey(model)
+  const cachedExact = cache.get(exactKey)
+  if (cachedExact !== undefined) {
+    return { factor: cachedExact.state.factor, scope: "exact", state: cachedExact.state }
+  }
+  const sharedKey = modelScaleKey(model)
   try {
-    const exact = parseScaleState(await storage.get(exactScaleKey(model)))
+    const exact = parseScaleState(await storage.get(exactKey))
     if (exact !== undefined) {
+      cache.set(exactKey, { state: exact, persistedFactor: exact.factor })
       return { factor: exact.factor, scope: "exact", state: exact }
     }
-    const shared = parseScaleState(await storage.get(modelScaleKey(model)))
+    const cachedShared = cache.get(sharedKey)
+    if (cachedShared !== undefined) {
+      return { factor: cachedShared.state.factor, scope: "model", state: cachedShared.state }
+    }
+    const shared = parseScaleState(await storage.get(sharedKey))
     if (shared !== undefined) {
+      cache.set(sharedKey, { state: shared, persistedFactor: shared.factor })
       return { factor: shared.factor, scope: "model", state: shared }
     }
   } catch {
     // storage 读取失败时回落到默认 1，不影响主请求。
+    const cachedShared = cache.get(sharedKey)
+    if (cachedShared !== undefined) {
+      return { factor: cachedShared.state.factor, scope: "model", state: cachedShared.state }
+    }
   }
   return { factor: SCALE_FACTOR_MIN, scope: "default" }
 }
 
 const chains = sessionChains(Symbol.for("compressed-context.estimate-scale-chains"))
 
+function scaleLockKeyFromStorageKey(key: string): string {
+  if (key.startsWith(SCALE_MODEL_PREFIX)) return key.slice(SCALE_MODEL_PREFIX.length)
+  if (key.startsWith(SCALE_EXACT_PREFIX)) {
+    const rest = key.slice(SCALE_EXACT_PREFIX.length)
+    const slash = rest.indexOf("/")
+    if (slash >= 0) return normalizeScaleModelName(rest.slice(slash + 1))
+    return normalizeScaleModelName(rest)
+  }
+  return key
+}
+
+/** 输入：storage；输出：无；预期：把所有待写盘的倍率状态立即落盘。 */
+export async function flushAllScaleFeedback(storage: StorageLike): Promise<void> {
+  const pending = pendingScaleWrites.get(storage)
+  if (pending === undefined) return
+  if (pending.timer !== undefined) {
+    clearTimeout(pending.timer)
+    pending.timer = undefined
+  }
+  if (pending.dirty.size === 0) return
+  const cache = scaleCache.get(storage)
+  const keys = [...pending.dirty]
+  await Promise.all(
+    keys.map(async (key) => {
+      const lockKey = cache?.get(key)?.lockKey ?? scaleLockKeyFromStorageKey(key)
+      await withSessionLock(chains, lockKey, async () => {
+        if (!pending.dirty.has(key)) return
+        const entry = cache?.get(key)
+        if (entry === undefined) {
+          pending.dirty.delete(key)
+          return
+        }
+        const snapshot = entry.state
+        try {
+          await storage.set(key, snapshot as unknown as never)
+          if (entry.state === snapshot) {
+            entry.persistedFactor = snapshot.factor
+            pending.dirty.delete(key)
+          }
+        } catch {
+          // 写盘失败保留 dirty 标记，下次 flush 再试。
+        }
+      })
+    }),
+  )
+}
+
 /**
  * 输入：storage + 模型 + 本次请求观测。
- * 输出：写盘后的新倍率；跳过时 undefined。
+ * 输出：新倍率；跳过无效观测时 undefined。
  * 预期：按模型名串行读改写；优先更新已存在的精确供应商层，否则写全局共享层；
- *       新状态只覆盖同一层，不把旧层 4.55x 之类的脏值读进来。
+ *       新状态立即写入内存缓存；上升尖峰立即落盘，相对已落盘值稳态抖动跳过写盘，向下衰减合并延迟落盘。
  */
 export async function recordScaleFeedback(
   storage: StorageLike,
@@ -149,22 +252,58 @@ export async function recordScaleFeedback(
     readonly realTokens: number
   },
 ): Promise<number | undefined> {
-  return withSessionLock(chains, normalizeScaleModelName(model.id), async () => {
+  const lockKey = normalizeScaleModelName(model.id)
+  return withSessionLock(chains, lockKey, async () => {
     const effective = await loadEffectiveScale(storage, model)
     const next = computeScaleUpdate(effective.factor, input.baseTokens, input.realTokens)
     if (next === undefined) return undefined
+    const key = effective.scope === "exact" ? exactScaleKey(model) : modelScaleKey(model)
+    const cache = cacheFor(storage)
+    const existing = cache.get(key)
+    const persistedFactor = existing?.persistedFactor
     const state: ScaleState = {
       version: 1,
       factor: next,
       samples: (effective.state?.samples ?? 0) + 1,
       updatedAt: Date.now(),
     }
-    const key = effective.scope === "exact" ? exactScaleKey(model) : modelScaleKey(model)
-    try {
-      await storage.set(key, state as unknown as never)
-    } catch {
-      // 写盘失败不影响本次请求；下次成功反馈再写入。
+    // 未落盘且保持默认 1x 时无需建档；已落盘且相对「已落盘倍率」偏差 < 0.005 时跳过写盘（防多步小漂移累积漏写）。
+    const skipDiskWrite =
+      persistedFactor === undefined
+        ? next === SCALE_FACTOR_MIN
+        : Math.abs(next - persistedFactor) < SCALE_WRITE_EPSILON
+    if (skipDiskWrite) {
+      if (next !== effective.factor) {
+        if (existing !== undefined) {
+          existing.state = state
+          existing.lockKey = lockKey
+        } else {
+          cache.set(key, { state, persistedFactor, lockKey })
+        }
+      }
+      pendingScaleWrites.get(storage)?.dirty.delete(key)
+      return next
     }
+    const entry: CachedScaleEntry =
+      existing !== undefined
+        ? ((existing.state = state), (existing.lockKey = lockKey), existing)
+        : { state, persistedFactor, lockKey }
+    if (existing === undefined) cache.set(key, entry)
+    const pending = pendingFor(storage)
+    if (persistedFactor === undefined || next > persistedFactor) {
+      try {
+        await storage.set(key, state as unknown as never)
+        entry.persistedFactor = state.factor
+        pending.dirty.delete(key)
+      } catch {
+        // 写盘失败不影响本次请求；保留 dirty 等下次 flush 重试。
+        pending.dirty.add(key)
+        scheduleScaleFlush(storage, pending)
+      }
+      return next
+    }
+    pending.dirty.add(key)
+    scheduleScaleFlush(storage, pending)
     return next
   })
 }

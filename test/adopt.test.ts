@@ -1,27 +1,11 @@
-import type { Schema } from "effect"
 import type { Plugin } from "@opencode/plugin"
 import { describe, expect, it } from "vitest"
 
 import { adoptNativeCheckpoint, extractCheckpoint } from "../src/compression/adopt.ts"
 import type { MessageLike } from "../src/compression/select.ts"
 import { isMarkdownSummary } from "../src/compression/schema.ts"
-import { loadState, type StorageLike } from "../src/compression/state.ts"
-
-/** 输入：无；输出：内存 storage 替身。 */
-function memoryStorage(): StorageLike {
-  const values = new Map<string, unknown>()
-  return {
-    get: (key) => Promise.resolve(values.get(key) as Schema.Json | undefined),
-    set: (key, value) => {
-      values.set(key, value)
-      return Promise.resolve()
-    },
-    remove: (key) => {
-      values.delete(key)
-      return Promise.resolve()
-    },
-  }
-}
+import { loadState } from "../src/compression/state.ts"
+import { createMemoryStorage as memoryStorage } from "./helpers.ts"
 
 const checkpointText = [
   "<conversation-checkpoint>",

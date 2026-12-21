@@ -1,9 +1,8 @@
-import { mkdtempSync } from "node:fs"
+import {mkdtempSync, rmSync} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Plugin } from "@opencode/plugin"
-import { Schema } from "effect"
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it } from "vitest"
 
 import { maybeAutoCompress } from "../src/compression/auto.ts"
 import {
@@ -14,35 +13,20 @@ import type { SummaryFields } from "../src/compression/schema.ts"
 import type { MessageLike } from "../src/compression/select.ts"
 import { forgetStateCache, stateKey, type StorageLike } from "../src/compression/state.ts"
 import { registerCompressTool } from "../src/compression/tool.ts"
+import { createDeferred as deferred, createMemoryStorage as memoryStorage } from "./helpers.ts"
 
-/** 输入：无；输出：内存 storage。预期：所有 key 读写都不落盘。 */
-function memoryStorage(): StorageLike {
-  const values = new Map<string, Schema.Json>()
-  return {
-    get: (key) => Promise.resolve(values.get(key)),
-    set: (key, value) => {
-      values.set(key, value)
-      return Promise.resolve()
-    },
-    remove: (key) => {
-      values.delete(key)
-      return Promise.resolve()
-    },
+
+const trackedTempDirs: string[] = []
+function trackTempDir(dir: string): string {
+  trackedTempDirs.push(dir)
+  return dir
+}
+afterEach(() => {
+  while (trackedTempDirs.length > 0) {
+    const dir = trackedTempDirs.pop()
+    if (dir !== undefined) rmSync(dir, { recursive: true, force: true })
   }
-}
-
-/**
- * 输入：无；输出：可手动 resolve 的 Promise。
- * 预期：用于把一次工具调用卡在 `session.context`，制造确定性的并发窗口。
- */
-function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
-  let resolve!: (value: T) => void
-  const promise = new Promise<T>((settle) => {
-    resolve = settle
-  })
-  return { promise, resolve }
-}
-
+})
 /** 输入：无；输出：满足最小摘要长度的 JSON 摘要。 */
 function summary(): SummaryFields {
   return {
@@ -128,7 +112,7 @@ async function harness(options: HarnessOptions): Promise<{
   ctx: Plugin.Context
   tool: () => CapturedTool
 }> {
-  const directory = options.directory ?? mkdtempSync(join(tmpdir(), "cc-compress-lock-"))
+  const directory = options.directory ?? trackTempDir(mkdtempSync(join(tmpdir(), "cc-compress-lock-")))
   const session =
     options.session ?? (() => ({ location: { directory }, model: { providerID: "fake", id: "model" } }))
   let captured: CapturedTool | undefined
@@ -368,7 +352,7 @@ describe("手动 compress 并发锁", () => {
 
   it("子代理会话被拒绝且不占锁", async () => {
     const storage = memoryStorage()
-    const directory = mkdtempSync(join(tmpdir(), "cc-compress-subagent-"))
+    const directory = trackTempDir(mkdtempSync(join(tmpdir(), "cc-compress-subagent-")))
     let parentID: string | undefined = "ses_parent"
     let compacts = 0
     const { tool } = await harness({

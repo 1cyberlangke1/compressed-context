@@ -10,14 +10,15 @@ import { parseCacheDropBodies, parseCacheDrops, type CacheDropBodies } from "../
 import { forEachScannedEntry, type ScanStorageLike } from "../shared/scan.ts"
 import { hydrateDropBodies, removeSplitDrops, writeSplitDrops } from "./cache-history-drops.ts"
 import {
-  BODIES_BATCH_SIZE,
   cacheDropBodiesKey,
   cacheDropBodiesPrefix,
   cacheDropsKey,
+  runBatched,
 } from "./cache-history-keys.ts"
 import { pendingSamples, writeSamplesOnly } from "./cache-history-samples.ts"
-import { forgetCacheHistorySession } from "./cache-history-state.ts"
+import { forgetCacheHistorySession, cacheChains, pendingSampleWrites } from "./cache-history-state.ts"
 import { isSessionDeleted } from "./deleted-sessions.ts"
+import { withSessionLock } from "./session-lock.ts"
 import type { StorageLike } from "./state.ts"
 
 /**
@@ -92,18 +93,26 @@ export async function saveCacheHistory(
   sessionID: string,
   history: CacheHistory,
 ): Promise<void> {
-  if (isSessionDeleted(sessionID)) return
-  // 先读旧元数据：它的 messageID 集合就是「报文已落盘」的判据。
-  const existingRaw = await storage.get(cacheDropsKey(sessionID))
-  const existingDrops = parseCacheDrops(existingRaw, MAX_CACHE_DROPS)
-  const previousIDs = new Set(existingDrops.map((drop) => drop.messageID))
-  const writes: Promise<void>[] = [writeSamplesOnly(storage, sessionID, history.samples)]
-  if (history.drops.length > 0) {
-    writes.push(writeSplitDrops(storage, sessionID, history.drops, previousIDs))
-  } else if (existingRaw !== undefined) {
-    writes.push(removeSplitDrops(storage, sessionID, existingDrops))
-  }
-  await Promise.all(writes)
+  const pendingBefore = pendingSampleWrites.get(storage)?.sessions.get(sessionID)
+  return withSessionLock(cacheChains, sessionID, async () => {
+    if (isSessionDeleted(sessionID)) return
+    // 先读旧元数据：它的 messageID 集合就是「报文已落盘」的判据。
+    const existingRaw = await storage.get(cacheDropsKey(sessionID))
+    const existingDrops = parseCacheDrops(existingRaw, MAX_CACHE_DROPS)
+    const previousIDs = new Set(existingDrops.map((drop) => drop.messageID))
+    const writes: Promise<void>[] = [writeSamplesOnly(storage, sessionID, history.samples)]
+    if (history.drops.length > 0) {
+      writes.push(writeSplitDrops(storage, sessionID, history.drops, previousIDs))
+    } else if (existingRaw !== undefined) {
+      writes.push(removeSplitDrops(storage, sessionID, existingDrops))
+    }
+    await Promise.all(writes)
+    const pending = pendingSampleWrites.get(storage)
+    const current = pending?.sessions.get(sessionID)
+    if (current !== undefined && (current === pendingBefore || current === history.samples)) {
+      pending?.sessions.delete(sessionID)
+    }
+  })
 }
 
 /**
@@ -117,22 +126,22 @@ export async function deleteCacheHistoryForSession(
 ): Promise<void> {
   // 先丢内存缓冲与迁移标记：删除后任何迟到的 flush 都不该把旧样本写回来。
   forgetCacheHistorySession(storage, sessionID)
-  const keys = new Set<string>([
-    cacheHistoryKey(sessionID),
-    cacheSamplesKey(sessionID),
-    cacheDropsKey(sessionID),
-  ])
-  const rawDrops = await storage.get(cacheDropsKey(sessionID)).catch(() => undefined)
-  for (const drop of parseCacheDrops(rawDrops, MAX_CACHE_DROPS)) {
-    keys.add(cacheDropBodiesKey(sessionID, drop.messageID))
-  }
-  if (typeof storage.scan === "function") {
-    await forEachScannedEntry(storage, cacheDropBodiesPrefix(sessionID), (entry) => {
-      keys.add(entry.key)
-    })
-  }
-  const list = [...keys]
-  for (let start = 0; start < list.length; start += BODIES_BATCH_SIZE) {
-    await Promise.all(list.slice(start, start + BODIES_BATCH_SIZE).map((key) => storage.remove(key)))
-  }
+  return withSessionLock(cacheChains, sessionID, async () => {
+    forgetCacheHistorySession(storage, sessionID)
+    const keys = new Set<string>([
+      cacheHistoryKey(sessionID),
+      cacheSamplesKey(sessionID),
+      cacheDropsKey(sessionID),
+    ])
+    const rawDrops = await storage.get(cacheDropsKey(sessionID)).catch(() => undefined)
+    for (const drop of parseCacheDrops(rawDrops, MAX_CACHE_DROPS)) {
+      keys.add(cacheDropBodiesKey(sessionID, drop.messageID))
+    }
+    if (typeof storage.scan === "function") {
+      await forEachScannedEntry(storage, cacheDropBodiesPrefix(sessionID), (entry) => {
+        keys.add(entry.key)
+      })
+    }
+    await runBatched([...keys], (key) => storage.remove(key))
+  })
 }

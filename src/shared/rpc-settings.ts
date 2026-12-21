@@ -16,7 +16,7 @@ const LayersJson = {
 } as const
 
 /** 对象型 JSON Schema：`type` 字面量收窄为 `"object"`，索引签名与宿主 JsonSchema 形状对齐。 */
-export interface SettingsObjectJson {
+interface SettingsObjectJson {
   readonly type: "object"
   readonly properties: Readonly<Record<string, JsonSchema>>
   readonly required?: readonly string[]

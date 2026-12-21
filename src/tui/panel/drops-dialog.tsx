@@ -11,6 +11,7 @@ import { usePanelData } from "./data-scoped.ts"
 import { DropDetail } from "./drops-detail.tsx"
 import { segmentLabel, timeLabel } from "./drops-format.ts"
 import { NodeTextDialog } from "./drops-node-dialog.tsx"
+import { CloseButton } from "../settings/ui-kit-primitives.tsx"
 
 export { NodeTextDialog } from "./drops-node-dialog.tsx"
 
@@ -47,8 +48,8 @@ export function DropsDialog(props: {
 
   const [selected, setSelected] = createSignal<string | undefined>(props.initial)
   const [bodies, setBodies] = createSignal<CacheDropBodies>()
-  const [hovered, setHovered] = createSignal(false)
   const [comparing, setComparing] = createSignal(false)
+  const [treeOpen, setTreeOpen] = createSignal(false)
   const [nodeView, setNodeView] = createSignal<{
     readonly node: CacheDropNode
     readonly path: readonly string[]
@@ -85,6 +86,14 @@ export function DropsDialog(props: {
   })
 
   let listBox: ScrollBoxRenderable | undefined
+  let detailBox: ScrollBoxRenderable | undefined
+  let treeScrollTimer: ReturnType<typeof setTimeout> | undefined
+  onCleanup(() => {
+    if (treeScrollTimer !== undefined) {
+      clearTimeout(treeScrollTimer)
+      treeScrollTimer = undefined
+    }
+  })
 
   const moveSelection = (delta: number): void => {
     const list = drops()
@@ -118,6 +127,25 @@ export function DropsDialog(props: {
         ["k", () => { moveSelection(-1); }],
         ["j", () => { moveSelection(1); }],
         [
+          "s",
+          () => {
+            const next = !treeOpen()
+            setTreeOpen(next)
+            if (next) {
+              if (treeScrollTimer !== undefined) clearTimeout(treeScrollTimer)
+              treeScrollTimer = setTimeout(() => {
+                treeScrollTimer = undefined
+                try {
+                  if (detailBox !== undefined) detailBox.scrollTop = detailBox.scrollHeight
+                } catch {
+                  // Ignore if dialog closed before scroll tick.
+                }
+              }, 50)
+            }
+          },
+          { id: "compressed-context.drops.structure", title: copy().drops.structure },
+        ],
+        [
           "enter",
           () => {
             if (active() !== undefined) setComparing(true)
@@ -136,7 +164,7 @@ export function DropsDialog(props: {
     return Math.max(MIN_SPARK_CHARS, Math.min(MAX_SPARK_CHARS, Math.floor(width) - 24))
   })
   /** 参与画火花的记录：最旧在左、最新在右；超限时只保留最近 sparkLimit 条。 */
-  const sparkDrops = createMemo(() => drops().toReversed().slice(-sparkLimit()))
+  const sparkDrops = createMemo(() => data.drops().slice(-sparkLimit()))
 
   // 侧栏只下发元数据；完整报文在选中记录变化时单条读取，避免打开 TUI 时搬运全部大对象。
   createEffect(() => {
@@ -158,8 +186,6 @@ export function DropsDialog(props: {
   const detailHeight = createMemo(() =>
     Math.max(6, Math.min(30, props.context.renderer.height - listHeight() - 14)),
   )
-  const escColor = () =>
-    hovered() ? theme.text.feedback.error.base : theme.text.muted
 
   return (
     <box paddingLeft={3} paddingRight={3} paddingBottom={1} gap={1} width="100%">
@@ -168,6 +194,7 @@ export function DropsDialog(props: {
           <NodeTextDialog
             context={props.context}
             copy={copy()}
+            locale={localeArgument(props.settings.locale)}
             node={view().node}
             path={view().path}
             body={view().body}
@@ -183,7 +210,6 @@ export function DropsDialog(props: {
           {(drop) => (
             <DropCompare
               context={props.context}
-              sessionID={props.sessionID}
               drop={drop()}
               bodies={bodies()}
               copy={copy()}
@@ -200,15 +226,11 @@ export function DropsDialog(props: {
           </text>
           <text fg={theme.text.muted}>{`(${drops().length.toString()})`}</text>
         </box>
-        <text
-          fg={escColor()}
-          flexShrink={0}
-          onMouseOver={() => { setHovered(true) }}
-          onMouseOut={() => { setHovered(false) }}
-          onMouseUp={() => { props.context.ui.dialog.clear() }}
-        >
-          {copy().drops.closeLabel}
-        </text>
+        <CloseButton
+          theme={theme}
+          label={copy().drops.closeLabel}
+          onClose={() => { props.context.ui.dialog.clear() }}
+        />
       </box>
 
       <Show
@@ -265,13 +287,20 @@ export function DropsDialog(props: {
 
         <Show when={active()}>
           {(drop) => (
-            <scrollbox height={detailHeight()} scrollY={true} width="100%" flexShrink={0}>
+            <scrollbox
+              ref={(box: ScrollBoxRenderable) => { detailBox = box }}
+              height={detailHeight()}
+              scrollY={true}
+              width="100%"
+              flexShrink={0}
+            >
               <DropDetail
-                context={props.context}
-                sessionID={props.sessionID}
                 theme={theme}
                 copy={copy()}
+                locale={localeArgument(props.settings.locale)}
                 drop={drop()}
+                treeOpen={treeOpen}
+                onToggleTree={() => { setTreeOpen(!treeOpen()) }}
                 onOpenCompare={() => {
                   setComparing(true)
                 }}

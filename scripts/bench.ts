@@ -28,7 +28,7 @@ import {
 import { clearDeletedSessions } from "../src/compression/deleted-sessions.ts"
 import { HANDLED_EVENT_TYPES, isHandledEventType } from "../src/compression/events.ts"
 import { clearConfigCache } from "../src/compression/settings.ts"
-import { cacheHistoryKey, cacheSamplesKey, type CacheHistory, type CacheSample } from "../src/shared/cache.ts"
+import { cacheHistoryKey, cacheSamplesKey } from "../src/shared/cache.ts"
 import { diffRequests } from "../src/shared/cache-drops.ts"
 import {
   addAppendedText,
@@ -39,7 +39,6 @@ import {
   estimateCategories,
   estimateContext,
   tokenBucketCacheStats,
-  type MessageLike,
 } from "../src/shared/tokens.ts"
 import { checkLatestVersion } from "../src/shared/update.ts"
 import { diffLines } from "../src/shared/line-diff.ts"
@@ -447,6 +446,11 @@ async function runBench() {
 
     // 5. CacheHistory 写放大基准：先生成 10 条带 ~100KB 报文的 drop，再跑 30 次普通无 drop step
     const dropDir = mkdtempSync(join(tmpdir(), "cc-bench-drops-"))
+    let chMs = 0
+    let chFlushMs = 0
+    let chBeforeFlush = { get: 0, set: 0, setBytes: 0 }
+    let chAfterFlush = { get: 0, set: 0, setBytes: 0 }
+    try {
     mkdirSync(join(dropDir, ".opencode"), { recursive: true })
     writeFileSync(
       join(dropDir, ".opencode", "compressed-context.json"),
@@ -507,15 +511,17 @@ async function runBench() {
         tokens: { input: 50, output: 10, reasoning: 0, cache: { read: 950, write: 0 } },
       })
     }
-    const chMs = performance.now() - chStart
+    chMs = performance.now() - chStart
     // 稳态写入应全部留在内存；显式 flush 一次才落盘。
-    const chBeforeFlush = { get: chCounters.get, set: chCounters.set, setBytes: chCounters.setBytes }
+    chBeforeFlush = { get: chCounters.get, set: chCounters.set, setBytes: chCounters.setBytes }
     const flushStart = performance.now()
     await flushAllCacheHistorySamples(chCtx.storage as never)
-    const chFlushMs = performance.now() - flushStart
-    const chAfterFlush = { get: chCounters.get, set: chCounters.set, setBytes: chCounters.setBytes }
-    tracker.forget("ses_drop")
-    rmSync(dropDir, { recursive: true, force: true })
+    chFlushMs = performance.now() - flushStart
+    chAfterFlush = { get: chCounters.get, set: chCounters.set, setBytes: chCounters.setBytes }
+    } finally {
+      dropTracker().forget("ses_drop")
+      rmSync(dropDir, { recursive: true, force: true })
+    }
 
     // 5c. Nudge 增量估算：追加一条提醒不应重新全量扫描整个上下文。
     const measuredFull = estimateContext({ system: conv.system, tools: conv.tools, messages: conv.messages })

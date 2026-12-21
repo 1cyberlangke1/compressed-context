@@ -1,6 +1,6 @@
 import type { Plugin } from "@opencode/plugin"
 
-import { setBounded } from "../../shared/bounded.ts"
+import { setBounded, weakMapEntry } from "../../shared/bounded.ts"
 
 /** 输入：真实 usage tokens；输出：本轮 prompt token 总数。 */
 export function promptTokens(tokens: {
@@ -19,16 +19,6 @@ const PROMPT_TOKEN_CACHE_MAX = 128
 /** session.context 单条消息的最小类型。 */
 export type ContextMessage = Awaited<ReturnType<Plugin.Context["session"]["context"]>>[number]
 
-/** 输入：插件上下文；输出：该实例的 prompt token 缓存。 */
-function promptTokenMap(ctx: Plugin.Context): Map<string, number> {
-  let map = promptTokenCache.get(ctx)
-  if (map === undefined) {
-    map = new Map<string, number>()
-    promptTokenCache.set(ctx, map)
-  }
-  return map
-}
-
 /** 输入：插件上下文 + 会话 + 本次真实 tokens；输出：无；预期：有正 prompt 时更新并限量。 */
 export function rememberPromptTokens(
   ctx: Plugin.Context,
@@ -40,7 +30,7 @@ export function rememberPromptTokens(
 ): void {
   const total = promptTokens(tokens)
   if (total <= 0) return
-  setBounded(promptTokenMap(ctx), sessionID, total, PROMPT_TOKEN_CACHE_MAX)
+  setBounded(weakMapEntry(promptTokenCache, ctx, () => new Map()), sessionID, total, PROMPT_TOKEN_CACHE_MAX)
 }
 
 /** 输入：插件上下文 + 会话；输出：缓存的真实 prompt token；没有时 undefined。 */
@@ -66,6 +56,27 @@ export function forgetPromptTokens(ctx: Plugin.Context, sessionID: string): void
   promptTokenCache.get(ctx)?.delete(sessionID)
 }
 
+/** 缓存未命中时读取会话历史并提取/回写最新 prompt token，返回结果与读取到的消息列表（供调用方复用）。 */
+export async function loadMeasuredPromptTokens(
+  ctx: Plugin.Context,
+  sessionID: string,
+  messages?: readonly ContextMessage[],
+): Promise<{ readonly tokens: number | undefined; readonly messages: readonly ContextMessage[] | undefined }> {
+  const cached = cachedPromptTokens(ctx, sessionID)
+  if (cached !== undefined) return { tokens: cached, messages }
+  let list: readonly ContextMessage[] | undefined = messages
+  if (list === undefined) {
+    try {
+      list = await ctx.session.context({ sessionID })
+    } catch {
+      return { tokens: undefined, messages: undefined }
+    }
+  }
+  const total = promptTokensFrom(list)
+  if (total !== undefined) rememberPromptTokens(ctx, sessionID, { input: total, cache: { read: 0, write: 0 } })
+  return { tokens: total, messages: list }
+}
+
 /**
  * 输入：服务端上下文 + sessionID + 可选已读取的消息列表。
  * 输出：最后一个 assistant 的真实 prompt token；没有 usage 时 undefined。
@@ -76,15 +87,5 @@ export async function measuredPromptTokens(
   sessionID: string,
   messages?: readonly ContextMessage[],
 ): Promise<number | undefined> {
-  const cached = cachedPromptTokens(ctx, sessionID)
-  if (cached !== undefined) return cached
-  try {
-    const list = messages ?? (await ctx.session.context({ sessionID }))
-    const total = promptTokensFrom(list)
-    if (total !== undefined) rememberPromptTokens(ctx, sessionID, { input: total, cache: { read: 0, write: 0 } })
-    return total
-  } catch {
-    // 没有 session.context 或 provider 没返回 usage：调用方回退到估算
-  }
-  return undefined
+  return (await loadMeasuredPromptTokens(ctx, sessionID, messages)).tokens
 }

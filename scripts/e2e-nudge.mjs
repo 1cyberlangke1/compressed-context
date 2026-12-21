@@ -9,29 +9,18 @@
  */
 
 import { strict as assert } from "node:assert"
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { randomBytes } from "node:crypto"
-import { Database } from "bun:sqlite"
+
+import {
+  createIsolatedEnv,
+  openAiTextResponse,
+  readPluginKv,
+  startIsolatedOpencodeServer,
+} from "./lib/real-server-e2e.mjs"
 
 const repo = process.cwd()
-const root = await mkdtemp(join(tmpdir(), "opencode-e2e-nudge-"))
-const configDir = join(root, "config")
-const dataDir = join(root, "data")
-const xdgConfig = join(root, "xdg-config")
-const xdgState = join(root, "state")
-const xdgCache = join(root, "cache")
-await Promise.all([
-  mkdir(configDir, { recursive: true }),
-  mkdir(dataDir, { recursive: true }),
-  mkdir(xdgConfig, { recursive: true }),
-  mkdir(xdgState, { recursive: true }),
-  mkdir(xdgCache, { recursive: true }),
-])
-
-const password = randomBytes(24).toString("base64url")
-const basic = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`
+const dirs = await createIsolatedEnv("opencode-e2e-nudge-")
 const longText = "context ".repeat(2_000)
 const requests = []
 
@@ -43,31 +32,6 @@ function textOf(message) {
     return content.map((part) => (typeof part?.text === "string" ? part.text : "")).join("\n")
   }
   return ""
-}
-
-/** 输入：无；输出：OpenAI 兼容的非流式响应。 */
-function chatResponse(content) {
-  return {
-    id: "chatcmpl-e2e-nudge",
-    object: "chat.completion",
-    created: Math.floor(Date.now() / 1000),
-    model: "fake",
-    choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }],
-    usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
-  }
-}
-
-/** 输入：content；输出：OpenAI 兼容的 SSE 响应。 */
-function chatStream(content) {
-  const chunk = (delta, finish) =>
-    `data: ${JSON.stringify({
-      id: "chatcmpl-e2e-nudge",
-      object: "chat.completion.chunk",
-      created: Math.floor(Date.now() / 1000),
-      model: "fake",
-      choices: [{ index: 0, delta, finish_reason: finish }],
-    })}\n\n`
-  return `${chunk({ role: "assistant", content }, null)}${chunk({}, "stop")}data: [DONE]\n\n`
 }
 
 const fake = Bun.serve({
@@ -83,12 +47,12 @@ const fake = Bun.serve({
     }
     const body = await request.json()
     requests.push(body)
-    if (body.stream === true) {
-      return new Response(chatStream("ok"), {
-        headers: { "content-type": "text/event-stream", "cache-control": "no-cache" },
-      })
-    }
-    return Response.json(chatResponse("ok"))
+    return openAiTextResponse({
+      stream: body.stream === true,
+      id: "chatcmpl-e2e-nudge",
+      content: "ok",
+      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+    })
   },
 })
 
@@ -111,67 +75,21 @@ const config = {
   },
 }
 
-const env = {
-  ...process.env,
-  HOME: root,
-  OPENCODE_CONFIG_DIR: configDir,
-  OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
-  OPENCODE_DB: join(root, "opencode.db"),
-  OPENCODE_DISABLE_FILEWATCHER: "true",
-  OPENCODE_DISABLE_MODELS_FETCH: "true",
-  OPENCODE_PASSWORD: password,
-  XDG_CACHE_HOME: xdgCache,
-  XDG_CONFIG_HOME: xdgConfig,
-  XDG_DATA_HOME: dataDir,
-  XDG_STATE_HOME: xdgState,
-}
-
-const isWindows = process.platform === "win32"
-const opencode = process.env.OPENCODE_BIN ?? (isWindows ? "opencode.cmd" : "opencode")
-const server = Bun.spawn(
-  isWindows
-    ? ["cmd.exe", "/d", "/s", "/c", `${opencode} serve --stdio --port 0 --print-logs`]
-    : [opencode, "serve", "--stdio", "--port", "0", "--print-logs"],
-  {
-  env,
-  stdin: "pipe",
-  stdout: "pipe",
-  stderr: "pipe",
+const { url, apiJson, getLogs, cleanup } = await startIsolatedOpencodeServer({
+  dirs,
+  config,
+  cwd: repo,
+  fakeServer: fake,
 })
-
-let port
-let sessionID
-let pluginHex
-
-/** 输入：方法/路径/body；输出：API 的 data。 */
-async function api(method, path, body) {
-  const response = await fetch(`http://127.0.0.1:${port}${path}`, {
-    method,
-    headers: { authorization: basic, "content-type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  })
-  if (!response.ok) {
-    throw new Error(`${method} ${path} -> ${response.status.toString()}: ${await response.text()}`)
-  }
-  if (response.status === 204) return undefined
-  const json = await response.json()
-  return json.data ?? json
-}
 
 /** 输入：sessionID + 文本；输出：无；预期：发 prompt 并等 idle。 */
 async function promptSession(id, text) {
-  await api("POST", `/api/session/${id}/prompt`, { text })
-  await api("POST", `/api/experimental/session/${id}/wait`)
+  await apiJson("POST", `/api/session/${id}/prompt`, { text })
+  await apiJson("POST", `/api/experimental/session/${id}/wait`)
 }
 
 /** 输入：sessionID；输出：插件 state。 */
-function stateFor(id) {
-  const conn = new Database(join(root, "opencode.db"))
-  const key = `plugin:${pluginHex}:compression:state:${id}`
-  const row = conn.query("select value from kv where key = ?").get(key)
-  conn.close()
-  return typeof row?.value === "string" ? JSON.parse(row.value) : undefined
-}
+const stateFor = (id) => readPluginKv(dirs.dbPath, "compressed-context", `compression:state:${id}`)
 
 /** 输入：设置覆盖；输出：无；预期：写插件自己的 JSONC 配置，模拟 TUI 保存。 */
 async function writeSettings(overrides) {
@@ -188,7 +106,7 @@ async function writeSettings(overrides) {
     nudgeGrowthTokens: 1_000,
     ...overrides,
   }
-  await writeFile(join(configDir, "compressed-context.json"), `${JSON.stringify(settings, null, 2)}\n`, "utf8")
+  await writeFile(join(dirs.configDir, "compressed-context.json"), `${JSON.stringify(settings, null, 2)}\n`, "utf8")
   // 服务端设置缓存 1 秒；等它过期再发 prompt，否则会读到上一次的设置。
   await Bun.sleep(1_100)
 }
@@ -202,28 +120,14 @@ function nudgeOf(body) {
 }
 
 try {
-  const reader = server.stdout.getReader()
-  const decoder = new TextDecoder()
-  let line = ""
-  while (!line.includes("\n")) {
-    const { value, done } = await reader.read()
-    if (done) break
-    line += decoder.decode(value)
-  }
-  const ready = JSON.parse(line.split("\n")[0])
-  port = new URL(ready.url).port
-  console.log("isolated server:", ready.url)
-
-  pluginHex = Array.from("compressed-context")
-    .map((char) => (char.codePointAt(0) ?? 0).toString(16).padStart(4, "0"))
-    .join("")
+  console.log("isolated server:", url)
   await writeSettings({})
 
-  const created = await api("POST", "/api/session", {
+  const created = await apiJson("POST", "/api/session", {
     title: "e2e-nudge",
     model: { providerID: "fake", id: "fake" },
   })
-  sessionID = created.id ?? created.sessionID
+  const sessionID = created.id ?? created.sessionID
   assert.ok(sessionID, "session id missing")
 
   await promptSession(sessionID, longText)
@@ -233,7 +137,10 @@ try {
   const nudged = secondTurn.filter((body) => nudgeOf(body) !== undefined)
   assert.ok(nudged.length > 0, "second turn must carry a context-reminder")
   const reminder = nudgeOf(nudged[0])
-  assert.ok(reminder?.includes("If the current task is settled, call `compress`"), "reminder must give a checkable compression criterion")
+  assert.ok(
+    reminder?.includes("If the current task is settled, call `compress`"),
+    "reminder must give a checkable compression criterion",
+  )
   console.log("nudge:", reminder)
 
   const systemBefore = requests[0]?.messages?.[0]?.content
@@ -251,7 +158,7 @@ try {
   assert.ok(typeof state?.nudgeBaselineTokens === "number", "baseline should be stored")
 
   // 提醒除了追加到请求尾部，还要作为 synthetic 消息落进会话，TUI 才能在消息流里看到。
-  const messages = await api("GET", `/api/session/${sessionID}/message?limit=50`)
+  const messages = await apiJson("GET", `/api/session/${sessionID}/message?limit=50`)
   const synthetic = (Array.isArray(messages) ? messages : []).filter(
     (item) => item.type === "synthetic" && String(item.description ?? "").includes("context-reminder"),
   )
@@ -297,9 +204,7 @@ try {
   )
   console.log("case passed: re-enabled compress tool restores the reminder")
 } finally {
-  server.kill()
-  await server.exited
-  const stderr = await new Response(server.stderr).text()
+  const { stderr } = getLogs()
   if (stderr.trim()) {
     const interesting = stderr
       .split(/\r?\n/)
@@ -307,6 +212,5 @@ try {
       .slice(-20)
     if (interesting.length > 0) console.error("server nudge logs:\n" + interesting.join("\n"))
   }
-  fake.stop()
-  await rm(root, { recursive: true, force: true })
+  await cleanup()
 }

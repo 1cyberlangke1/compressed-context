@@ -27,6 +27,7 @@ interface CacheEntry<T> {
   at: number
   value?: T
   inflight?: Promise<T | undefined>
+  gen?: number
 }
 
 /** 单个 TUI 会话最多缓存多少个请求结果；防止长跑 TUI 的内存无界增长。 */
@@ -65,10 +66,16 @@ function scopedCache<T>(
   return cache
 }
 
-/** 输入：缓存表 + key；输出：无；预期：把条目标记为过期但保留正在飞行的 Promise。 */
+let nextGen = 0
+
+/** 输入：缓存表 + key；输出：无；预期：把条目标记为过期并推进代次，防止旧飞行请求写回缓存。 */
 function invalidate<T>(cache: Map<string, CacheEntry<T>>, key: string): void {
   const entry = cache.get(key)
-  if (entry !== undefined) entry.at = 0
+  if (entry !== undefined) {
+    entry.at = 0
+    delete entry.inflight
+    entry.gen = ++nextGen
+  }
 }
 
 /** 输入：任意缓存表；输出：无；预期：按插入顺序淘汰最老条目，保持有界。 */
@@ -83,7 +90,7 @@ function trimCache<T>(cache: Map<string, CacheEntry<T>>): void {
 /**
  * 输入：缓存表 + key + 加载函数。
  * 输出：加载结果；失败时 undefined。
- * 预期：同 key 并发只发一次 RPC；TTL 内直接复用；失败不缓存，下次可重试。
+ * 预期：同 key 并发只发一次 RPC；TTL 内直接复用；失败不缓存，下次可重试；失效后旧请求不覆盖新缓存。
  */
 function cachedRequest<T>(
   cache: Map<string, CacheEntry<T>>,
@@ -96,23 +103,27 @@ function cachedRequest<T>(
   if (entry?.value !== undefined && now - entry.at < REQUEST_CACHE_TTL_MS) {
     return Promise.resolve(entry.value)
   }
+  const gen = ++nextGen
   const inflight = load()
     .then((value) => {
+      const current = cache.get(key)
+      if (current?.gen !== gen) return undefined
       if (value !== undefined) {
         cache.delete(key)
-        cache.set(key, { at: Date.now(), value })
+        cache.set(key, { at: Date.now(), value, gen })
         trimCache(cache)
-      } else if (cache.get(key)?.inflight === inflight) {
+      } else if (current.inflight === inflight) {
         // load 内部吞错返回 undefined 时必须清掉 inflight，避免后续永远命中已完结的 undefined Promise。
         cache.delete(key)
       }
       return value
     })
     .catch(() => {
-      if (cache.get(key)?.inflight === inflight) cache.delete(key)
+      const current = cache.get(key)
+      if (current?.gen === gen && current.inflight === inflight) cache.delete(key)
       return undefined
     })
-  cache.set(key, { at: entry?.at ?? 0, inflight })
+  cache.set(key, { at: entry?.at ?? 0, inflight, gen })
   return inflight
 }
 
@@ -144,6 +155,9 @@ export function usePanelData(input: {
   const isDisposed = (): boolean => lifecycle.disposed
   let cacheRetryTimer: ReturnType<typeof setTimeout> | undefined
   let cacheRetryCount = 0
+  let cacheSeq = 0
+  let blocksSeq = 0
+  let statsSeq = 0
 
   const clearRetryTimer = (): void => {
     if (cacheRetryTimer === undefined) return
@@ -166,10 +180,11 @@ export function usePanelData(input: {
   /** 输入：无；输出：无；预期：从服务端拉取该会话持久化的缓存历史与突变记录。 */
   const refreshCache = async (): Promise<void> => {
     if (isDisposed() || !needCache) return
+    const seq = ++cacheSeq
     const got = await loadCached(historyCache, () =>
       rpc().cacheHistoryGet({ sessionID: key }, rpcLocation(input.context)),
     )
-    if (isDisposed() || got === undefined) return
+    if (isDisposed() || seq !== cacheSeq || got === undefined) return
     setCache(got.samples)
     setDrops(got.drops)
     // 旧 history 正在后台拆表：短暂重试几次，让完整历史自动出现，不需要用户重开面板。
@@ -181,6 +196,7 @@ export function usePanelData(input: {
       cacheRetryCount += 1
       clearRetryTimer()
       cacheRetryTimer = setTimeout(() => {
+        cacheRetryTimer = undefined
         invalidate(historyCache, key)
         void refreshCache()
       }, MIGRATION_RETRY_DELAY_MS)
@@ -202,25 +218,29 @@ export function usePanelData(input: {
   /** 输入：无；输出：无；预期：从服务端拉取 active 摘要链。 */
   const refreshBlocks = async (): Promise<void> => {
     if (!needBlocks || !input.settings().showSummaries) return
+    const seq = ++blocksSeq
+    invalidate(blocksCache, key)
     const next = await loadCached(blocksCache, async () =>
       (await rpc().blocksGet({ sessionID: key }, rpcLocation(input.context))).blocks,
     )
-    if (next !== undefined) setBlocks(next)
+    if (!isDisposed() && seq === blocksSeq && next !== undefined) setBlocks(next)
   }
 
   /** 输入：无；输出：无；预期：优先通过服务端 RPC 重算最新统计，不可用时退回 session metadata。 */
   const refresh = async (): Promise<void> => {
     if (!needStats) return
+    const seq = ++statsSeq
     const got = await loadCached(statsCache, async () =>
       (await rpc().statsGet({ sessionID: key }, rpcLocation(input.context))).stats,
     )
+    if (isDisposed() || seq !== statsSeq) return
     if (got !== undefined) {
       setStats(got)
       return
     }
     try {
       const info = await input.context.client.session.get({ sessionID: key })
-      setStats(parseStats(info.metadata?.[STATS_KEY]))
+      if (!isDisposed() && seq === statsSeq) setStats(parseStats(info.metadata?.[STATS_KEY]))
     } catch {
       // 统计缺失不影响主界面，保持上一次的值
     }
@@ -251,12 +271,11 @@ export function usePanelData(input: {
     invalidate(historyCache, key)
     invalidate(blocksCache, key)
     void refresh()
-    void refreshCache()
+    if (wantsCache()) void refreshCache()
     void refreshBlocks()
   }
   for (const type of [
     "session.compaction.ended",
-    "session.idle",
     "session.execution.succeeded",
     "session.revert.committed",
   ] as const) {

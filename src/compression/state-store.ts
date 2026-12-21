@@ -2,7 +2,7 @@ import type { Schema } from "effect"
 
 import { isSessionDeleted } from "./deleted-sessions.ts"
 import { sessionChains, withSessionLock } from "./session-lock.ts"
-import { loadState, rememberStateCache, stateKey, type State, type StorageLike } from "./state.ts"
+import { forgetStateCache, loadState, parseState, rememberStateCache, stateKey, type State, type StorageLike } from "./state.ts"
 
 /** 一次状态事务的结果；next 缺省表示只读，不写回。 */
 export interface StateMutation<T> {
@@ -61,7 +61,7 @@ export function createStateStore(storage: StorageLike): StateStore {
     mutate: (state: State) => StateMutation<T> | Promise<StateMutation<T>>,
   ): Promise<T> =>
     withSessionLock(tails, sessionID, async () => {
-      const state = await read(sessionID)
+      const state = parseState(await storage.get(stateKey(sessionID)))
       const mutation = await mutate(state)
       if (mutation.next !== undefined && mutation.next !== state && !isSessionDeleted(sessionID)) {
         await storage.set(stateKey(sessionID), mutation.next as unknown as Schema.Json)
@@ -71,6 +71,15 @@ export function createStateStore(storage: StorageLike): StateStore {
     })
 
   return { read, transact }
+}
+
+/** 串行删除会话状态：与在途 transact 互斥，避免删除后被延迟落盘复活。 */
+export async function removeStateLocked(storage: StorageLike, sessionID: string): Promise<void> {
+  const tails = sessionChains(CHAINS_KEY)
+  await withSessionLock(tails, sessionID, async () => {
+    forgetStateCache(storage, sessionID)
+    await storage.remove(stateKey(sessionID))
+  })
 }
 
 /** 进程级会话锁表；同一个进程里的所有 StateStore 共用。 */

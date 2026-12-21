@@ -32,7 +32,6 @@ export interface FeatureDefinition<S = Readonly<Record<string, unknown>>> {
   readonly tool?: string
   readonly settingKey?: string
   readonly onSettingsChange?: (settings: S) => void | Promise<void>
-  readonly onEvent?: KernelEventHandler
 }
 
 /** 一条已声明的功能特征：声明原样冻结（`events` 另存冻结副本）。 */
@@ -183,14 +182,12 @@ function deriveHiddenTools<S extends Readonly<Record<string, unknown>>>(
     .map(([tool]) => tool)
 }
 
-/** 内核实例：特征表 + 总线 + 三个派生入口（事件集合 / 工具可见性 / 设置变化）。 */
+/** 内核实例：特征表 + 总线 + 派生入口（事件集合 / 隐藏工具 / 设置变化）。 */
 export interface Kernel<S extends Readonly<Record<string, unknown>> = Readonly<Record<string, unknown>>> {
   readonly features: readonly Feature<S>[]
   readonly bus: KernelEventBus
   /** 派生结果：全部特征声明的事件类型（去重、保序）。 */
   readonly handledEventTypes: readonly string[]
-  /** 输入：设置记录 + 是否子代理；输出：工具可见性表。 */
-  toolVisibility(settings: S, roleHidden: boolean): Readonly<Record<string, boolean>>
   /** 输入：设置记录 + 是否子代理；输出：要隐藏的工具名。 */
   hiddenTools(settings: S, roleHidden: boolean): readonly string[]
   /**
@@ -204,25 +201,18 @@ export interface Kernel<S extends Readonly<Record<string, unknown>> = Readonly<R
 
 /**
  * 输入：特征列表。
- * 输出：内核实例（特征的 `onEvent` 自动订阅到总线）。
+ * 输出：内核实例。
  * 预期：特征声明一次，事件集合、工具可见性与设置回调三者自动一致。
  */
 export function createKernel<S extends Readonly<Record<string, unknown>> = Readonly<Record<string, unknown>>>(
   features: readonly Feature<S>[],
 ): Kernel<S> {
   const bus = new KernelEventBus()
-  for (const feature of features) {
-    if (feature.onEvent === undefined) continue
-    for (const type of feature.events ?? []) {
-      bus.subscribe(type, feature.onEvent)
-    }
-  }
   const frozen = Object.freeze([...features])
   return {
     features: frozen,
     bus,
     handledEventTypes: deriveHandledEventTypes(frozen),
-    toolVisibility: (settings, roleHidden) => deriveToolVisibility(frozen, settings, roleHidden),
     hiddenTools: (settings, roleHidden) => deriveHiddenTools(frozen, settings, roleHidden),
     notifySettings: async (settings) => {
       for (const feature of frozen) {

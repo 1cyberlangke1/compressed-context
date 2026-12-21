@@ -3,7 +3,7 @@ import { chmod, mkdir, open, readFile, rename, rm, stat } from "node:fs/promises
 import { dirname } from "node:path"
 import { applyEdits, modify, parse, printParseErrorCode, type ParseError } from "jsonc-parser"
 
-import { errorMessage } from "../shared/error-text.ts"
+const errorMessage = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
 /** 配置文件根对象；只接受 JSON 对象。 */
 export type ConfigValues = Record<string, unknown>
@@ -70,26 +70,33 @@ function parseConfig(text: string, path: string): { readonly value?: ConfigValue
   return { value: parsed }
 }
 
-/** 输入：文件路径；输出：解析后的对象与自愈后的原文，缺失视为空对象。预期：避免写前二次读盘。 */
+/** 输入：文件路径；输出：解析后的对象与自愈后的原文，缺失视为空对象并标记 missing。预期：避免写前二次读盘。 */
 async function readConfigFile(
   path: string,
-): Promise<{ readonly value?: ConfigValues; readonly text?: string; readonly error?: ConfigError }> {
+): Promise<{
+  readonly value?: ConfigValues
+  readonly text?: string
+  readonly missing?: boolean
+  readonly error?: ConfigError
+}> {
   let raw: string
   try {
     raw = await readFile(path, "utf8")
   } catch (error) {
-    if (isNotFound(error)) return { value: {}, text: "{}" }
+    if (isNotFound(error)) return { value: {}, text: "{}", missing: true }
     return { error: { path, message: errorMessage(error) } }
   }
-  const stripped = stripTrailingNulls(raw)
-  const parsed = parseConfig(stripped, path)
-  return parsed.error !== undefined ? parsed : { ...parsed, text: stripped }
+  const parsed = parseConfig(raw, path)
+  return parsed.error !== undefined ? parsed : { ...parsed, text: stripTrailingNulls(raw) }
 }
 
-/** 输入：下层 + 上层；输出：深合并结果。预期：对象递归合并，数组与标量整体替换。 */
+const UNSAFE_CONFIG_KEYS = new Set(["__proto__", "constructor", "prototype"])
+
+/** 输入：下层 + 上层；输出：深合并结果。预期：对象递归合并，数组与标量整体替换，跳过原型污染键。 */
 function mergeConfig(base: ConfigValues, next: ConfigValues): ConfigValues {
   const result: ConfigValues = { ...base }
   for (const [key, value] of Object.entries(next)) {
+    if (UNSAFE_CONFIG_KEYS.has(key)) continue
     const previous = result[key]
     result[key] = isRecord(previous) && isRecord(value) ? mergeConfig(previous, value) : value
   }
@@ -125,7 +132,7 @@ function deepEqual(left: unknown, right: unknown): boolean {
   if (isRecord(left) && isRecord(right)) {
     const leftKeys = Object.keys(left)
     if (leftKeys.length !== Object.keys(right).length) return false
-    return leftKeys.every((key) => key in right && deepEqual(left[key], right[key]))
+    return leftKeys.every((key) => Object.hasOwn(right, key) && deepEqual(left[key], right[key]))
   }
   return false
 }
@@ -138,6 +145,7 @@ function deepEqual(left: unknown, right: unknown): boolean {
 export function diffConfig(current: ConfigValues, next: ConfigValues): ConfigValues | undefined {
   const patch: ConfigValues = {}
   for (const [key, value] of Object.entries(next)) {
+    if (UNSAFE_CONFIG_KEYS.has(key)) continue
     const previous = current[key]
     if (deepEqual(previous, value)) continue
     if (isRecord(previous) && isRecord(value)) {
@@ -173,12 +181,12 @@ export function diffRemovedPaths(
   current: ConfigValues,
   next: ConfigValues,
   prefix: readonly string[] = [],
-): { path: string[] }[] {
-  const removed: { path: string[] }[] = []
+): string[][] {
+  const removed: string[][] = []
   for (const [key, value] of Object.entries(current)) {
     const path = [...prefix, key]
-    if (!(key in next)) {
-      removed.push({ path })
+    if (!Object.hasOwn(next, key)) {
+      removed.push(path)
       continue
     }
     const target = next[key]
@@ -196,9 +204,9 @@ async function editConfigFile(
   if (edits.length === 0) return { ok: true }
   const read = await readConfigFile(path)
   if (read.error !== undefined) return { ok: false, error: read.error.message }
-  if (read.value === undefined && !missingAsEmpty) return { ok: true }
+  if (read.missing === true && !missingAsEmpty) return { ok: true }
 
-  let text = read.value === undefined ? "{}" : (read.text ?? "{}")
+  let text = read.missing === true ? "{}" : (read.text ?? "{}")
   for (const edit of edits) {
     text = applyEdits(
       text,

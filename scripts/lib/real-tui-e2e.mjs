@@ -1,11 +1,10 @@
 /**
  * 输入：真实 OpenCode PTY 会话配置（终端尺寸、工作目录、隔离环境种子钩子等）。
  * 输出：基于 Bun.spawn PTY + @xterm/headless 2D 虚拟屏的真实 TUI E2E 测试框架。
- * 预期：直接拉起真实 `opencode --standalone`，通过真实 ANSI 键序列驱动交互，
- *       读取当前可见的 2D 虚拟终端屏幕做对齐、防碰撞、焦点与纯键盘闭环断言。
+ * 预期：直接拉起真实 `opencode --standalone`，通过真实 ANSI 键序列与 SGR 鼠标事件驱动交互，
+ *       读取当前可见的 2D 虚拟终端屏幕做对齐、防碰撞、焦点与端到端闭环断言。
  */
 
-import { strict as assert } from "node:assert"
 import { mkdir, mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -17,7 +16,7 @@ import { resolveMessages } from "../../src/i18n/index.ts"
 const { Terminal } = xterm
 
 /** 常用逻辑按键名到标准 xterm/VT ANSI 字节序列的映射。 */
-export const KEY_SEQUENCES = {
+const KEY_SEQUENCES = {
   up: "\x1b[A",
   down: "\x1b[B",
   right: "\x1b[C",
@@ -40,9 +39,39 @@ export const KEY_SEQUENCES = {
   "ctrl+d": "\x04",
   "ctrl+e": "\x05",
   "ctrl+k": "\x0b",
+  "ctrl+p": "\x10",
   "ctrl+s": "\x13",
   "ctrl+u": "\x15",
   "ctrl+w": "\x17",
+}
+
+/** 输入：终端文本 + 期望文案；输出：忽略换行/空格后是否包含。 */
+export function hasText(text, expected) {
+  return text.replace(/\s+/g, "").includes(expected.replace(/\s+/g, ""))
+}
+
+/** 输入：屏幕文本 + 关键字；输出：首个命中的行号；找不到返回 -1。 */
+export function rowOf(screenText, needle) {
+  return screenText.split("\n").findIndex((line) => line.includes(needle))
+}
+
+/** 输入：屏幕行 + 字符下标；输出：终端显示列（CJK/emoji 占两列）。 */
+export function displayColumn(line, index) {
+  return Bun.stringWidth(line.slice(0, index))
+}
+
+/** 输入：请求体；输出：是否是插件的摘要生成请求。 */
+export function isSummaryRequest(body) {
+  const messages = Array.isArray(body?.messages) ? body.messages : []
+  return messages.some((message) => {
+    const text =
+      typeof message?.content === "string"
+        ? message.content
+        : Array.isArray(message?.content)
+          ? message.content.map((part) => part?.text ?? "").join("\n")
+          : ""
+    return text.includes("Return ONLY markdown")
+  })
 }
 
 /**
@@ -64,36 +93,8 @@ export function createLocaleMatcher() {
 }
 
 /**
- * 输入：单行文本与子串。
- * 输出：该子串在终端中的 0-based 视觉列号（已计入 CJK 双宽字符），找不到返回 -1。
- * 预期：与真实终端渲染列号严格一致，可用于精确断言垂直对齐与防碰撞。
- */
-export function visualColumnOf(line, substring) {
-  const index = line.indexOf(substring)
-  if (index < 0) return -1
-  return Bun.stringWidth(line.slice(0, index))
-}
-
-/**
- * 输入：当前 2D 屏幕各行、左段标记、右段标记、最小间隔列数与断言标签。
- * 输出：无（失败时抛 AssertionError）。
- * 预期：证明同一行内左右两段文案之间存在至少 `minGap` 列空白，不会粘连或重叠。
- */
-export function assertNoCollision(lines, leftToken, rightToken, minGap = 1, label = "no collision") {
-  const row = lines.find((line) => line.includes(leftToken) && line.includes(rightToken))
-  assert.ok(row, `${label}: expected a line containing both ${JSON.stringify(leftToken)} and ${JSON.stringify(rightToken)}`)
-  const leftCol = visualColumnOf(row, leftToken)
-  const rightCol = visualColumnOf(row, rightToken)
-  const leftEnd = leftCol + Bun.stringWidth(leftToken)
-  assert.ok(
-    leftEnd + minGap <= rightCol,
-    `${label}: collision detected on line ${JSON.stringify(row)} (leftEnd=${leftEnd}, rightCol=${rightCol}, minGap=${minGap})`,
-  )
-}
-
-/**
  * 输入：真实 OpenCode TUI 会话参数。
- * 输出：封装了 PTY、@xterm/headless 虚拟屏、键盘输入与清理方法的会话句柄。
+ * 输出：封装了 PTY、@xterm/headless 虚拟屏、键盘/鼠标输入与清理方法的会话句柄。
  * 预期：在完全隔离的临时 HOME/DB/config 中运行真实 `opencode --standalone`，不污染宿主数据。
  */
 export async function startRealOpencodeTui(options = {}) {
@@ -101,36 +102,57 @@ export async function startRealOpencodeTui(options = {}) {
     cols = 120,
     rows = 40,
     plugin = process.env.E2E_PLUGIN ?? process.cwd(),
+    bin: binOverride,
     cwd: initialCwd,
+    model,
+    providerBaseURL = "http://127.0.0.1:9/v1",
+    configContent,
     setupWorkspace,
     extraEnv = {},
+    readyPredicate = ({ text }) => text.includes("OpenCode") || text.includes("opencode"),
     readyTimeoutMs = 25_000,
+    readyDelayMs = 300,
+    beforeCleanup: optionBeforeCleanup,
     tempPrefix = "opencode-e2e-cc-tui-",
   } = options
 
   const root = await mkdtemp(join(tmpdir(), tempPrefix))
   const configDir = join(root, "config")
   const xdgConfigDir = join(root, "xdg-config")
+  const dbPath = join(root, "opencode.db")
   for (const dir of ["config", "data", "state", "cache", "xdg-config"]) {
     await mkdir(join(root, dir), { recursive: true })
   }
 
   let workspaceDir = initialCwd ?? process.cwd()
+  let workspaceEnv = {}
+  let workspaceBeforeCleanup
   if (typeof setupWorkspace === "function") {
-    const seeded = await setupWorkspace({ root, homeDir: root, configDir, xdgConfigDir })
+    const seeded = await setupWorkspace({ root, homeDir: root, configDir, xdgConfigDir, dbPath })
     if (typeof seeded === "string" && seeded.length > 0) {
       workspaceDir = seeded
+    } else if (seeded && typeof seeded === "object") {
+      if (typeof seeded.workspaceDir === "string" && seeded.workspaceDir.length > 0) {
+        workspaceDir = seeded.workspaceDir
+      }
+      if (seeded.extraEnv && typeof seeded.extraEnv === "object") {
+        workspaceEnv = seeded.extraEnv
+      }
+      if (typeof seeded.beforeCleanup === "function") {
+        workspaceBeforeCleanup = seeded.beforeCleanup
+      }
     }
   }
 
-  const config = {
+  const defaultConfig = {
     plugins: [plugin],
     compaction: { auto: false },
+    ...(model ? { model } : {}),
     provider: {
       fake: {
         name: "Fake TUI",
         npm: "@ai-sdk/openai-compatible",
-        options: { baseURL: "http://127.0.0.1:9/v1", apiKey: "test" },
+        options: { baseURL: providerBaseURL, apiKey: "test" },
         models: {
           fake: {
             name: "Fake",
@@ -147,8 +169,15 @@ export async function startRealOpencodeTui(options = {}) {
     HOME: root,
     USERPROFILE: root,
     OPENCODE_CONFIG_DIR: configDir,
-    OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
-    OPENCODE_DB: join(root, "opencode.db"),
+    ...(configContent === null
+      ? {}
+      : {
+          OPENCODE_CONFIG_CONTENT:
+            typeof configContent === "string"
+              ? configContent
+              : JSON.stringify(configContent ?? defaultConfig),
+        }),
+    OPENCODE_DB: dbPath,
     OPENCODE_DISABLE_FILEWATCHER: "true",
     OPENCODE_DISABLE_MODELS_FETCH: "true",
     XDG_CACHE_HOME: join(root, "cache"),
@@ -156,6 +185,7 @@ export async function startRealOpencodeTui(options = {}) {
     XDG_DATA_HOME: join(root, "data"),
     XDG_STATE_HOME: join(root, "state"),
     TERM: "xterm-256color",
+    ...workspaceEnv,
     ...extraEnv,
   }
 
@@ -167,10 +197,11 @@ export async function startRealOpencodeTui(options = {}) {
   })
   const decoder = new TextDecoder()
 
-  const bin = process.env.OPENCODE_BIN ?? "opencode"
+  const bin = binOverride ?? process.env.OPENCODE_BIN ?? "opencode"
+  const winBin = /\s/.test(bin) ? `"${bin}"` : bin
   const command =
     process.platform === "win32"
-      ? ["cmd.exe", "/d", "/s", "/c", `${bin} --standalone`]
+      ? ["cmd.exe", "/d", "/s", "/c", `${winBin} --standalone`]
       : [bin, "--standalone"]
 
   const proc = Bun.spawn(command, {
@@ -220,7 +251,7 @@ export async function startRealOpencodeTui(options = {}) {
     while (Date.now() - start < timeoutMs) {
       const lines = await screenLines()
       const text = lines.join("\n")
-      if (predicate({ text, lines })) {
+      if (await predicate({ text, lines })) {
         return { text, lines }
       }
       await Bun.sleep(150)
@@ -252,6 +283,26 @@ export async function startRealOpencodeTui(options = {}) {
     }
   }
 
+  /** 输入：0 基屏幕坐标；输出：无。预期：发送 SGR 鼠标移动事件。 */
+  async function mouseMove(x, y, settleMs = 300) {
+    sendRaw(`\x1b[<35;${String(x + 1)};${String(y + 1)}M`)
+    if (settleMs > 0) await Bun.sleep(settleMs)
+  }
+
+  /** 输入：0 基屏幕坐标；输出：无。预期：发送 SGR 鼠标左键按下+抬起事件。 */
+  async function mouseClick(x, y, settleMs = 250) {
+    sendRaw(`\x1b[<0;${String(x + 1)};${String(y + 1)}M\x1b[<0;${String(x + 1)};${String(y + 1)}m`)
+    if (settleMs > 0) await Bun.sleep(settleMs)
+  }
+
+  /** 输入：0 基屏幕坐标；输出：该单元格背景色摘要。 */
+  async function cellBg(x, y) {
+    await flush()
+    const cell = term.buffer.active.getLine(y)?.getCell(x)
+    if (cell === undefined) return "none"
+    return `${String(cell.getBgColor())}${cell.isBgDefault() ? "(default)" : ""}`
+  }
+
   async function runSlashCommand(commandText, { waitDescription, timeoutMs = 10_000 } = {}) {
     await type(commandText, 15)
     await waitForScreen(
@@ -266,6 +317,14 @@ export async function startRealOpencodeTui(options = {}) {
   }
 
   async function cleanup() {
+    for (const hook of [workspaceBeforeCleanup, optionBeforeCleanup]) {
+      if (typeof hook !== "function") continue
+      try {
+        await hook({ root, configDir, dbPath })
+      } catch {
+        // 清理钩子失败不阻塞进程与临时目录回收
+      }
+    }
     try {
       if (process.platform === "win32") {
         Bun.spawnSync(["taskkill", "/PID", String(proc.pid), "/T", "/F"], {
@@ -289,6 +348,10 @@ export async function startRealOpencodeTui(options = {}) {
     } catch {
       // 虚拟终端可能已销毁
     }
+    if (process.env["KEEP"] === "1") {
+      console.log(`kept: ${root}`)
+      return
+    }
     for (let attempt = 0; attempt < 5; attempt += 1) {
       try {
         await rm(root, { recursive: true, force: true })
@@ -301,12 +364,10 @@ export async function startRealOpencodeTui(options = {}) {
   }
 
   try {
-    await waitForScreen(
-      ({ text }) => text.includes("OpenCode") || text.includes("opencode"),
-      readyTimeoutMs,
-      "OpenCode TUI initial render",
-    )
-    await Bun.sleep(300)
+    await waitForScreen(readyPredicate, readyTimeoutMs, "OpenCode TUI initial render")
+    if (readyDelayMs > 0) {
+      await Bun.sleep(readyDelayMs)
+    }
   } catch (error) {
     await cleanup()
     throw error
@@ -317,6 +378,7 @@ export async function startRealOpencodeTui(options = {}) {
     configDir,
     xdgConfigDir,
     workspaceDir,
+    dbPath,
     proc,
     term,
     flush,
@@ -327,6 +389,9 @@ export async function startRealOpencodeTui(options = {}) {
     sendRaw,
     sendKey,
     type,
+    mouseMove,
+    mouseClick,
+    cellBg,
     runSlashCommand,
     cleanup,
   }

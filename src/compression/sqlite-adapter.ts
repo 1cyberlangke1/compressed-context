@@ -15,7 +15,7 @@
 import { chmodSync, mkdirSync } from "node:fs"
 import { dirname } from "node:path"
 
-export interface SqliteStatement {
+interface SqliteStatement {
   run(...params: unknown[]): unknown
   get(...params: unknown[]): Record<string, unknown> | undefined
   all(...params: unknown[]): Record<string, unknown>[]
@@ -31,7 +31,7 @@ export interface SqliteDatabase {
   readonly supportsFts5Trigram: boolean
 }
 
-interface RawBunStatement {
+interface RawStatement {
   run(...params: unknown[]): unknown
   get(...params: unknown[]): unknown
   all(...params: unknown[]): unknown[]
@@ -39,19 +39,13 @@ interface RawBunStatement {
 
 interface RawBunDatabase {
   exec(sql: string): void
-  query(sql: string): RawBunStatement
+  query(sql: string): RawStatement
   close(): void
-}
-
-interface RawNodeStatement {
-  run(...params: unknown[]): unknown
-  get(...params: unknown[]): unknown
-  all(...params: unknown[]): unknown[]
 }
 
 interface RawNodeDatabase {
   exec(sql: string): void
-  prepare(sql: string): RawNodeStatement
+  prepare(sql: string): RawStatement
   close(): void
 }
 
@@ -122,6 +116,8 @@ function applyPragmas(exec: (sql: string) => void, isMemory: boolean): void {
     }
     try {
       exec("PRAGMA journal_mode = WAL;")
+      exec("PRAGMA wal_autocheckpoint = 2000;")
+      exec("PRAGMA journal_size_limit = 8388608;")
     } catch {
       // Android/Termux 部分挂载点不支持 WAL shm，自动退回 DELETE 模式，并提升 synchronous=FULL 防掉电损坏。
       try {
@@ -145,45 +141,6 @@ export async function openSqlite(dbPath: string): Promise<SqliteDatabase> {
     mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 })
   }
   const driver = await resolveDriver()
-  if (driver.kind === "bun:sqlite") {
-    const raw = driver.open(dbPath)
-    try {
-      applyPragmas((sql) => { raw.exec(sql) }, isMemory)
-      const supportsFts5Trigram = probeFts5Trigram((sql) => { raw.exec(sql) })
-      if (!isMemory) {
-        try {
-          chmodSync(dbPath, 0o600)
-        } catch {
-          // 非 POSIX 文件系统忽略
-        }
-      }
-      return {
-        driver: "bun:sqlite",
-        supportsFts5Trigram,
-        exec: (sql) => { raw.exec(sql) },
-        prepare: (sql) => {
-          const stmt = raw.query(sql)
-          return {
-            run: (...params) => stmt.run(...params),
-            get: (...params: unknown[]) => {
-              const row = stmt.get(...params)
-              return (row === null ? undefined : row) as Record<string, unknown> | undefined
-            },
-            all: (...params: unknown[]) => stmt.all(...params) as Record<string, unknown>[],
-          }
-        },
-        close: () => { raw.close() },
-      }
-    } catch (error) {
-      try {
-        raw.close()
-      } catch {
-        // ignore close error
-      }
-      throw error
-    }
-  }
-
   const raw = driver.open(dbPath)
   try {
     applyPragmas((sql) => { raw.exec(sql) }, isMemory)
@@ -195,15 +152,21 @@ export async function openSqlite(dbPath: string): Promise<SqliteDatabase> {
         // 非 POSIX 文件系统忽略
       }
     }
+    const isBun = driver.kind === "bun:sqlite"
     return {
-      driver: "node:sqlite",
+      driver: driver.kind,
       supportsFts5Trigram,
       exec: (sql) => { raw.exec(sql) },
       prepare: (sql) => {
-        const stmt = raw.prepare(sql)
+        const stmt = isBun
+          ? (raw as RawBunDatabase).query(sql)
+          : (raw as RawNodeDatabase).prepare(sql)
         return {
           run: (...params) => stmt.run(...params),
-          get: (...params: unknown[]) => stmt.get(...params) as Record<string, unknown> | undefined,
+          get: (...params: unknown[]) => {
+            const row = stmt.get(...params)
+            return (row === null ? undefined : row) as Record<string, unknown> | undefined
+          },
           all: (...params: unknown[]) => stmt.all(...params) as Record<string, unknown>[],
         }
       },

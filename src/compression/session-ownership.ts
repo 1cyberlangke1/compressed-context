@@ -1,7 +1,6 @@
 import type { Plugin } from "@opencode/plugin"
 
-import { getBounded, setBounded } from "../shared/bounded.ts"
-import { sameLocation } from "../shared/location.ts"
+import { getBounded, setBounded, weakMapEntry } from "../shared/bounded.ts"
 
 /**
  * 单实例会话快照缓存。
@@ -29,12 +28,7 @@ const caches = new WeakMap<object, Map<string, Entry>>()
 
 /** 输入：插件上下文；输出：该实例的有界会话缓存。 */
 function cacheOf(ctx: Plugin.Context): Map<string, Entry> {
-  let cache = caches.get(ctx)
-  if (cache === undefined) {
-    cache = new Map<string, Entry>()
-    caches.set(ctx, cache)
-  }
-  return cache
+  return weakMapEntry(caches, ctx, () => new Map())
 }
 
 /**
@@ -48,11 +42,6 @@ export function rememberSessionSnapshot(
   session: HostSession,
 ): void {
   setBounded(cacheOf(ctx), sessionID, { at: Date.now(), session }, MAX_SESSION_SNAPSHOTS)
-}
-
-/** 输入：插件上下文 + sessionID；输出：不过期的内存快照（没有时 undefined）。 */
-export function peekSessionSnapshot(ctx: Plugin.Context, sessionID: string): HostSession | undefined {
-  return getBounded(cacheOf(ctx), sessionID)?.session
 }
 
 /**
@@ -76,19 +65,12 @@ export async function readSessionSnapshot(
   return session
 }
 
-/**
- * 输入：插件上下文 + sessionID。
- * 输出：会话是否属于本实例 location。
- * 预期：已缓存快照（无论多旧，移动/删除事件会失效）直接比较；未缓存时才查询宿主。
- *       查询不到或 location 不同一律 false——宁可漏记，也不能跨 location 重复记账。
- */
-export async function ownedSession(ctx: Plugin.Context, sessionID: string): Promise<boolean> {
-  const hit = getBounded(cacheOf(ctx), sessionID)
-  if (hit !== undefined) return sameLocation(hit.session.location, ctx.location)
-  const session = await ctx.session.get({ sessionID }).catch(() => undefined)
-  if (session === undefined) return false
-  rememberSessionSnapshot(ctx, sessionID, session)
-  return sameLocation(session.location, ctx.location)
+/** 输入：插件上下文 + sessionID；输出：当前缓存的快照（不触发 RPC）；没有时 undefined。 */
+export function peekSessionSnapshot(
+  ctx: Plugin.Context,
+  sessionID: string,
+): HostSession | undefined {
+  return getBounded(cacheOf(ctx), sessionID)?.session
 }
 
 /** 输入：插件上下文 + sessionID；输出：无；预期：移动、删除或换模型后丢掉旧快照。 */

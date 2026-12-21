@@ -12,9 +12,9 @@ export interface ChartCell {
 
 /** 命中率渐变色需要的三个主题色。 */
 export interface ChartColors {
-  readonly success: string
-  readonly warning: string
-  readonly error: string
+  readonly success: Parameters<typeof toRgb>[0]
+  readonly warning: Parameters<typeof toRgb>[0]
+  readonly error: Parameters<typeof toRgb>[0]
 }
 
 /**

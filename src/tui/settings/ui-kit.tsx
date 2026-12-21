@@ -7,9 +7,10 @@
 
 import type { Context } from "@opencode/plugin/tui/context"
 import type { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
-import { createEffect, createMemo, createSignal, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js"
 
 import { resolveMessages } from "../../i18n/index.ts"
+import { resolveDialogWidth } from "./dialog-shell.tsx"
 import { bindCommands } from "../keymap.ts"
 import {
   cycleValue,
@@ -31,9 +32,9 @@ import {
   type PickerState,
 } from "./ui-kit-controls.tsx"
 import { SettingsHeader, SettingsRowList, SettingsTabNav } from "./ui-kit-layout.tsx"
-import { displayWidth, fitSingleLine, FocusTextarea, keyedHover, StaticText } from "./ui-kit-primitives.tsx"
+import { displayWidth } from "./ui-kit-primitives.tsx"
 
-export { displayWidth, fitSingleLine, FocusTextarea, keyedHover, StaticText }
+export { displayWidth }
 
 const WIDE_BREAKPOINT = 72
 const NAV_WIDTH = 16
@@ -47,17 +48,6 @@ export interface SettingsUiCopy {
   readonly invalidInput: string
 }
 
-function defaultUiCopy(): SettingsUiCopy {
-  const s = resolveMessages(undefined).settings
-  return {
-    footerHint: s.footerHint,
-    footerHintEditing: s.footerHintEditing,
-    footerHintPicker: s.footerHintPicker,
-    searchPlaceholder: s.searchPlaceholder,
-    invalidInput: s.invalidInput,
-  }
-}
-
 export interface SettingsPanelProps {
   readonly context: Context
   readonly title: string
@@ -67,14 +57,13 @@ export interface SettingsPanelProps {
   readonly onCycleScope?: (delta: -1 | 1) => void | Promise<void>
   readonly onAddScope?: () => void | Promise<void>
   readonly updateBadge?: () => HeaderUpdateBadge | undefined
-  readonly uiCopy?: () => SettingsUiCopy
-  readonly footerHint?: () => string
-  readonly initialTabId?: string
+  readonly uiCopy: () => SettingsUiCopy
+  readonly locale?: () => string | undefined
 }
 
 export function SettingsPanel(props: SettingsPanelProps) {
   const theme = props.context.theme
-  const [tabId, setTabId] = createSignal<string>(props.initialTabId ?? props.tabs()[0]?.id ?? "")
+  const [tabId, setTabId] = createSignal<string>(props.tabs()[0]?.id ?? "")
   const [cursorByTab, setCursorByTab] = createSignal<Readonly<Record<string, number>>>({})
   const [editing, setEditing] = createSignal<InlineEditState | undefined>(undefined)
   const [editText, setEditText] = createSignal<string>("")
@@ -86,13 +75,28 @@ export function SettingsPanel(props: SettingsPanelProps) {
   let listBox: ScrollBoxRenderable | undefined
   let editArea: TextareaRenderable | undefined
   let subDialogPending = false
+  let subDialogTimer: ReturnType<typeof setTimeout> | undefined
+  let disposed = false
+  onCleanup(() => {
+    disposed = true
+    if (subDialogTimer !== undefined) {
+      clearTimeout(subDialogTimer)
+      subDialogTimer = undefined
+      subDialogPending = false
+    }
+  })
 
-  const uiCopy = createMemo<SettingsUiCopy>(() => props.uiCopy?.() ?? defaultUiCopy())
+  const uiCopy = createMemo<SettingsUiCopy>(() => props.uiCopy())
 
   const deferSubDialog = (task: () => void | Promise<void>): void => {
-    if (subDialogPending) return
+    if (subDialogPending || disposed) return
     subDialogPending = true
-    setTimeout(() => {
+    subDialogTimer = setTimeout(() => {
+      subDialogTimer = undefined
+      if (disposed) {
+        subDialogPending = false
+        return
+      }
       void Promise.resolve(task()).finally(() => {
         subDialogPending = false
       })
@@ -177,8 +181,14 @@ export function SettingsPanel(props: SettingsPanelProps) {
   }
 
   const closeEdit = (): void => {
+    editArea = undefined
     setEditing(undefined)
     setEditError(undefined)
+  }
+
+  const dismissTransient = (): void => {
+    closeEdit()
+    setPicker(undefined)
   }
 
   const cycleRow = (
@@ -238,8 +248,9 @@ export function SettingsPanel(props: SettingsPanelProps) {
     if (row !== undefined) fn(row)
   }
 
-  const km = resolveMessages(undefined).settings.keymap
-  props.context.keymap.layer(() => ({
+  props.context.keymap.layer(() => {
+    const km = resolveMessages(props.locale?.()).settings.keymap
+    return {
     mode: "modal",
     enabled: editing() === undefined && picker() === undefined,
     priority: 10,
@@ -265,56 +276,68 @@ export function SettingsPanel(props: SettingsPanelProps) {
       ],
       { group: km.group },
     ),
-  }))
+    }
+  })
 
-  props.context.keymap.layer(() => ({
-    mode: "modal",
-    enabled: editing() !== undefined,
-    priority: 20,
-    commands: bindCommands(
-      [
-        ["enter", commitInlineEdit, { title: km.commit }],
-        ["escape", closeEdit, { title: km.cancelEdit }],
-      ],
-      { group: km.group },
-    ),
-  }))
-
-  props.context.keymap.layer(() => ({
-    mode: "modal",
-    enabled: picker() !== undefined,
-    priority: 20,
-    commands: bindCommands(
-      [
-        ["up", () => setPickerIndex((idx) => Math.max(0, idx - 1)), { title: km.pickerUp }],
-        ["down", () => { setPickerIndex((idx) => Math.min(Math.max(0, filteredPickerOptions().length - 1), idx + 1)) }, { title: km.pickerDown }],
+  props.context.keymap.layer(() => {
+    const km = resolveMessages(props.locale?.()).settings.keymap
+    return {
+      mode: "modal",
+      enabled: editing() !== undefined,
+      priority: 20,
+      commands: bindCommands(
         [
-          "enter",
-          () => {
-            const current = picker()
-            const chosen = filteredPickerOptions()[pickerIndex()]
-            if (current === undefined || chosen === undefined) return
-            setPicker(undefined)
-            void current.onPick(chosen.value)
-          },
-          { title: km.pickerSelect },
+          ["enter", commitInlineEdit, { title: km.commit }],
+          ["escape", closeEdit, { title: km.cancelEdit }],
         ],
-        ["escape", () => { setPicker(undefined) }, { title: km.pickerClose }],
-      ],
-      { group: km.group },
-    ),
-  }))
+        { group: km.group },
+      ),
+    }
+  })
+
+  props.context.keymap.layer(() => {
+    const km = resolveMessages(props.locale?.()).settings.keymap
+    return {
+      mode: "modal",
+      enabled: picker() !== undefined,
+      priority: 20,
+      commands: bindCommands(
+        [
+          ["up", () => setPickerIndex((idx) => Math.max(0, idx - 1)), { title: km.pickerUp }],
+          ["down", () => { setPickerIndex((idx) => Math.min(Math.max(0, filteredPickerOptions().length - 1), idx + 1)) }, { title: km.pickerDown }],
+          [
+            "enter",
+            () => {
+              const current = picker()
+              const chosen = filteredPickerOptions()[pickerIndex()]
+              if (current === undefined || chosen === undefined) return
+              setPicker(undefined)
+              void current.onPick(chosen.value)
+            },
+            { title: km.pickerSelect },
+          ],
+          ["escape", () => { setPicker(undefined) }, { title: km.pickerClose }],
+        ],
+        { group: km.group },
+      ),
+    }
+  })
 
   const isWide = createMemo(() => {
     const width = props.context.renderer.width
     return !Number.isFinite(width) || width <= 0 || width >= WIDE_BREAKPOINT
   })
 
-  const listWidth = createMemo(() => {
+  const isCompact = createMemo(() => {
     const rawWidth = props.context.renderer.width
-    const effective = Number.isFinite(rawWidth) && rawWidth > 0 ? rawWidth : 84
-    const dialogWidth = Math.max(44, Math.min(84, effective - 4))
-    return isWide() ? Math.max(24, dialogWidth - NAV_WIDTH - 8) : Math.max(24, dialogWidth - 6)
+    return Number.isFinite(rawWidth) && rawWidth > 0 && rawWidth < 50
+  })
+
+  const listWidth = createMemo(() => {
+    const dialogWidth = resolveDialogWidth(props.context)
+    return isWide()
+      ? Math.max(20, dialogWidth - NAV_WIDTH - 8)
+      : Math.max(18, dialogWidth - (isCompact() ? 2 : 6))
   })
 
   const bodyHeight = createMemo(() => {
@@ -326,11 +349,18 @@ export function SettingsPanel(props: SettingsPanelProps) {
   const footerText = createMemo(() => {
     if (picker() !== undefined) return uiCopy().footerHintPicker
     if (editing() !== undefined) return uiCopy().footerHintEditing
-    return props.footerHint?.() ?? uiCopy().footerHint
+    return uiCopy().footerHint
   })
 
   return (
-    <box flexDirection="column" paddingLeft={2} paddingRight={2} paddingBottom={1} gap={1} width="100%">
+    <box
+      flexDirection="column"
+      paddingLeft={isCompact() ? 1 : 2}
+      paddingRight={isCompact() ? 1 : 2}
+      paddingBottom={1}
+      gap={1}
+      width="100%"
+    >
       <SettingsHeader
         theme={theme}
         title={props.title}
@@ -343,7 +373,10 @@ export function SettingsPanel(props: SettingsPanelProps) {
         <SettingsScopeBar
           theme={theme}
           scopes={props.scopes?.() ?? []}
-          onSelectScope={props.onSelectScope}
+          onSelectScope={(id) => {
+            dismissTransient()
+            void props.onSelectScope?.(id)
+          }}
           onAddScope={props.onAddScope}
           deferSubDialog={deferSubDialog}
         />
@@ -372,7 +405,10 @@ export function SettingsPanel(props: SettingsPanelProps) {
             activeTabId={() => activeTab()?.id}
             isWide={isWide}
             navWidth={NAV_WIDTH}
-            onSelectTab={setTabId}
+            onSelectTab={(id) => {
+              dismissTransient()
+              setTabId(id)
+            }}
           />
           <SettingsRowList
             theme={theme}
@@ -386,11 +422,11 @@ export function SettingsPanel(props: SettingsPanelProps) {
         </box>
       </Show>
 
-      <Show when={editing()}>
+      <Show when={editing()} keyed>
         {(current) => (
           <SettingsInlineEditBar
             theme={theme}
-            editing={current()}
+            editing={current}
             error={editError()}
             onChange={(text) => { setEditText(text); setEditError(undefined) }}
             onRef={(el) => { editArea = el }}

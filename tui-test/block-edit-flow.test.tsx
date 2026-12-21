@@ -7,23 +7,7 @@ import { resolveMessages } from "../src/i18n/index.ts"
 import type { SummaryBlock } from "../src/shared/blocks.ts"
 import { DEFAULT_SETTINGS, type Settings } from "../src/shared/settings.ts"
 import { SummarySection } from "../src/tui/panel/summaries.tsx"
-
-/** 输入：无；输出：弹窗需要的最小主题。 */
-function fakeTheme(): Context["theme"] {
-  return {
-    text: {
-      base: "#ffffff",
-      muted: "#888888",
-      feedback: {
-        success: { base: "#00ff00" },
-        warning: { base: "#ffff00" },
-        error: { base: "#ff0000" },
-        info: { base: "#00aaff" },
-      },
-    },
-    background: { raised: { high: "#222222" } },
-  } as unknown as Context["theme"]
-}
+import { fakeTheme } from "./helpers.ts"
 
 const BODY = "T=标题|G=目标\nPREFILL_MARKER"
 
@@ -160,7 +144,7 @@ describe("摘要块编辑链路", () => {
       // 3. 直接打字（光标在开头）+ ctrl+s 提交。
       await app.mockInput.typeText("X")
       app.mockInput.pressKey("s", { ctrl: true })
-      await Bun.sleep(50)
+      await app.waitFor(() => calls.length === 1)
       expect(calls).toHaveLength(1)
       const input = calls[0]?.input as {
         sessionID: string
@@ -206,7 +190,7 @@ describe("摘要块编辑链路", () => {
       }
       await app.mockInput.typeText("Y")
       app.mockInput.pressKey("s", { meta: true })
-      await Bun.sleep(50)
+      await app.waitFor(() => calls.length === 1)
       expect(calls).toHaveLength(1)
       expect((calls[0]?.input as { text: string }).text).toBe(`Y${BODY}`)
     } finally {

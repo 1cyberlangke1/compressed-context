@@ -4,41 +4,8 @@ import { describe, expect, it } from "vitest"
 
 import { handleCompactionEvent, reconcileAll } from "../src/compression/events.ts"
 import { createStateStore, stateStore } from "../src/compression/state-store.ts"
-import { loadState, stateKey, type Block, type StorageLike } from "../src/compression/state.ts"
-
-/** 带 scan 的内存 storage，够 reconcileAll 分页用。 */
-type ScanStorage = StorageLike & {
-  readonly scan: (options: { prefix: string; limit: number; after?: string }) => Promise<{
-    entries: readonly { key: string; value: unknown }[]
-    next?: string
-  }>
-}
-
-/** 输入：初始键值；输出：内存 storage。 */
-function memoryStorage(initial: Record<string, unknown> = {}): ScanStorage {
-  const values = new Map<string, Schema.Json>(Object.entries(initial) as [string, Schema.Json][])
-  return {
-    get: (key) => Promise.resolve(values.get(key)),
-    set: (key, value) => {
-      values.set(key, value)
-      return Promise.resolve()
-    },
-    remove: (key) => {
-      values.delete(key)
-      return Promise.resolve()
-    },
-    scan: ({ prefix, limit, after }) => {
-      const keys = [...values.keys()]
-        .filter((key) => key.startsWith(prefix) && (after === undefined || key > after))
-        .sort()
-      const page = keys.slice(0, limit)
-      return Promise.resolve({
-        entries: page.map((key) => ({ key, value: values.get(key) })),
-        ...(page.length === limit && page.length > 0 ? { next: page[page.length - 1] } : {}),
-      })
-    },
-  }
-}
+import { loadState, stateKey, type Block } from "../src/compression/state.ts"
+import { createMemoryStorage as memoryStorage, type ScanStorage } from "./helpers.ts"
 
 /** 输入：id；输出：最小合法块。 */
 function block(id: string): Block {

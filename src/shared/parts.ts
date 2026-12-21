@@ -7,14 +7,14 @@
  */
 
 /** 工具 part 的 state；只保留计数和转录需要的字段。 */
-export interface ToolStateLike {
+interface ToolStateLike {
   readonly input?: unknown
   readonly content?: unknown
   readonly output?: unknown
 }
 
 /** 工具 part 的最小形状。 */
-export interface ToolPartLike {
+interface ToolPartLike {
   readonly name?: string | undefined
   readonly input?: unknown
   readonly result?: unknown
@@ -58,7 +58,7 @@ export const RECENT_TAG = /<recent-context>([\s\S]*?)<\/recent-context>/
  * 输出：可读文本；数组只拼 text 项，其余项退回 JSON。
  * 预期：不丢工具输出，同时避免把媒体 base64 当普通文本展开。
  */
-export function toolResultText(value: unknown): string {
+export function toolResultText(value: unknown, seen = new WeakSet<object>()): string {
   if (typeof value === "string") return value
   if (Array.isArray(value)) {
     return value
@@ -73,10 +73,12 @@ export function toolResultText(value: unknown): string {
       .join("\n")
   }
   if (typeof value === "object" && value !== null) {
+    if (seen.has(value)) return ""
+    seen.add(value)
     const record = value as { readonly content?: unknown; readonly output?: unknown; readonly value?: unknown }
-    if (record.content !== undefined) return toolResultText(record.content)
-    if (record.output !== undefined) return toolResultText(record.output)
-    if (record.value !== undefined) return toolResultText(record.value)
+    if (record.content !== undefined) return toolResultText(record.content, seen)
+    if (record.output !== undefined) return toolResultText(record.output, seen)
+    if (record.value !== undefined) return toolResultText(record.value, seen)
   }
   return stringify(value)
 }

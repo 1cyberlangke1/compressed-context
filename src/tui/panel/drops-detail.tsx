@@ -32,18 +32,24 @@ function DiffLine(props: {
  * 预期：只展示实测事实；没有断点时明确说明没有可对照的报文。
  */
 export function DropDetail(props: {
-  readonly context: Context
-  readonly sessionID: string
   readonly theme: Context["theme"]
   readonly copy: ReturnType<typeof resolveMessages>
+  readonly locale?: string | undefined
   readonly drop: CacheDrop
   readonly onOpenCompare: () => void
   readonly onOpenNode: (node: CacheDropNode, path: readonly string[]) => void
+  readonly treeOpen?: () => boolean
+  readonly onToggleTree?: () => void
 }) {
   const outline = createMemo(() => props.drop.outline ?? [])
   const groups = createMemo(() => groupOutline(outline()))
   const tree = createMemo(() => props.drop.tree ?? [])
-  const [treeOpen, setTreeOpen] = createSignal(false)
+  const [localTreeOpen, setLocalTreeOpen] = createSignal(false)
+  const treeOpen = () => (props.treeOpen !== undefined ? props.treeOpen() : localTreeOpen())
+  const toggleTree = (): void => {
+    if (props.onToggleTree !== undefined) props.onToggleTree()
+    else setLocalTreeOpen(!localTreeOpen())
+  }
   const [openPaths, setOpenPaths] = createSignal<ReadonlySet<string>>(new Set())
   const [openGroups, setOpenGroups] = createSignal<ReadonlySet<string>>(new Set())
 
@@ -64,11 +70,16 @@ export function DropDetail(props: {
 
   return (
     <box flexDirection="column" width="100%" gap={1}>
-      <box flexDirection="row" gap={1}>
+      <box flexDirection="row" gap={1} flexWrap="wrap">
         <text fg={props.theme.text.base}>
           <b>{props.copy.drops.kind[props.drop.kind ?? "unknown"]}</b>
         </text>
-        <text fg={props.theme.text.muted}>{`${props.copy.drops.causeIcon[props.drop.cause]} ${props.copy.drops.cause[props.drop.cause]}`}</text>
+        <text fg={props.theme.text.muted} width={2} flexShrink={0} wrapMode="none">
+          {props.copy.drops.causeIcon[props.drop.cause]}
+        </text>
+        <text fg={props.theme.text.muted} flexShrink={0} wrapMode="none">
+          {props.copy.drops.cause[props.drop.cause]}
+        </text>
         <text fg={props.theme.text.muted}>{segmentLabel(props.drop.breakPoint)}</text>
         <Show when={props.drop.model}>
           {(model) => <text fg={props.theme.text.muted}>{model()}</text>}
@@ -139,7 +150,7 @@ export function DropDetail(props: {
             height={1}
             gap={1}
             onMouseDown={() => {
-              setTreeOpen(!treeOpen())
+              toggleTree()
             }}
           >
             <text fg={props.theme.text.base} selectable={false}>
@@ -161,7 +172,7 @@ export function DropDetail(props: {
                         when={group.array}
                         fallback={
                           <text fg={props.theme.text.base} wrapMode="none">
-                            {`${group.name} ${props.copy.drops.chars((group.leaves[0]?.chars ?? 0).toLocaleString())}`}
+                            {`${group.name} ${props.copy.drops.chars((group.leaves[0]?.chars ?? 0).toLocaleString(props.locale))}`}
                           </text>
                         }
                       >
@@ -183,7 +194,7 @@ export function DropDetail(props: {
                               {(leaf) => (
                                 <box paddingLeft={2} flexShrink={0}>
                                   <text fg={props.theme.text.muted} wrapMode="none">
-                                    {`${leaf.label} ${props.copy.drops.chars(leaf.chars.toLocaleString())}`}
+                                    {`${leaf.label} ${props.copy.drops.chars(leaf.chars.toLocaleString(props.locale))}`}
                                   </text>
                                 </box>
                               )}
@@ -207,6 +218,7 @@ export function DropDetail(props: {
                     onOpen={props.onOpenNode}
                     theme={props.theme}
                     copy={props.copy}
+                    locale={props.locale}
                   />
                 )}
               </For>

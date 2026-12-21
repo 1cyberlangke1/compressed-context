@@ -24,13 +24,13 @@ import { resolveLimit } from "./window-limit.ts"
 /** 提醒正文的固定前缀：既用于拼提示词，也用于识别「这条 user 消息是我们自己注入的」。 */
 export const NUDGE_PREFIX = "[context-reminder]"
 
-/** 输入：会话状态；输出：是否已有在途 pending 阻止本轮动作。 */
-function blockedByPending(state: State): boolean {
-  if (state.pending !== undefined) {
-    const marked = state.pendingAt
-    return marked === undefined || Date.now() - marked < PENDING_TIMEOUT_MS
-  }
-  return false
+/** 输入：会话状态 + 当前时间戳；输出：是否已有未过期的在途 pending（含时钟回拨保护）。 */
+export function hasActivePending(state: State, now = Date.now()): boolean {
+  if (state.pending === undefined) return false
+  const marked = state.pendingAt
+  if (marked === undefined) return true
+  const pendingElapsed = now - marked
+  return pendingElapsed >= 0 && pendingElapsed < PENDING_TIMEOUT_MS
 }
 
 /** transcript 里工具结果的截断上限（字符数），与 buildTranscript 口径一致。 */
@@ -113,7 +113,6 @@ function lastMessageIsNudge(messages: readonly MessageLike[]): boolean {
  */
 export function buildNudgeText(input: {
   readonly growthTokens: number
-  readonly categories: TokenCategories
   readonly hasCompressed: boolean
   readonly format: SummaryFormat
   readonly promptTokens?: number
@@ -190,7 +189,7 @@ export async function maybeNudge(input: NudgeInput): Promise<string | undefined>
     // 无锁预读：pending/phase 命中直接跳过，连分类扫描与 transcript 检查都不做。
     // 这是优化短路，快照可能陈旧（≤ 缓存 TTL），事务内会再次权威判定。
     const preState = await loadState(input.ctx.storage, input.sessionID)
-    if (blockedByPending(preState) || preState.phase !== undefined) return undefined
+    if (hasActivePending(preState) || preState.phase !== undefined) return undefined
 
     // 只看会增长的内容（工具定义 + 工具结果 + 文本 + 媒体），不拿整段 prompt 做减法。
     const categories =
@@ -220,7 +219,7 @@ export async function maybeNudge(input: NudgeInput): Promise<string | undefined>
       | undefined
     >(input.sessionID, (state) => {
       if (isCompactionInFlight(input.sessionID)) return { result: undefined }
-      if (blockedByPending(state) || state.phase !== undefined) return { result: undefined }
+      if (hasActivePending(state) || state.phase !== undefined) return { result: undefined }
 
       if (state.nudgeBaselineTokens === undefined || state.nudgeBaselineTokens > total) {
         return {
@@ -259,7 +258,6 @@ export async function maybeNudge(input: NudgeInput): Promise<string | undefined>
     const promptTokens = totalCategories(outcome.categories)
     const notice = buildNudgeText({
       growthTokens: outcome.growthTokens,
-      categories: outcome.categories,
       hasCompressed: outcome.hasCompressed,
       format: settings.summaryFormat,
       ...(promptTokens > 0 && contextLimit !== undefined && contextLimit > 0

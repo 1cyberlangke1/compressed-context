@@ -9,7 +9,7 @@
  * - copy-paste 语义：不修改任何块状态；块保持折叠，内容只是 tool result 文本。
  */
 
-import { appendFile } from "node:fs/promises"
+import { open, type FileHandle } from "node:fs/promises"
 
 import { diagnostic, type Diagnostic } from "../shared/diagnostic.ts"
 import { stringify } from "../shared/parts.ts"
@@ -43,12 +43,6 @@ export interface DecompressLimits {
   readonly showTokens: boolean
   /** 测试可注入独立目录与时钟；生产使用默认单例。 */
   readonly tempFiles?: TempFileStore
-}
-
-const DEFAULT_LIMITS: DecompressLimits = {
-  inlineMax: INLINE_MAX,
-  tempCap: TEMP_CAP,
-  showTokens: true,
 }
 
 /** 解压工具结果；ok 时 inline 或 path 至少一项存在。error 同时带 message（兼容旧消费方）与编译器式诊断。 */
@@ -100,6 +94,7 @@ async function renderStoredPart(
   index: number,
   tempFiles: TempFileStore,
   cap: number,
+  protectedPath: string | undefined,
 ): Promise<string> {
   if (part.type === "text") return part.text ?? ""
   if (part.type === "tool-call") {
@@ -112,7 +107,7 @@ async function renderStoredPart(
   const filename = part.filename === undefined ? "" : ` "${part.filename}"`
   const mime = source?.mediaType ?? "unknown"
   if (source?.type === "base64" && source.data !== undefined && source.data.length > 0) {
-    const path = await tempFiles.writeMedia(sessionID, blockID, index, source.data, part.filename, cap)
+    const path = await tempFiles.writeMedia(sessionID, blockID, index, source.data, part.filename, cap, protectedPath)
     return `[media ${mime}${filename} saved to: ${path}]`
   }
   const kind = source?.type ?? "unknown"
@@ -127,6 +122,7 @@ async function renderStoredMessage(
   messageIndex: number,
   tempFiles: TempFileStore,
   cap: number,
+  protectedPath: string | undefined,
 ): Promise<string> {
   const lines: string[] = []
   for (const [partIndex, part] of message.content.entries()) {
@@ -137,6 +133,7 @@ async function renderStoredMessage(
       messageIndex * 1000 + partIndex,
       tempFiles,
       cap,
+      protectedPath,
     )
     if (text.length === 0) continue
     lines.push(message.role === "user" ? `[User]\n${text}` : text)
@@ -156,9 +153,10 @@ async function appendStoredTranscript(
   tempFiles: TempFileStore,
   cap: number,
   append: (text: string) => Promise<void>,
+  getProtectedPath: () => string | undefined,
 ): Promise<void> {
   const renderAndAppend = async (message: StoredMessage, index: number): Promise<void> => {
-    const text = await renderStoredMessage(message, sessionID, block.id, index, tempFiles, cap)
+    const text = await renderStoredMessage(message, sessionID, block.id, index, tempFiles, cap, getProtectedPath())
     if (text.length > 0) await append(text)
   }
   try {
@@ -199,7 +197,7 @@ export async function resolveDecompress(
   args: Record<string, unknown>,
   ctx: { readonly storage: StorageLike },
   sessionID: string,
-  limits: DecompressLimits = DEFAULT_LIMITS,
+  limits: DecompressLimits = { inlineMax: INLINE_MAX, tempCap: TEMP_CAP, showTokens: true },
 ): Promise<DecompressResult> {
   const raw = args["block"]
   if (typeof raw !== "string" || raw.trim().length === 0) {
@@ -249,8 +247,12 @@ export async function resolveDecompress(
     })
   }
 
+  const WRITE_BUFFER_BYTES = 64 * 1024
   const chunks: string[] = []
   let filePath: string | undefined
+  let fileHandle: FileHandle | undefined
+  const writeBuf: string[] = []
+  let writeBufChars = 0
   let chars = 0
   let tokens = 0
   let first = true
@@ -259,6 +261,14 @@ export async function resolveDecompress(
     Number.isFinite(limits.inlineMax) && limits.inlineMax >= 0 ? Math.floor(limits.inlineMax) : INLINE_MAX
   const safeTempCap =
     Number.isFinite(limits.tempCap) && limits.tempCap >= 1 ? Math.floor(limits.tempCap) : TEMP_CAP
+
+  const flushWriteBuf = async (): Promise<void> => {
+    if (writeBuf.length === 0 || filePath === undefined) return
+    fileHandle ??= await open(filePath, "a")
+    await fileHandle.write(writeBuf.join(""))
+    writeBuf.length = 0
+    writeBufChars = 0
+  }
 
   /** 追加一段文本；超过内联上限后转为临时文件，避免全文常驻内存。 */
   const append = async (text: string): Promise<void> => {
@@ -269,7 +279,11 @@ export async function resolveDecompress(
     chars += payload.length
     tokens += countText(payload)
     if (filePath !== undefined) {
-      await appendFile(filePath, payload)
+      writeBuf.push(payload)
+      writeBufChars += payload.length
+      if (writeBufChars >= WRITE_BUFFER_BYTES) {
+        await flushWriteBuf()
+      }
       return
     }
     chunks.push(payload)
@@ -297,7 +311,7 @@ export async function resolveDecompress(
     visited.add(block.id)
     const sources = sourceIdsOf(block)
     if (sources.length === 0) {
-      await appendStoredTranscript(ctx.storage, sessionID, block, tempFiles, safeTempCap, append)
+      await appendStoredTranscript(ctx.storage, sessionID, block, tempFiles, safeTempCap, append, () => filePath)
       return
     }
     if (level >= limit) {
@@ -315,8 +329,15 @@ export async function resolveDecompress(
     }
   }
 
-  await walk(target, 0)
-  if (chars === 0) await append("(no restorable content for this block)")
+  try {
+    await walk(target, 0)
+    if (chars === 0) await append("(no restorable content for this block)")
+    await flushWriteBuf()
+  } finally {
+    if (fileHandle !== undefined) {
+      await fileHandle.close().catch(() => undefined)
+    }
+  }
 
   const tokenLabel = limits.showTokens ? ` · ≈${tokens.toString()} tok` : ""
   const depthLabel = full ? ", full" : depth === undefined ? "" : `, depth ${depth.toString()}`

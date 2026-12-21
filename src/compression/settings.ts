@@ -1,3 +1,4 @@
+import { setBounded } from "../shared/bounded.ts"
 import type { Plugin } from "@opencode/plugin"
 
 import {
@@ -54,13 +55,7 @@ async function readMergedConfigCached(paths: readonly string[]): Promise<CachedC
   const settings = normalizeSettings(result.values)
   const serverSettings = parseServerSettings(settings) ?? DEFAULT_SERVER_SETTINGS
   const entry: CachedConfigEntry = { at: Date.now(), result, settings, serverSettings }
-  configCache.delete(key)
-  configCache.set(key, entry)
-  while (configCache.size > MAX_CONFIG_CACHE_ENTRIES) {
-    const oldest = configCache.keys().next().value
-    if (oldest === undefined) break
-    configCache.delete(oldest)
-  }
+  setBounded(configCache, key, entry, MAX_CONFIG_CACHE_ENTRIES)
   return entry
 }
 
@@ -205,12 +200,12 @@ export async function saveSettings(
   const removed =
     Object.keys(pruned).length === 0 && currentModels !== undefined
       ? [["models"]]
-      : diffRemovedPaths({ models: currentModels ?? {} }, { models: pruned }).map((entry) => entry.path)
+      : diffRemovedPaths({ models: currentModels ?? {} }, { models: pruned })
   if (removed.length > 0) {
     const result = await removeConfigValues(target, removed)
     if (!result.ok) throw new Error(result.error)
   }
   // 写盘后立刻失效，避免随后的 settingsGet 读到旧缓存。
-  configCache.delete(configCacheKey(paths))
+  clearConfigCache()
   return target
 }

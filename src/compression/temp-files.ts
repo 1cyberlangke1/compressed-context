@@ -35,6 +35,7 @@ export interface TempFileStore {
     data: string,
     filename: string | undefined,
     cap?: number,
+    protectedPath?: string,
   ): Promise<string>
   /** 输入：会话；输出：删除的文件数；预期：跨进程也能按文件名前缀找到该会话的文件。 */
   deleteSession(sessionID: string): Promise<number>
@@ -102,9 +103,9 @@ export function createTempFileStore(options: TempFileStoreOptions = {}): TempFil
    * 输出：无。
    * 预期：只淘汰该会话自己的文件；未超限时直接跳过所有 stat 系统调用。
    */
-  const enforceCap = async (sessionID: string, cap: number): Promise<void> => {
+  const enforceCap = async (sessionID: string, cap: number, protectedPath?: string): Promise<void> => {
     if (!Number.isFinite(cap) || cap <= 0) return
-    const paths = await sessionFiles(sessionID)
+    const paths = (await sessionFiles(sessionID)).filter((path) => path !== protectedPath)
     if (paths.length <= cap) return
     const stats = await Promise.all(
       paths.map(async (path) => {
@@ -142,6 +143,7 @@ export function createTempFileStore(options: TempFileStoreOptions = {}): TempFil
     data: string,
     filename: string | undefined,
     cap = defaultCap,
+    protectedPath?: string,
   ): Promise<string> => {
     const safeName = (filename ?? "").replace(/[^a-zA-Z0-9._-]/g, "-").slice(0, 80)
     const suffix = safeName.length > 0 ? `-${safeName}` : ""
@@ -150,7 +152,7 @@ export function createTempFileStore(options: TempFileStoreOptions = {}): TempFil
       `${suffix}-${randomUUID()}.bin`
     const path = join(directory, name)
     await writeFile(path, Buffer.from(data, "base64"), { mode: 0o600 })
-    await enforceCap(sessionID, cap)
+    await enforceCap(sessionID, cap, protectedPath)
     return path
   }
 

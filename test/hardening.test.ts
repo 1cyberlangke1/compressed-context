@@ -1,4 +1,3 @@
-import type { Schema } from "effect"
 import type { Plugin } from "@opencode/plugin"
 import { describe, expect, it, vi } from "vitest"
 
@@ -6,23 +5,8 @@ import { resolveLimit } from "../src/compression/auto.ts"
 import { clearDeletedSessions, isSessionDeleted, markSessionDeleted } from "../src/compression/deleted-sessions.ts"
 import { createStateStore } from "../src/compression/state-store.ts"
 import { updateSessionMetadata } from "../src/compression/session-metadata.ts"
-import { stateKey, type State, type StorageLike } from "../src/compression/state.ts"
-
-/** 输入：初始键值；输出：共享同一份 Map 的内存 storage。 */
-function memoryStorage(initial: Record<string, unknown> = {}): StorageLike {
-  const values = new Map<string, Schema.Json>(Object.entries(initial) as [string, Schema.Json][])
-  return {
-    get: (key) => Promise.resolve(values.get(key)),
-    set: (key, value) => {
-      values.set(key, value)
-      return Promise.resolve()
-    },
-    remove: (key) => {
-      values.delete(key)
-      return Promise.resolve()
-    },
-  }
-}
+import { stateKey, type State } from "../src/compression/state.ts"
+import { createMemoryStorage as memoryStorage } from "./helpers.ts"
 
 describe("窗口缓存按会话隔离", () => {
   it("知道会话时不写全局 window:last / window:effective", async () => {
@@ -77,16 +61,20 @@ describe("状态锁跨 StateStore 共享", () => {
     const second = createStateStore({ ...shared })
     const base: State = { blocks: [], attempts: 0 }
 
-    await Promise.all([
-      first.transact("ses_a", async (state) => {
-        await new Promise((resolve) => setTimeout(resolve, 5))
-        return { next: { ...state, attempts: state.attempts + 1 }, result: undefined }
-      }),
-      second.transact("ses_a", (state) => ({
-        next: { ...state, attempts: state.attempts + 1 },
-        result: undefined,
-      })),
-    ])
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    const firstTx = first.transact("ses_a", async (state) => {
+      await firstGate
+      return { next: { ...state, attempts: state.attempts + 1 }, result: undefined }
+    })
+    const secondTx = second.transact("ses_a", (state) => ({
+      next: { ...state, attempts: state.attempts + 1 },
+      result: undefined,
+    }))
+    releaseFirst()
+    await Promise.all([firstTx, secondTx])
 
     const saved = await shared.get(stateKey("ses_a"))
     expect((saved as unknown as State).attempts).toBe(2)

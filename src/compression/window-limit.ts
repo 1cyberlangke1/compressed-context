@@ -1,3 +1,4 @@
+import { setBounded, weakMapEntry } from "../shared/bounded.ts"
 import type { Plugin } from "@opencode/plugin"
 
 import {
@@ -27,12 +28,7 @@ const writtenValues = new WeakMap<StorageLike, Map<string, string | number>>()
 
 /** 输入：storage；输出：该 storage 对应的写入值缓存。 */
 function writeCacheFor(storage: StorageLike): Map<string, string | number> {
-  let map = writtenValues.get(storage)
-  if (map === undefined) {
-    map = new Map<string, string | number>()
-    writtenValues.set(storage, map)
-  }
-  return map
+  return weakMapEntry(writtenValues, storage, () => new Map())
 }
 
 /**
@@ -48,13 +44,7 @@ async function setWindowIfChanged(
   const cache = writeCacheFor(storage)
   if (cache.get(key) === value) return
   await storage.set(key, value)
-  cache.delete(key)
-  cache.set(key, value)
-  while (cache.size > MAX_WRITE_CACHE_KEYS) {
-    const oldest = cache.keys().next().value
-    if (oldest === undefined) break
-    cache.delete(oldest)
-  }
+  setBounded(cache, key, value, MAX_WRITE_CACHE_KEYS)
 }
 
 /**
@@ -133,13 +123,7 @@ export async function resolveLimit(
       const limit = info?.limit.context
       if (typeof limit === "number" && Number.isFinite(limit) && limit > 0) {
         native = limit
-        limitCache.delete(key)
-        limitCache.set(key, { at: Date.now(), limit })
-        while (limitCache.size > MAX_LIMIT_CACHE_ENTRIES) {
-          const oldest = limitCache.keys().next().value
-          if (oldest === undefined) break
-          limitCache.delete(oldest)
-        }
+        setBounded(limitCache, key, { at: Date.now(), limit }, MAX_LIMIT_CACHE_ENTRIES)
         await rememberWindow(ctx, model.providerID, model.id, limit, sessionID)
       }
     } catch {

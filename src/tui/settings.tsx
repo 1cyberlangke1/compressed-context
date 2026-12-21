@@ -50,6 +50,7 @@ export function SettingsCommand(props: {
   const openUpdate = createUpdateMenu(props.context, copy, {
     deps: props.updateDeps ?? DEFAULT_UPDATE_DEPS,
     onResult: setUpdateResult,
+    locale: () => localeArgument(props.settings.locale),
   })
 
   const routeSessionID = (): string | undefined => {
@@ -96,12 +97,20 @@ export function SettingsCommand(props: {
     return picked === undefined ? undefined : { providerID: picked.providerID, id: picked.modelID }
   }
 
+  const scopeKeys = createMemo<readonly string[]>(() => {
+    const currentKey = currentKeyOf(modelEntries(), currentModel())
+    return [...new Set([GLOBAL_SCOPE, ...(currentKey !== undefined ? [currentKey] : []), ...Object.keys(props.settings.models)])]
+  })
+
+  const effectiveScope = createMemo<string>(() =>
+    scopeKeys().includes(activeScope()) ? activeScope() : GLOBAL_SCOPE,
+  )
+
   /** 输入：无；输出：顶部作用域芯片列表（全局 + 当前模型 + 已配置模型）。 */
   const scopes = createMemo<readonly ScopeChip[]>(() => {
     const currentKey = currentKeyOf(modelEntries(), currentModel())
-    const keys = [...new Set([GLOBAL_SCOPE, ...(currentKey !== undefined ? [currentKey] : []), ...Object.keys(props.settings.models)])]
-    const effectiveScope = keys.includes(activeScope()) ? activeScope() : GLOBAL_SCOPE
-    return keys.map((key) => ({
+    const active = effectiveScope()
+    return scopeKeys().map((key) => ({
       id: key,
       label:
         key === GLOBAL_SCOPE
@@ -109,7 +118,7 @@ export function SettingsCommand(props: {
           : key === currentKey
             ? `${copy().settings.modelCurrent}: ${formatScopeLabel(key)}`
             : formatScopeLabel(key),
-      active: key === effectiveScope,
+      active: key === active,
     }))
   })
 
@@ -136,17 +145,24 @@ export function SettingsCommand(props: {
     const pickedKey = await showUnifiedSelect<string>(props.context, {
       title: copy().settings.modelPicker,
       placeholder: copy().settings.modelPickerHint,
-      options: pickerOptions.map((option) => ({
-        title: option.title,
-        value: option.value.key,
-        ...(option.description === undefined ? {} : { detail: option.description }),
-      })),
+      locale: localeArgument(props.settings.locale),
+      options: pickerOptions.map((option) => {
+        const detail = [option.description, option.footer]
+          .filter((part): part is string => part !== undefined && part.length > 0)
+          .join(" · ")
+        return {
+          title: option.title,
+          value: option.value.key,
+          ...(detail.length === 0 ? {} : { detail }),
+        }
+      }),
     })
     if (pickedKey !== undefined) {
       let chosenKey = pickedKey
       if (!isExactKey(chosenKey) && providerCount(entries, chosenKey) > 1) {
         const scope = await showUnifiedSelect<string>(props.context, {
           title: copy().settings.modelScopeTitle,
+          locale: localeArgument(props.settings.locale),
           options: [
             {
               title: copy().settings.modelScopeAll(chosenKey, providerCount(entries, chosenKey)),
@@ -187,7 +203,7 @@ export function SettingsCommand(props: {
   })
 
   const tabs = createMemo(() => {
-    const scope = activeScope()
+    const scope = effectiveScope()
     const windowTokens =
       scope === GLOBAL_SCOPE ? resolvedWindow() : windowOf(modelEntries(), scope)
     return buildSettingsTabs({
@@ -214,6 +230,7 @@ export function SettingsCommand(props: {
         onCycleScope={cycleScope}
         onAddScope={pickModelScope}
         updateBadge={updateBadge}
+        locale={() => localeArgument(props.settings.locale)}
         uiCopy={() => ({
           footerHint: copy().settings.footerHint,
           footerHintEditing: copy().settings.footerHintEditing,

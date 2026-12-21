@@ -1,33 +1,27 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import {mkdirSync, mkdtempSync, writeFileSync, rmSync} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Plugin } from "@opencode/plugin"
-import type { Schema } from "effect"
 import { afterEach, describe, expect, it } from "vitest"
 
 import { loadCacheHistory, recordCacheHistoryStep, recordCacheHistoryUsage } from "../src/compression/cache-history.ts"
 import { dropTracker } from "../src/compression/cache-drops.ts"
 import { clearDeletedSessions } from "../src/compression/deleted-sessions.ts"
 import type { StorageLike } from "../src/compression/state.ts"
+import { createMemoryStorage as createStorage } from "./helpers.ts"
 
-/** 输入：无；输出：内存 storage 替身。 */
-function createStorage(): StorageLike {
-  const data = new Map<string, unknown>()
-  return {
-    get(key) {
-      return Promise.resolve(data.get(key) as Schema.Json | undefined)
-    },
-    set(key, value) {
-      data.set(key, value)
-      return Promise.resolve()
-    },
-    remove(key) {
-      data.delete(key)
-      return Promise.resolve()
-    },
-  }
+
+const trackedTempDirs: string[] = []
+function trackTempDir(dir: string): string {
+  trackedTempDirs.push(dir)
+  return dir
 }
-
+afterEach(() => {
+  while (trackedTempDirs.length > 0) {
+    const dir = trackedTempDirs.pop()
+    if (dir !== undefined) rmSync(dir, { recursive: true, force: true })
+  }
+})
 /** 输入：项目目录 + 设置片段；输出：最小插件上下文。预期：项目层 JSONC 覆盖全局。 */
 function createContext(directory: string, storage: StorageLike): Plugin.Context {
   mkdirSync(join(directory, ".opencode"), { recursive: true })
@@ -70,7 +64,7 @@ function appendBody(messages: readonly { readonly role: string; readonly content
 
 /** 每个测试用独立项目目录，避免 JSONC 的 1 秒缓存串味。 */
 function tempProject(): string {
-  return mkdtempSync(join(tmpdir(), "cc-drops-"))
+  return trackTempDir(mkdtempSync(join(tmpdir(), "cc-drops-")))
 }
 
 afterEach(() => {

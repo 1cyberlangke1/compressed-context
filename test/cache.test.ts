@@ -3,22 +3,15 @@ import { describe, expect, it } from "vitest"
 import {
   CACHE_HISTORY_LIMIT,
   appendCacheSamples,
-  cacheHistoryEquals,
   cacheHistoryKey,
   formatHitRate,
   hitRatePercent,
   parseCacheHistory,
   sampleFromMessage,
-  type CacheHistory,
   type CacheMessage,
   type CacheSample,
 } from "../src/shared/cache.ts"
 import type { CacheDrop } from "../src/shared/cache-drops.ts"
-
-/** 输入：样本 + 突变记录；输出：完整 v2 历史；用于比较。 */
-function history(samples: readonly CacheSample[], drops: readonly CacheDrop[] = []): CacheHistory {
-  return { v: 2, samples, drops }
-}
 
 /** 输入：id + usage；输出：带 tokens 的 assistant 消息。 */
 function assistant(
@@ -211,29 +204,3 @@ describe("parseCacheHistory", () => {
   })
 })
 
-describe("cacheHistoryEquals", () => {
-  it("内容一致返回 true，不一致返回 false", () => {
-    expect(history([sample("m1", 10)]).samples).toEqual([sample("m1", 10)])
-    expect(cacheHistoryEquals(history([sample("m1", 10)]), history([sample("m1", 10)]))).toBe(true)
-    expect(cacheHistoryEquals(history([sample("m1", 10)]), history([sample("m1", 11)]))).toBe(false)
-    expect(cacheHistoryEquals(history([]), history([]))).toBe(true)
-  })
-
-  it("只要突变记录不同就判定为不一致", () => {
-    const drop: CacheDrop = {
-      messageID: "m1",
-      at: 10,
-      prevMessageID: "m0",
-      prompt: 100,
-      hit: 10,
-      hitRate: 10,
-      prevPrompt: 100,
-      prevHit: 90,
-      prevHitRate: 90,
-      dropPp: 80,
-      cause: "history",
-    }
-    expect(cacheHistoryEquals(history([], [drop]), history([], [drop]))).toBe(true)
-    expect(cacheHistoryEquals(history([], [drop]), history([], []))).toBe(false)
-  })
-})

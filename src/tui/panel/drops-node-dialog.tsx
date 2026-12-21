@@ -1,9 +1,11 @@
 import type { Context } from "@opencode/plugin/tui/context"
-import { createMemo, createSignal, For } from "solid-js"
+import { createMemo, For } from "solid-js"
 
 import type { resolveMessages } from "../../i18n/index.ts"
 import type { CacheDropNode } from "../../shared/cache-drops.ts"
 import { valueAtPath } from "../../shared/cache-drops.ts"
+import { displayWidth } from "../../shared/display-width.ts"
+import { CloseButton } from "../settings/ui-kit-primitives.tsx"
 import { prettyJsonLines } from "./drops-format.ts"
 
 /**
@@ -14,13 +16,13 @@ import { prettyJsonLines } from "./drops-format.ts"
 export function NodeTextDialog(props: {
   readonly context: Context
   readonly copy: ReturnType<typeof resolveMessages>
+  readonly locale?: string | undefined
   readonly node: CacheDropNode
   readonly path: readonly string[]
   readonly body: string | undefined
   readonly onBack: () => void
 }) {
   const theme = props.context.theme
-  const [hovered, setHovered] = createSignal(false)
   const lines = createMemo(() => {
     const body = props.body
     if (body !== undefined) {
@@ -40,7 +42,7 @@ export function NodeTextDialog(props: {
   const width = createMemo(() => {
     let max = 24
     for (const line of lines()) {
-      const size = Array.from(line).length
+      const size = displayWidth(line)
       if (size > max) max = size
     }
     return max + 1
@@ -50,31 +52,23 @@ export function NodeTextDialog(props: {
     return Math.max(8, Math.min(26, (Number.isFinite(size) && size > 0 ? size : 40) - 8))
   })
   return (
-    <box paddingLeft={3} paddingRight={3} paddingBottom={1} gap={1}>
+    <box paddingBottom={1} gap={1}>
       <box flexDirection="row" justifyContent="space-between" gap={1}>
         <text fg={theme.text.base} wrapMode="word">
           <b>{`${props.copy.drops.nodeTitle} ${props.path.join("/")}`}</b>
         </text>
-        <text
-          fg={hovered() ? theme.text.feedback.error.base : theme.text.muted}
-          flexShrink={0}
-          onMouseOver={() => {
-            setHovered(true)
-          }}
-          onMouseOut={() => {
-            setHovered(false)
-          }}
-          onMouseUp={() => {
+        <CloseButton
+          label={props.copy.drops.closeLabel}
+          theme={theme}
+          onClose={() => {
             props.onBack()
           }}
-        >
-          {props.copy.drops.closeLabel}
-        </text>
+        />
       </box>
       <text fg={theme.text.muted}>
         {props.node.truncated === true
-          ? `${props.copy.drops.chars(props.node.chars.toLocaleString())} · ${props.copy.drops.truncated}`
-          : props.copy.drops.chars(props.node.chars.toLocaleString())}
+          ? `${props.copy.drops.chars(props.node.chars.toLocaleString(props.locale))} · ${props.copy.drops.truncated}`
+          : props.copy.drops.chars(props.node.chars.toLocaleString(props.locale))}
       </text>
       <scrollbox height={height()} scrollX={true} scrollY={true} focused={true} width="100%">
         <For each={lines()}>

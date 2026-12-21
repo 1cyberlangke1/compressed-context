@@ -21,7 +21,7 @@ function safeFullJson(value: unknown): string {
   try {
     return JSON.stringify(value)
   } catch {
-    return safeJsonSnippet(value, Number.MAX_SAFE_INTEGER)
+    return ""
   }
 }
 
@@ -42,80 +42,6 @@ function partPlainText(part: StoredPart): string {
     return `[media:${part.filename ?? part.media?.source.mediaType ?? "attachment"}]`
   }
   return ""
-}
-
-const SNIPPET_DONE = new Error("SNIPPET_DONE")
-
-function safeJsonSnippet(value: unknown, maxLen: number): string {
-  if (maxLen <= 0) return ""
-  if (typeof value === "string") {
-    return value.length > maxLen ? value.slice(0, maxLen) : value
-  }
-  let out = ""
-  const append = (chunk: string): void => {
-    out += chunk
-    if (out.length >= maxLen) {
-      throw SNIPPET_DONE
-    }
-  }
-  const seen = new Set<object>()
-  const write = (current: unknown): void => {
-    if (current === null) {
-      append("null")
-      return
-    }
-    const kind = typeof current
-    if (kind === "string" || kind === "number" || kind === "boolean") {
-      append(JSON.stringify(current))
-      return
-    }
-    if (kind !== "object" || current === undefined) {
-      append("null")
-      return
-    }
-    const obj = current
-    if (seen.has(obj)) {
-      throw new Error("circular")
-    }
-    const toJson = (obj as { readonly toJSON?: unknown }).toJSON
-    if (typeof toJson === "function") {
-      seen.add(obj)
-      write((toJson as () => unknown).call(obj))
-      seen.delete(obj)
-      return
-    }
-    seen.add(obj)
-    if (Array.isArray(obj)) {
-      append("[")
-      for (let i = 0; i < obj.length; i += 1) {
-        if (i > 0) append(",")
-        write(obj[i])
-      }
-      append("]")
-    } else {
-      append("{")
-      const entries = Object.entries(obj as Record<string, unknown>)
-      let wrote = false
-      for (const [k, v] of entries) {
-        if (v === undefined || typeof v === "function" || typeof v === "symbol") continue
-        if (wrote) append(",")
-        wrote = true
-        append(`${JSON.stringify(k)}:`)
-        write(v)
-      }
-      append("}")
-    }
-    seen.delete(obj)
-  }
-  try {
-    write(value)
-    return out
-  } catch (error) {
-    if (error === SNIPPET_DONE) {
-      return out.length > maxLen ? out.slice(0, maxLen) : out
-    }
-    return ""
-  }
 }
 
 /** 输入：StoredMessage；输出：用于 FTS5 建索引的纯文本。 */
@@ -151,16 +77,11 @@ export function buildSnippet(text: string, terms: readonly string[], maxChars = 
 const MAX_QUERY_CODEPOINTS = 512
 
 /** 清理查询词：移除 NUL 字节并截断超长输入，防止 SQLite C 字符串截断或慢查询。 */
-function sanitizeQuery(raw: string): string {
+export function sanitizeQuery(raw: string): string {
   const cleaned = raw.replaceAll("\0", "").trim()
   if (cleaned.length === 0) return ""
   const chars = Array.from(cleaned)
   return chars.length > MAX_QUERY_CODEPOINTS ? chars.slice(0, MAX_QUERY_CODEPOINTS).join("") : cleaned
-}
-
-/** 输入：已清理的用户查询词；输出：按空白拆分后的非空词列表。 */
-function splitQueryTerms(clean: string): string[] {
-  return clean.split(/\s+/).filter((token) => token.length > 0)
 }
 
 /** 输入：查询词列表；输出：每个词独立引号转义的 FTS5 AND 表达式（免疫操作符注入）。 */
@@ -199,7 +120,7 @@ export function parseSearchScope(
   if (trimmed.length === 0) return undefined
   const rawBlock = blockID?.trim()
   return {
-    terms: splitQueryTerms(trimmed),
+    terms: trimmed.split(/\s+/).filter((token) => token.length > 0),
     blockKey: rawBlock !== undefined && rawBlock.length > 0 ? rawBlock : undefined,
   }
 }

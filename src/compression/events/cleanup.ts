@@ -14,8 +14,8 @@ import {
 } from "../settings.ts"
 import { deleteTranscriptsForSession } from "../transcript-store.ts"
 import { isCompactionInFlight } from "../inflight.ts"
-import { forgetStateCache, STATE_PREFIX, stateKey } from "../state.ts"
-import { stateStore } from "../state-store.ts"
+import { forgetStateCache, STATE_PREFIX } from "../state.ts"
+import { removeStateLocked, stateStore } from "../state-store.ts"
 import { clearWindowWriteCache } from "../window-limit.ts"
 import { reconcile } from "./compaction.ts"
 
@@ -36,7 +36,7 @@ export async function forgetSession(ctx: Plugin.Context, sessionID: string): Pro
   await deleteSessionTempFiles(sessionID)
   try {
     await Promise.all([
-      ctx.storage.remove(stateKey(sessionID)),
+      removeStateLocked(ctx.storage, sessionID),
       deleteCacheHistoryForSession(ctx.storage, sessionID),
       ctx.storage.remove(resolvedWindowKey(sessionID)),
       ctx.storage.remove(effectiveWindowKey(sessionID)),
@@ -81,33 +81,23 @@ async function forEachStateEntry(
 /**
  * 输入：服务端上下文。
  * 输出：无。
- * 预期：启动时只清理“明确不存在”会话的孤儿 state；瞬时错误不删数据。
- */
-async function cleanupOrphanStates(ctx: Plugin.Context): Promise<void> {
-  await forEachStateEntry(ctx, async (sessionID) => {
-    try {
-      await ctx.session.get({ sessionID })
-    } catch (error) {
-      if (isSessionMissing(error)) await forgetSession(ctx, sessionID)
-    }
-  })
-}
-
-/**
- * 输入：服务端上下文。
- * 输出：无。
- * 预期：启动时清理孤儿，并只对账「属于本实例 location」的 pending；
- *       storage 按插件全局共享，查询不到或查询失败一律跳过，宁可少记不可重复。
+ * 预期：单次遍历清理“明确不存在”的孤儿 state，并只对账「属于本实例 location」的 pending；
+ *       storage 按插件全局共享，查询不到或查询失败一律跳过，瞬时错误不删数据。
  */
 export async function reconcileAll(ctx: Plugin.Context): Promise<void> {
   try {
-    await cleanupOrphanStates(ctx)
     await forEachStateEntry(ctx, async (sessionID) => {
+      let session: Awaited<ReturnType<typeof ctx.session.get>> | undefined
+      try {
+        session = await ctx.session.get({ sessionID })
+      } catch (error) {
+        if (isSessionMissing(error)) await forgetSession(ctx, sessionID)
+        return
+      }
       // 压缩钩子自己会写 state；启动对账跳过它，避免把正在生成的 pending 丢掉。
       if (isCompactionInFlight(sessionID)) return
       // 对账会改写 pending；必须确认会话属于本实例，否则会替别的 location 丢掉 pending。
-      const session = await ctx.session.get({ sessionID }).catch(() => undefined)
-      if (!sameLocation(session?.location, ctx.location)) return
+      if (!sameLocation(session.location, ctx.location)) return
       await stateStore(ctx.storage).transact(sessionID, async (state) => {
         // 拿到锁后再确认一次：压缩钩子可能刚好在这两步之间启动。
         if (isCompactionInFlight(sessionID)) return { result: undefined }

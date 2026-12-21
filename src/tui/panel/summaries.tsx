@@ -1,6 +1,6 @@
 import type { Context } from "@opencode/plugin/tui/context"
 import { RGBA, SyntaxStyle } from "@opentui/core"
-import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "solid-js"
+import { createMemo, createSignal, For, Show } from "solid-js"
 
 import type { Messages } from "../../i18n/index.ts"
 import { expandSourceIds, formatSourceSegments, type SummaryBlock } from "../../shared/blocks.ts"
@@ -8,6 +8,8 @@ import { formatTimestamp, formatTokens } from "../../shared/format.ts"
 import type { Settings } from "../../shared/settings.ts"
 import type { UpdateSettings } from "../types.ts"
 import { BlockEditorDialog } from "./block-editor.tsx"
+import { CloseButton, SectionHeader } from "../settings/ui-kit-primitives.tsx"
+import { sidebarListHeight, useHoverCaret } from "./list-helpers.ts"
 
 /** 最深色（0-1 归一化 RGB）：暗红。 */
 const DEEP_TIER = { r: 0.47, g: 0.08, b: 0.08, a: 1 }
@@ -71,13 +73,17 @@ export function heightColor(height: number, maxHeight: number, theme: Context["t
   return RGBA.fromValues(rgb.r, rgb.g, rgb.b, info.a)
 }
 
-/** 输入：TUI renderer；输出：共享的 SyntaxStyle，拿不到 resource owner 时返回 undefined。 */
-let sharedSyntaxStyle: SyntaxStyle | undefined
+/** 输入：TUI renderer；输出：按 owner 隔离的 SyntaxStyle，拿不到 resource owner 时返回 undefined。 */
+const syntaxStyles = new WeakMap<object, SyntaxStyle>()
 function getSyntaxStyle(renderer: Context["renderer"]): SyntaxStyle | undefined {
   const owner = (renderer as { readonly nativeScene?: unknown }).nativeScene
-  if (owner === undefined) return undefined
-  sharedSyntaxStyle ??= SyntaxStyle.create(owner as Parameters<typeof SyntaxStyle.create>[0])
-  return sharedSyntaxStyle
+  if (owner === undefined || owner === null || typeof owner !== "object") return undefined
+  let cached = syntaxStyles.get(owner)
+  if (cached === undefined) {
+    cached = SyntaxStyle.create(owner as Parameters<typeof SyntaxStyle.create>[0])
+    syntaxStyles.set(owner, cached)
+  }
+  return cached
 }
 
 /**
@@ -95,11 +101,9 @@ export function SummaryDialog(props: {
   readonly onSaved: () => void
 }) {
   const viewportHeight = createMemo(() => Math.max(8, Math.min(30, props.context.renderer.height - 8)))
-  const [hovered, setHovered] = createSignal<"edit" | "esc" | undefined>(undefined)
+  const [editHovered, setEditHovered] = createSignal(false)
   const editColor = () =>
-    hovered() === "edit" ? props.theme.text.feedback.info.base : props.theme.text.muted
-  const escColor = () =>
-    hovered() === "esc" ? props.theme.text.feedback.error.base : props.theme.text.muted
+    editHovered() ? props.theme.text.feedback.info.base : props.theme.text.muted
   const syntaxStyle = () =>
     props.block.format !== "babel" ? getSyntaxStyle(props.context.renderer) : undefined
   const plainBody = () => (
@@ -117,8 +121,8 @@ export function SummaryDialog(props: {
         <box flexDirection="row" gap={2}>
           <text
             fg={editColor()}
-            onMouseOver={() => { setHovered("edit") }}
-            onMouseOut={() => { setHovered((current) => (current === "edit" ? undefined : current)) }}
+            onMouseOver={() => { setEditHovered(true) }}
+            onMouseOut={() => { setEditHovered(false) }}
             onMouseUp={() => {
               props.context.ui.dialog.show(() => (
                 <BlockEditorDialog
@@ -134,14 +138,7 @@ export function SummaryDialog(props: {
           >
             ✎
           </text>
-          <text
-            fg={escColor()}
-            onMouseOver={() => { setHovered("esc") }}
-            onMouseOut={() => { setHovered((current) => (current === "esc" ? undefined : current)) }}
-            onMouseUp={() => { props.context.ui.dialog.clear() }}
-          >
-            esc
-          </text>
+          <CloseButton theme={props.theme} onClose={() => { props.context.ui.dialog.clear() }} />
         </box>
       </box>
       <scrollbox height={viewportHeight()} scrollY={true} focused={true} width="100%">
@@ -172,20 +169,9 @@ export function SummarySection(props: {
   readonly sessionID: string
   readonly onSaved: () => void
 }) {
-  const [hovered, setHovered] = createSignal<string | undefined>(undefined)
-  const [frame, setFrame] = createSignal(0)
+  const hover = useHoverCaret()
   const maxHeight = createMemo(() => props.blocks.reduce((max, block) => Math.max(max, block.height), 1))
-  const listHeight = createMemo(() => Math.max(5, Math.min(12, Math.floor(props.context.renderer.height / 5))))
-
-  // 只有 hover 时跑两帧；鼠标移出或销毁时清理，避免后台定时器。
-  createEffect(() => {
-    if (hovered() === undefined) {
-      setFrame(0)
-      return
-    }
-    const timer = setInterval(() => setFrame((value) => (value + 1) % 2), 180)
-    onCleanup(() => { clearInterval(timer) })
-  })
+  const listHeight = createMemo(() => sidebarListHeight(props.context.renderer.height))
 
   const toggleFold = (): void => {
     void props.updateSettings((draft) => { draft.summariesExpanded = !draft.summariesExpanded })
@@ -208,15 +194,13 @@ export function SummarySection(props: {
   return (
     <Show when={props.settings.showSummaries}>
       <box width="100%" flexDirection="column">
-        <box flexDirection="row" height={1} onMouseDown={toggleFold}>
-          <box flexDirection="row" gap={1}>
-            <text fg={props.theme.text.base}>{props.settings.summariesExpanded ? "▼" : "▶"}</text>
-            <text fg={props.theme.text.base}>
-              <b>{props.copy.summariesTitle}</b>
-            </text>
-            <text fg={props.theme.text.muted}>{`(${props.blocks.length.toString()})`}</text>
-          </box>
-        </box>
+        <SectionHeader
+          theme={props.theme}
+          title={props.copy.summariesTitle}
+          expanded={props.settings.summariesExpanded}
+          onToggle={toggleFold}
+          suffix={<text fg={props.theme.text.muted}>{`(${props.blocks.length.toString()})`}</text>}
+        />
         <Show when={props.settings.summariesExpanded}>
           <Show
             when={props.blocks.length > 0}
@@ -244,17 +228,17 @@ export function SummarySection(props: {
                       <box
                         flexDirection="row"
                         onMouseOver={() => {
-                          setHovered(block.id)
+                          hover.setHovered(block.id)
                         }}
                         onMouseOut={() => {
-                          setHovered((current) => (current === block.id ? undefined : current))
+                          hover.clearIfHovered(block.id)
                         }}
                         onMouseUp={() => {
                           openSummary(block)
                         }}
                       >
                         <text width={2} fg={color()}>
-                          {hovered() === block.id ? (frame() === 0 ? "▸ " : " ▸") : "  "}
+                          {hover.caret(block.id)}
                         </text>
                         <text fg={props.theme.text.base} wrapMode="word" flexGrow={1}>
                           <span style={{ fg: color() }}>

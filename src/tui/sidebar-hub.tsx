@@ -172,7 +172,8 @@ export function registerSidebarItem(context: Context, item: SidebarHubItem): () 
   const hub = getSidebarHub()
   const existing = hub.items.get(item.id)
   const order = existing === undefined ? hub.nextOrder++ : existing.order
-  hub.items.set(item.id, { ...item, order, context })
+  const entry: RegisteredEntry = { ...item, order, context }
+  hub.items.set(item.id, entry)
   mountHost(hub, context)
   notifyHub(hub)
 
@@ -181,7 +182,7 @@ export function registerSidebarItem(context: Context, item: SidebarHubItem): () 
     if (disposed) return
     disposed = true
     const current = hub.items.get(item.id)
-    if (current?.order === order) {
+    if (current === entry) {
       hub.items.delete(item.id)
     }
     if (hub.items.size === 0) {

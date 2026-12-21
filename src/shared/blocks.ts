@@ -24,8 +24,10 @@ export interface SummaryBlock {
 /** 输入：块 id；输出：数字部分；不是 `b<数字>` 时 undefined。 */
 export function idNumber(id: string): number | undefined {
   if (!id.startsWith("b")) return undefined
-  const value = Number(id.slice(1))
-  return Number.isInteger(value) && value >= 0 ? value : undefined
+  const rest = id.slice(1)
+  if (rest === "" || !/^\d+$/.test(rest)) return undefined
+  const value = Number(rest)
+  return Number.isSafeInteger(value) && value >= 0 ? value : undefined
 }
 
 /**
@@ -42,7 +44,7 @@ export function expandSourceIds(block: {
   if (range === undefined) return []
   const from = idNumber(range.first)
   const to = idNumber(range.last)
-  if (from === undefined || to === undefined || to < from) return []
+  if (from === undefined || to === undefined || to < from || to - from + 1 > 10_000) return []
   return Array.from({ length: to - from + 1 }, (_, index) => `b${(from + index).toString()}`)
 }
 
@@ -78,6 +80,7 @@ export function formatSourceSegments(ids: readonly string[]): string {
       end = value
       continue
     }
+    if (value === end) continue
     if (end !== undefined && value === end + 1) {
       end = value
       continue

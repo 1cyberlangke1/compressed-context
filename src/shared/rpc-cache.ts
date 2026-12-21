@@ -31,6 +31,18 @@ function dropNodeJson(depth: number): Record<string, unknown> {
 
 const CacheDropTreeJson = { type: "array", items: dropNodeJson(3) } as const
 
+const CacheDropBreakJson = {
+  type: "object",
+  properties: {
+    segment: { type: "string" },
+    offset: { type: "number" },
+    before: { type: "string" },
+    after: { type: "string" },
+  },
+  required: ["segment", "offset", "before", "after"],
+  additionalProperties: false,
+} as const
+
 /** 一条缓存突变记录。 */
 const CacheDropJson = {
   type: "object",
@@ -52,17 +64,8 @@ const CacheDropJson = {
       type: "string",
       enum: ["system", "tools", "params", "history", "window", "append", "none", "unknown"],
     },
-    breakPoint: {
-      type: "object",
-      properties: {
-        segment: { type: "string" },
-        offset: { type: "number" },
-        before: { type: "string" },
-        after: { type: "string" },
-      },
-      required: ["segment", "offset", "before", "after"],
-      additionalProperties: false,
-    },
+    breakPoint: CacheDropBreakJson,
+    appended: CacheDropBreakJson,
     outline: {
       type: "array",
       items: {

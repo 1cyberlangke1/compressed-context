@@ -1,9 +1,9 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import {mkdirSync, mkdtempSync, writeFileSync, rmSync} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Plugin } from "@opencode/plugin"
 import { Schema } from "effect"
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it } from "vitest"
 
 import type { SummaryFields, SummaryInput } from "../src/compression/schema.ts"
 import { DEFAULT_SERVER_SETTINGS } from "../src/compression/settings.ts"
@@ -13,6 +13,18 @@ import { registerSearchContextTool } from "../src/compression/search-context-too
 import type { SummaryFormat } from "../src/shared/settings.ts"
 import { CONFIG_FILE } from "../src/shared/config-paths.ts"
 
+
+const trackedTempDirs: string[] = []
+function trackTempDir(dir: string): string {
+  trackedTempDirs.push(dir)
+  return dir
+}
+afterEach(() => {
+  while (trackedTempDirs.length > 0) {
+    const dir = trackedTempDirs.pop()
+    if (dir !== undefined) rmSync(dir, { recursive: true, force: true })
+  }
+})
 /** 测试 storage 对应的临时 JSONC 目录。 */
 const configDirectories = new WeakMap<StorageLike, string>()
 
@@ -20,7 +32,7 @@ const configDirectories = new WeakMap<StorageLike, string>()
 function createStorage(): StorageLike & { readonly reads: string[] } {
   const data = new Map<string, unknown>()
   const reads: string[] = []
-  const directory = mkdtempSync(join(tmpdir(), "cc-settings-"))
+  const directory = trackTempDir(mkdtempSync(join(tmpdir(), "cc-settings-")))
   const storage: StorageLike & { readonly reads: string[] } = {
     reads,
     get(key) {

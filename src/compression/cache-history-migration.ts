@@ -51,8 +51,8 @@ export async function migrateLegacyCacheHistory(
       const previousIDs = new Set(currentDrops.map((item) => item.messageID))
       await writeSplitDrops(storage, sessionID, drops, previousIDs)
     }
+    await storage.remove(cacheHistoryKey(sessionID))
   })
-  await storage.remove(cacheHistoryKey(sessionID))
 }
 
 /**

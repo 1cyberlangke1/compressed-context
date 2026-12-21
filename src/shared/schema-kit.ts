@@ -24,32 +24,14 @@ import {
 
 export {
   SETTINGS_GROUPS,
-  defineBooleanSetting,
-  defineContextLimitSetting,
-  defineEnumSetting,
-  defineIntSetting,
-  defineNumberSetting,
-  definePercentSetting,
-  defineSetting,
   parseTokenText,
   type AnySettingDef,
-  type BooleanSettingOptions,
   type ContextLimit,
   type DefValue,
-  type EnumSettingDef,
-  type EnumSettingOptions,
   type JsonSchema,
-  type NumericSettingDef,
-  type NumericSettingOptions,
   type ServerSpecValues,
-  type SettingDef,
-  type SettingDefinition,
-  type SettingKind,
-  type SettingRounding,
   type SettingsGroup,
-  type SettingsSpecRecord,
   type SpecValues,
-  type UnboundedNumberOptions,
 } from "./schema-primitives.ts"
 
 /**
@@ -214,7 +196,7 @@ export const MODEL_OVERRIDE_FIELDS: readonly ModelOverrideField[] = Object.keys(
 ) as readonly ModelOverrideField[]
 
 /** 服务端字段声明表类型：从全表按 `server` 过滤派生。 */
-export type ServerSettingsSpec = {
+type ServerSettingsSpec = {
   [K in keyof typeof SETTINGS_SPEC as (typeof SETTINGS_SPEC)[K] extends { readonly server: true } ? K : never]: (
     typeof SETTINGS_SPEC
   )[K]

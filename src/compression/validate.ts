@@ -47,6 +47,13 @@ export function validateSummary(
     for (const key of ["constraints", "decisions", "open_items", "files", "facts"] as const) {
       if (summary[key].some((item) => item.trim().length === 0)) fields.push(key)
     }
+    if (
+      (["completed", "active", "blocked"] as const).some((key) =>
+        summary.progress[key].some((item) => item.trim().length === 0),
+      )
+    ) {
+      fields.push("progress")
+    }
   }
 
   if (fields.length > 0) {

@@ -89,15 +89,29 @@ export async function createSettingsController(input: SettingsControllerInput): 
   // 未就绪时用默认值仅供界面展示；updateSettings 的就绪门控保证这份默认值不会被保存回磁盘。
   const [settings, setSettings] = createStore<Settings>(initial ?? normalizeSettings({ ...DEFAULT_SETTINGS }))
 
+  let disposed = false
+  const isDisposed = (): boolean => disposed
+  let writeChain: Promise<void> = Promise.resolve()
+  let inFlightWrites = 0
+  let pendingBroadcast: Settings | undefined
+
   const offSettingsUpdated = input.rpc.events.on("settingsUpdated", (event) => {
-    setSettings(reconcile(normalizeSettings({ ...event.data })))
+    if (isDisposed()) return
+    const next = normalizeSettings({ ...event.data })
+    if (inFlightWrites > 0) {
+      pendingBroadcast = next
+      return
+    }
+    setSettings(reconcile(next))
     ready = true
     lastLoadError = undefined
   })
 
-  const updateSettings: UpdateSettings = async (mutation) => {
+  const runUpdate = async (mutation: Parameters<UpdateSettings>[0]): Promise<void> => {
+    if (isDisposed()) return
     if (!ready) {
       const reloaded = await read()
+      if (isDisposed()) return
       if (reloaded === undefined) {
         input.context.ui.toast.show({
           message: errorText(
@@ -120,7 +134,9 @@ export async function createSettingsController(input: SettingsControllerInput): 
       if (!result.ok) {
         throw new Error(result.error ?? resolveMessages(localeArgument(settings.locale)).settings.writeFailed)
       }
+      pendingBroadcast = undefined
     } catch (error) {
+      if (isDisposed()) return
       setSettings(reconcile(previous))
       input.context.ui.toast.show({
         message: errorText(error),
@@ -129,11 +145,28 @@ export async function createSettingsController(input: SettingsControllerInput): 
     }
   }
 
+  const updateSettings: UpdateSettings = (mutation) => {
+    inFlightWrites += 1
+    const task = writeChain.then(() => runUpdate(mutation)).finally(() => {
+      inFlightWrites -= 1
+      if (inFlightWrites === 0 && pendingBroadcast !== undefined && !isDisposed()) {
+        const buffered = pendingBroadcast
+        pendingBroadcast = undefined
+        setSettings(reconcile(buffered))
+        ready = true
+        lastLoadError = undefined
+      }
+    })
+    writeChain = task.catch(() => undefined)
+    return task
+  }
+
   return {
     settings,
     updateSettings,
     ready: () => ready,
     dispose: () => {
+      disposed = true
       offSettingsUpdated()
     },
   }

@@ -8,25 +8,8 @@ import {
   SCALE_FACTOR_MIN,
   type ScaleState,
 } from "../src/compression/estimate-scale.ts"
-import type { StorageLike } from "../src/compression/state.ts"
 import { estimateContext, totalCategories, type MessageLike } from "../src/shared/tokens.ts"
-
-/** 内存 storage：键值对，行为与插件 ctx.storage 一致。 */
-function memoryStorage(): StorageLike & { readonly values: Map<string, unknown> } {
-  const values = new Map<string, unknown>()
-  return {
-    values,
-    get: (key) => Promise.resolve(values.get(key) as never),
-    set: (key, value) => {
-      values.set(key, value)
-      return Promise.resolve()
-    },
-    remove: (key) => {
-      values.delete(key)
-      return Promise.resolve()
-    },
-  }
-}
+import { createMemoryStorage as memoryStorage } from "./helpers.ts"
 
 /** 构造一段逐步增长的模拟对话，覆盖 system / tools / user / tool 结果。 */
 function turnInput(turn: number): {

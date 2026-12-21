@@ -21,9 +21,7 @@ import {
 export type { ContextLimit, ModelOverrideField }
 
 /** 界面语言设置的可选值；来自声明表的枚举元组。 */
-export const LOCALE_SETTINGS = SETTINGS_SPEC.locale.values
-
-export type LocaleSetting = (typeof LOCALE_SETTINGS)[number]
+export type LocaleSetting = (typeof SETTINGS_SPEC.locale.values)[number]
 
 /** 摘要语言；auto 跟随源对话。来自声明表的枚举元组。 */
 export const SUMMARY_LANGUAGES = SETTINGS_SPEC.summaryLanguage.values
@@ -31,16 +29,7 @@ export const SUMMARY_LANGUAGES = SETTINGS_SPEC.summaryLanguage.values
 export type SummaryLanguage = (typeof SUMMARY_LANGUAGES)[number]
 
 /** 摘要格式：JSON 结构化、自由 Markdown，或模型间高密度 Babel。来自声明表的枚举元组。 */
-export const SUMMARY_FORMATS = SETTINGS_SPEC.summaryFormat.values
-
-export type SummaryFormat = (typeof SUMMARY_FORMATS)[number]
-
-export const DEFAULT_SUMMARY_FORMAT: SummaryFormat = SETTINGS_SPEC.summaryFormat.defaultValue
-
-/** 输入：任意值；输出：是否是合法摘要格式。 */
-export function isSummaryFormat(value: unknown): value is SummaryFormat {
-  return typeof value === "string" && (SUMMARY_FORMATS as readonly string[]).includes(value)
-}
+export type SummaryFormat = (typeof SETTINGS_SPEC.summaryFormat.values)[number]
 
 /** 服务端关心的压缩设置：声明表里 `server: true` 的字段子集。 */
 export type CompressionSettings = ServerSpecValues<typeof SETTINGS_SPEC>

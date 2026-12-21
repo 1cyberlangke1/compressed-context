@@ -1,16 +1,16 @@
 import { afterEach, describe, expect, it } from "vitest"
 import type { Plugin } from "@opencode/plugin"
-import type { Schema } from "effect"
 
 import { clearDeletedSessions, isSessionDeleted } from "../src/compression/deleted-sessions.ts"
 import { HANDLED_EVENT_TYPES, hasBlockInLatestCompaction, isHandledEventType, startSessionEvents } from "../src/compression/events.ts"
 import { flushCacheHistorySamples, recordCacheHistory } from "../src/compression/cache-history.ts"
 import { stateStore } from "../src/compression/state-store.ts"
-import { loadState, saveState, stateKey, type StorageLike } from "../src/compression/state.ts"
-import { ownedSession, peekSessionSnapshot } from "../src/compression/session-ownership.ts"
+import { loadState, saveState, stateKey } from "../src/compression/state.ts"
+import { readSessionSnapshot } from "../src/compression/session-ownership.ts"
 import { modelScaleKey } from "../src/compression/estimate-scale.ts"
 import { cacheHistoryKey } from "../src/shared/cache.ts"
 import { estimateCategories } from "../src/shared/tokens.ts"
+import { createMemoryStorage as memoryStorage } from "./helpers.ts"
 
 /** 测试里的会话 location：只写目录时等价于无 workspaceID。 */
 type SessionLocation = string | { readonly directory: string; readonly workspaceID?: string | undefined }
@@ -82,22 +82,6 @@ async function waitFor(check: () => boolean | Promise<boolean>): Promise<void> {
     await new Promise((resolve) => setTimeout(resolve, 10))
   }
   throw new Error("condition not met")
-}
-
-/** 输入：初始键值；输出：内存 storage 替身。 */
-function memoryStorage(initial: Record<string, unknown> = {}): StorageLike {
-  const values = new Map<string, Schema.Json>(Object.entries(initial) as [string, Schema.Json][])
-  return {
-    get: (key) => Promise.resolve(values.get(key)),
-    set: (key, value) => {
-      values.set(key, value)
-      return Promise.resolve()
-    },
-    remove: (key) => {
-      values.delete(key)
-      return Promise.resolve()
-    },
-  }
 }
 
 /** 输入：会话 id + 消息 id；输出：一条合法 step.ended 事件；预期：只关心归属与回调顺序。 */
@@ -474,7 +458,6 @@ describe("宿主事件过滤", () => {
     "session.compaction.failed",
     "session.revert.committed",
     "session.usage.updated",
-    "session.idle",
     "session.execution.succeeded",
     "session.moved",
     "session.model.selected",
@@ -768,13 +751,15 @@ describe("会话快照失效", () => {
       },
     } as unknown as Plugin.Context
 
-    expect(await ownedSession(ctx, "ses_model")).toBe(true)
+    expect(await readSessionSnapshot(ctx, "ses_model", Number.POSITIVE_INFINITY)).toBeDefined()
     const primed = gets
 
     startSessionEvents(ctx, {})
-    await waitFor(() => peekSessionSnapshot(ctx, "ses_model") === undefined)
+    await waitFor(async () => {
+      await readSessionSnapshot(ctx, "ses_model", Number.POSITIVE_INFINITY)
+      return gets > primed
+    })
 
-    expect(await ownedSession(ctx, "ses_model")).toBe(true)
     expect(gets).toBeGreaterThan(primed)
   })
 

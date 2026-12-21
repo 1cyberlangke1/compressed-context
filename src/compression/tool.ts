@@ -7,7 +7,7 @@ import { babelShapeDiagnostic } from "./babel.ts"
 import { createT1Block } from "./block.ts"
 import { endCompactionRequest, tryBeginCompactionRequest } from "./inflight.ts"
 import { toSummary } from "./normalize.ts"
-import { summaryInputFor } from "./schema.ts"
+import { DIAGNOSTIC_OUTPUT_FIELDS, summaryInputFor } from "./schema.ts"
 import { loadServerSettings, readStoredWindow } from "./settings.ts"
 import { eligibleMessages, eligibilityReport, messageRange, type MessageLike } from "./select.ts"
 import { sessionMessagesToMessageLikes } from "./session-message.ts"
@@ -18,7 +18,7 @@ import { stateStore } from "./state-store.ts"
 import type { Disposable } from "./settings-rpc.ts"
 import { buildTranscript } from "./transcript.ts"
 import { saveTranscriptToIndex } from "./transcript-store.ts"
-import { MIN_SOURCE_CHARS, validateSummary } from "./validate.ts"
+import { MIN_SOURCE_CHARS, MIN_SUMMARY_CHARS, validateSummary } from "./validate.ts"
 
 const COMMON =
   "Compress the conversation so far into a structured checkpoint. Call this when the context is getting full. " +
@@ -53,13 +53,7 @@ function contentGuidelines(format: SummaryFormat): string {
 const CompressOutput = Schema.Struct({
   block: Schema.optional(Schema.String),
   status: Schema.String,
-  error: Schema.optional(Schema.String),
-  code: Schema.optional(Schema.String),
-  at: Schema.optional(Schema.String),
-  expected: Schema.optional(Schema.String),
-  got: Schema.optional(Schema.String),
-  excerpt: Schema.optional(Schema.String),
-  fix: Schema.optional(Schema.String),
+  ...DIAGNOSTIC_OUTPUT_FIELDS,
 })
 
 /**
@@ -186,7 +180,6 @@ export async function registerCompressTool(ctx: Plugin.Context): Promise<Compres
           const sourceChars = transcript.length
           if (eligible.length === 0) {
             // 漏斗要说清「为什么是 0」：没有完成的回合 = 累积不够；全是 checkpoint = 已折叠。
-            // legacy 替身路径没有原始消息列表，用 eligible（空）自身报告。
             const report = eligibilityReport(messages ?? eligible)
             const funnel = `${report.eligible.toString()} eligible of ${report.total.toString()} total (${report.checkpoints.toString()} checkpoint blocks, ${report.afterLastUser.toString()} at or after the last user message)`
             return failure(
@@ -229,7 +222,7 @@ export async function registerCompressTool(ctx: Plugin.Context): Promise<Compres
           const limits = resolveSummaryLimits(settings, windowTokens)
           const summary = toSummary(input, settings.summaryFormat)
           if (summary === undefined) {
-            const shape = babelShapeDiagnostic(input, settings.summaryFormat)
+            const shape = settings.summaryFormat === "babel" ? babelShapeDiagnostic(input, settings.summaryFormat) : undefined
             return shape === undefined
               ? failure("INVALID_SUMMARY", "invalid summary shape", {
                   at: `input.${settings.summaryFormat}`,
@@ -244,7 +237,7 @@ export async function registerCompressTool(ctx: Plugin.Context): Promise<Compres
             const flagged = validation.fields.join(", ") || "summary"
             return failure("VALIDATION_FAILED", validation.message, {
               at: flagged,
-              expected: `non-empty fields and length within [${MIN_SOURCE_CHARS.toString()}, ${limits.blockChars.toString()}]`,
+              expected: `non-empty fields and length within [${MIN_SUMMARY_CHARS.toString()}, ${limits.blockChars.toString()}]`,
               got: validation.message,
               fix: `fix the flagged fields (${flagged}) and call compress again`,
             })

@@ -8,7 +8,7 @@
  */
 
 /** 对齐后的一侧；行号从 1 开始。 */
-export interface LineDiffLine {
+interface LineDiffLine {
   readonly no: number
   readonly text: string
 }
@@ -120,28 +120,22 @@ function myersOps(
 ): { readonly buf: Uint8Array; readonly len: number } | undefined {
   const ids = new Map<string, number>()
   let nextId = 1
-  const leftIds = new Int32Array(n)
-  for (let i = 0; i < n; i += 1) {
-    const line = left[leftStart + i] ?? ""
-    let id = ids.get(line)
-    if (id === undefined) {
-      id = nextId
-      nextId += 1
-      ids.set(line, id)
+  const internSlice = (lines: readonly string[], start: number, count: number): Int32Array => {
+    const out = new Int32Array(count)
+    for (let i = 0; i < count; i += 1) {
+      const line = lines[start + i] ?? ""
+      let id = ids.get(line)
+      if (id === undefined) {
+        id = nextId
+        nextId += 1
+        ids.set(line, id)
+      }
+      out[i] = id
     }
-    leftIds[i] = id
+    return out
   }
-  const rightIds = new Int32Array(m)
-  for (let i = 0; i < m; i += 1) {
-    const line = right[rightStart + i] ?? ""
-    let id = ids.get(line)
-    if (id === undefined) {
-      id = nextId
-      nextId += 1
-      ids.set(line, id)
-    }
-    rightIds[i] = id
-  }
+  const leftIds = internSlice(left, leftStart, n)
+  const rightIds = internSlice(right, rightStart, m)
 
   const max = n + m
   const offset = max + 1

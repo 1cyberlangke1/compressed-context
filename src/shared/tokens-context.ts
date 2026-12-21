@@ -21,21 +21,23 @@ import { bucketize, priceBuckets } from "./tokens-pricing.ts"
  * 输出：硬上界 token 数（字节 + 框架开销 + 媒体 token）。
  * 预期：`extra` 是已按表格估算的媒体/附件 token，与字节部分不重叠，原样加入界内。
  */
+const accList = (collected: CharCategories) => [
+  collected.system,
+  collected.tools,
+  collected.tool,
+  collected.text,
+  collected.recent,
+  collected.summaries,
+  collected.media,
+]
+
 function hardCeilingOf(
   collected: CharCategories,
   counts: { readonly framedCount: number; readonly toolCount: number },
 ): number {
   let bytes = 0
   let extra = 0
-  for (const acc of [
-    collected.system,
-    collected.tools,
-    collected.tool,
-    collected.text,
-    collected.recent,
-    collected.summaries,
-    collected.media,
-  ]) {
+  for (const acc of accList(collected)) {
     bytes += acc.bytes
     extra += acc.extra
   }
@@ -47,6 +49,26 @@ function hardCeilingOf(
  * 输出：同一次扫描得到的分类 token 估算与总桶计数。
  * 预期：等价于分别调用 `estimateCategories` 与 `estimateBuckets`，但只遍历一次上下文。
  */
+function categoriesOf(collected: ReturnType<typeof collectBuckets>, coefs: BucketCoefs): TokenCategories {
+  return {
+    system: accTokens(collected.system, coefs),
+    tools: accTokens(collected.tools, coefs),
+    tool: accTokens(collected.tool, coefs),
+    text: accTokens(collected.text, coefs),
+    recent: accTokens(collected.recent, coefs),
+    summaries: accTokens(collected.summaries, coefs),
+    media: accTokens(collected.media, coefs),
+  }
+}
+
+function sumBuckets(collected: ReturnType<typeof collectBuckets>): BucketCounts {
+  const total = emptyBuckets()
+  for (const acc of accList(collected)) {
+    for (const name of BUCKET_NAMES) total[name] += acc.buckets[name]
+  }
+  return total
+}
+
 export function estimateContext(
   input: {
     readonly system: readonly SystemPartLike[]
@@ -56,27 +78,8 @@ export function estimateContext(
   coefs: BucketCoefs = DEFAULT_BUCKET_COEFS,
 ): { readonly categories: TokenCategories; readonly buckets: BucketCounts; readonly hardCeiling: number } {
   const collected = collectBuckets(input)
-  const categories: TokenCategories = {
-    system: accTokens(collected.system, coefs),
-    tools: accTokens(collected.tools, coefs),
-    tool: accTokens(collected.tool, coefs),
-    text: accTokens(collected.text, coefs),
-    recent: accTokens(collected.recent, coefs),
-    summaries: accTokens(collected.summaries, coefs),
-    media: accTokens(collected.media, coefs),
-  }
-  const buckets = emptyBuckets()
-  for (const acc of [
-    collected.system,
-    collected.tools,
-    collected.tool,
-    collected.text,
-    collected.recent,
-    collected.summaries,
-    collected.media,
-  ]) {
-    for (const name of BUCKET_NAMES) buckets[name] += acc.buckets[name]
-  }
+  const categories = categoriesOf(collected, coefs)
+  const buckets = sumBuckets(collected)
   const hardCeiling = hardCeilingOf(collected, {
     framedCount: input.messages.length + input.system.length,
     toolCount: Object.keys(input.tools).length,
@@ -113,16 +116,7 @@ export function estimateCategories(
   },
   coefs: BucketCoefs = DEFAULT_BUCKET_COEFS,
 ): TokenCategories {
-  const categories = collectBuckets(input)
-  return {
-    system: accTokens(categories.system, coefs),
-    tools: accTokens(categories.tools, coefs),
-    tool: accTokens(categories.tool, coefs),
-    text: accTokens(categories.text, coefs),
-    recent: accTokens(categories.recent, coefs),
-    summaries: accTokens(categories.summaries, coefs),
-    media: accTokens(categories.media, coefs),
-  }
+  return categoriesOf(collectBuckets(input), coefs)
 }
 
 /**
@@ -135,20 +129,7 @@ export function estimateBuckets(input: {
   readonly tools: Readonly<Record<string, ToolDefinitionLike>>
   readonly messages: readonly MessageLike[]
 }): BucketCounts {
-  const categories = collectBuckets(input)
-  const total = emptyBuckets()
-  for (const acc of [
-    categories.system,
-    categories.tools,
-    categories.tool,
-    categories.text,
-    categories.recent,
-    categories.summaries,
-    categories.media,
-  ]) {
-    for (const name of BUCKET_NAMES) total[name] += acc.buckets[name]
-  }
-  return total
+  return sumBuckets(collectBuckets(input))
 }
 
 /**

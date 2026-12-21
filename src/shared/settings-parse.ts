@@ -15,37 +15,17 @@ import {
   MIN_SUMMARY_PERCENT,
   SUMMARY_WINDOW_RESERVE,
 } from "./settings-defaults.ts"
-import type { ContextLimit, LocaleSetting, SummaryLanguage } from "./settings-types.ts"
-import { LOCALE_SETTINGS, SUMMARY_LANGUAGES } from "./settings-types.ts"
-
-/** 输入：任意值；输出：是否是合法语言设置。 */
-export function isLocaleSetting(value: unknown): value is LocaleSetting {
-  return typeof value === "string" && (LOCALE_SETTINGS as readonly string[]).includes(value)
-}
+import type { SummaryLanguage } from "./settings-types.ts"
+import { SUMMARY_LANGUAGES } from "./settings-types.ts"
 
 /** 输入：任意值；输出：是否是合法摘要语言。 */
 export function isSummaryLanguage(value: unknown): value is SummaryLanguage {
   return typeof value === "string" && (SUMMARY_LANGUAGES as readonly string[]).includes(value)
 }
 
-/** 输入：任意值；输出：合法的主动压缩提醒增长量；0 表示关闭。 */
-export function readNudgeGrowthTokens(value: unknown, fallback: number): number {
-  return SETTINGS_SPEC.nudgeGrowthTokens.normalizeOptional(value) ?? fallback
-}
-
 /** 输入：任意值；输出：合法的窗口百分比（保留一位小数）。 */
 export function readSummaryPercent(value: unknown, fallback: number): number {
   return SETTINGS_SPEC.summaryBlockPercent.normalizeOptional(value) ?? fallback
-}
-
-/** 输入：任意值；输出：配置里的保留压缩块数；不是数字时返回 undefined。预期：不设上下限，填多少用多少。 */
-function readOptionalRecentT1Blocks(value: unknown): number | undefined {
-  return SETTINGS_SPEC.recentT1Blocks.normalizeOptional(value)
-}
-
-/** 输入：任意值；输出：保留压缩块数；缺失或不是数字时回落到 fallback。 */
-export function readRecentT1Blocks(value: unknown, fallback: number): number {
-  return readOptionalRecentT1Blocks(value) ?? fallback
 }
 
 /**
@@ -105,12 +85,10 @@ export function parseTokenLimit(text: string): number | undefined {
 
 /** 输入：任意输入文本；输出：只保留数字 + 结尾单个 k/m 的合法形态。 */
 export function sanitizeLimitInput(value: string): string {
-  const cleaned = value.toLowerCase().replace(/[^0-9km]/g, "")
-  const match = /^(\d*)([km]?)/.exec(cleaned)
+  const cleaned = value.toLowerCase().replace(/[^0-9.km]/g, "")
+  const dot = cleaned.indexOf(".")
+  const deduped = dot === -1 ? cleaned : cleaned.slice(0, dot + 1) + cleaned.slice(dot + 1).replace(/\./g, "")
+  const match = /^(\d*(?:\.\d*)?)([km]?)/.exec(deduped)
   return `${match?.[1] ?? ""}${match?.[2] ?? ""}`
 }
 
-/** 输入：任意值；输出：是否是合法上下文上限（文本形态不算合法原始值）。 */
-export function isContextLimit(value: unknown): value is ContextLimit {
-  return CONTEXT_LIMIT_SETTING.isValid(value)
-}

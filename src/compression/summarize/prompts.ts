@@ -1,6 +1,6 @@
 import type { SummaryFormat, SummaryLanguage } from "../../shared/settings.ts"
-import type { Tier } from "../state.ts"
 import { shapeLines } from "../shape.ts"
+import type { Tier } from "../state.ts"
 import { MAX_SUMMARY_CHARS } from "../validate.ts"
 import type { MergeBlockSummary, SummaryPromptOptions } from "./types.ts"
 
@@ -75,23 +75,6 @@ const BABEL_T1_RULES = `Guidance (BT-P8 Dense Symbolic Babel):
 - Omit build/test logs, repeated reads, exploration that produced nothing, abandoned attempts (!attempt:err=>drop), and settled discussion.
 - Anti-pattern: strictly forbid writing Chinese/English clauses inside brackets (BAD: D[x]:为了... -> GOOD: D[x]:¬A & B).`
 
-const BABEL_T2_RULES = `Guidance for merging existing checkpoints:
-- The sources are already compressed Babel blocks; merge them into one compact Babel block without re-telling. Pure Babel notation only. Leverage Emoji and logic symbols for compact deduplication.
-- Deduplicate & consolidate: merge identical S[module] across blocks into one latest module. Flatten parallel items: S[mod]:[feat1, feat2], F:[path1, path2].
-- State evolution: merge Config[target] into latest final parameters; update D[decision]:cause=>effect to current consensus.
-- Prune superseded items: mark obsolete decisions/approaches with single inline marker [SUPERSEDED by #bN] and purge their historical details.
-- Preserve open trajectory: re-carry open ⏳[target] verbatim from source blocks — they survive across tiers until completed (✅) or superseded. Keep unresolved !object:pitfall issues and user expectations.
-- Drop process, full diffs, non-load-bearing line numbers, and settled exploration.
-- Target roughly 50-150 tokens per source block. Pure symbolic density.`
-
-const BABEL_T3_RULES = `Guidance for ultra-condensing existing checkpoints:
-- Reduce the sources to an ultra-minimal telegraphic lookup index. Pure symbols, Emoji, and dense keywords only.
-- Index rows: 1-2 dense anchor lines per source component: S[module]:final_outcome | Config[key]=value.
-- Invariants only: keep only shipped architectural invariants, active constraints, and uncompleted user goals (⏳).
-- Purge: drop all intermediate D[decision] rationale, resolved !errors, and obsolete history.
-- Open user-requested objectives (⏳) survive until a later source marks them completed (✅) or superseded.
-- Target roughly 30-60 tokens per source block. Absolute token floor.`
-
 const TIER1_RULES = `Guidance:
 - This checkpoint replaces the messages above; the next reader sees it instead of them, so it must stand on its own.
 - The summary records the PAST as of this block's creation. Describe what already happened as settled history, never as live directives to re-execute.
@@ -103,28 +86,8 @@ const TIER1_RULES = `Guidance:
 - If space is tight, keep in this order: objective and constraints; decisions and reasons; exact technical facts; conclusions; lessons from failures.
 - Prefer short factual entries over prose. Group related entries under the field that fits them.`
 
-const TIER2_RULES = `Guidance for merging existing checkpoints:
-- The sources are already compressed summaries, not raw conversation. Merge them into one checkpoint that covers all of them; do not re-tell the process.
-- Keep only what future work needs: the latest objective and hard constraints; decisions with their reasons; final outcomes; open items and blocked work; the user's still-open expectations.
-- Open objectives: if ANY source block's summary names an open user objective that is not marked completed or superseded, re-carry it verbatim (e.g. "- Open objective: <goal>"). They are the last thing to drop and the first thing to restore.
-- Keep exact paths, signatures, errors, versions, config keys, and measured values only when they still matter. Drop line numbers, full diffs, code listings, logs, repeated reads, and intermediate debugging.
-- Merge duplicate facts across sources and keep the latest status. Whether content is OBSOLETE or SUPERSEDED — mark with a single line: '[SUPERSEDED by #bN]' or '[OBSOLETE: <reason>]'. Do NOT keep obsolete details.
-- A failed attempt may stay as one line saying what failed and why, because that prevents repeating it.
-- Target roughly 50-150 tokens per source block. Prefer dense factual entries over narrative.`
-
-const TIER3_RULES = `Guidance for ultra-condensing existing checkpoints:
-- Reduce the sources to a lookup index. Keep only shipped outcomes, open work, architectural decisions, and critical constraints.
-- For each source block, keep one to three single-line facts: subject plus outcome.
-- Drop explanations, rationale details, process, logs, and anything already marked obsolete or superseded.
-- Open user-requested objectives survive until a later source marks them completed or superseded.
-- Target roughly 30-60 tokens per source block.`
-
-function rulesFor(tier: Tier, format?: SummaryFormat): string {
-  // T4+ 复用 T3 的 ultra-condensed 规则：合并动作与深度无关，只有候选密度不同。
-  if (format === "babel") return tier === 1 ? BABEL_T1_RULES : tier === 2 ? BABEL_T2_RULES : BABEL_T3_RULES
-  if (tier === 2) return TIER2_RULES
-  if (tier >= 3) return TIER3_RULES
-  return TIER1_RULES
+function rulesFor(format?: SummaryFormat): string {
+  return format === "babel" ? BABEL_T1_RULES : TIER1_RULES
 }
 
 /** T1 的会话内指令：历史已经在 session 前缀里，只追加这段。 */
@@ -136,7 +99,7 @@ export function buildT1Instruction(options?: SummaryPromptOptions): string {
     "",
     ...shapeLines(options?.format, false),
     "",
-    rulesFor(1, options?.format),
+    rulesFor(options?.format),
     ...promptRules(options),
   ].join("\n")
 }

@@ -8,72 +8,38 @@
  */
 
 import { strict as assert } from "node:assert"
-import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { randomBytes } from "node:crypto"
 import { Database } from "bun:sqlite"
+import {
+  createIsolatedEnv,
+  openAiTextResponse,
+  openAiToolCallResponse,
+  readPluginKv as readSharedPluginKv,
+  startIsolatedOpencodeServer,
+} from "./lib/real-server-e2e.mjs"
 
 const repo = process.cwd()
-const root = await mkdtemp(join(tmpdir(), "opencode-e2e-compress-"))
-const configDir = join(root, "config")
-const dataDir = join(root, "data")
-const xdgConfig = join(root, "xdg-config")
-const xdgState = join(root, "state")
-const xdgCache = join(root, "cache")
-await Promise.all([
-  mkdir(configDir, { recursive: true }),
-  mkdir(dataDir, { recursive: true }),
-  mkdir(xdgConfig, { recursive: true }),
-  mkdir(xdgState, { recursive: true }),
-  mkdir(xdgCache, { recursive: true }),
-])
-
-const password = randomBytes(24).toString("base64url")
-const basic = `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`
+const dirs = await createIsolatedEnv("opencode-e2e-compress-")
+const { root, configDir, dbPath } = dirs
 const longText = "context ".repeat(750)
 const assistantText = "assistant ".repeat(200)
 
-/** 输入：content；输出：OpenAI 兼容的非流式响应。 */
-function chatResponse(content) {
-  return {
-    id: "chatcmpl-e2e",
-    object: "chat.completion",
-    created: Math.floor(Date.now() / 1000),
-    model: "fake",
-    choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }],
-    ...(usagePromptTokens === undefined
-      ? {}
-      : {
-          usage: {
-            prompt_tokens: usagePromptTokens,
-            completion_tokens: 1,
-            total_tokens: usagePromptTokens + 1,
-          },
-        }),
-  }
+function messageContentText(message) {
+  const content = message?.content
+  if (typeof content === "string") return content
+  if (Array.isArray(content)) return content.map((part) => part?.text ?? "").join("\n")
+  return ""
 }
 
-/** 输入：content；输出：OpenAI 兼容的 SSE 响应。 */
-function chatStream(content) {
-  const chunk = (delta, finish, usage) =>
-    `data: ${JSON.stringify({
-      id: "chatcmpl-e2e",
-      object: "chat.completion.chunk",
-      created: Math.floor(Date.now() / 1000),
-      model: "fake",
-      choices: [{ index: 0, delta, finish_reason: finish }],
-      ...(usage === undefined ? {} : { usage }),
-    })}\n\n`
-  const usage =
-    usagePromptTokens === undefined
-      ? undefined
-      : {
-          prompt_tokens: usagePromptTokens,
-          completion_tokens: 1,
-          total_tokens: usagePromptTokens + 1,
-        }
-  return `${chunk({ role: "assistant", content }, null)}${chunk({}, "stop", usage)}data: [DONE]\n\n`
+function currentUsage() {
+  return usagePromptTokens === undefined
+    ? undefined
+    : {
+        prompt_tokens: usagePromptTokens,
+        completion_tokens: 1,
+        total_tokens: usagePromptTokens + 1,
+      }
 }
 
 /** 输入：OpenAI 请求；输出：假 provider 的文本。 */
@@ -98,59 +64,6 @@ function smallSummary() {
   })
 }
 
-/** 输入：工具调用；输出：OpenAI 兼容的 tool_calls SSE。 */
-function toolStream(tool) {
-  const chunk = (delta, finish) =>
-    `data: ${JSON.stringify({
-      id: "chatcmpl-tool",
-      object: "chat.completion.chunk",
-      created: Math.floor(Date.now() / 1000),
-      model: "fake",
-      choices: [{ index: 0, delta, finish_reason: finish }],
-    })}\n\n`
-  return `${chunk(
-    {
-      tool_calls: [
-        {
-          index: 0,
-          id: `call_tool_${toolPromptCount.toString()}`,
-          function: { name: tool.name, arguments: "" },
-        },
-      ],
-    },
-    null,
-  )}${chunk(
-    {
-      tool_calls: [{ index: 0, function: { arguments: tool.arguments } }],
-    },
-    null,
-  )}${chunk({}, "tool_calls")}data: [DONE]\n\n`
-}
-
-/** 输入：工具调用；输出：OpenAI 兼容的 tool_calls 响应。 */
-function toolResponse(tool) {
-  return {
-    id: "chatcmpl-tool",
-    object: "chat.completion",
-    created: Math.floor(Date.now() / 1000),
-    model: "fake",
-    choices: [
-      {
-        index: 0,
-        message: {
-          role: "assistant",
-          content: null,
-          tool_calls: [
-            { id: "call_tool_1", type: "function", function: { name: tool.name, arguments: tool.arguments } },
-          ],
-        },
-        finish_reason: "tool_calls",
-      },
-    ],
-    usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
-  }
-}
-
 /** 输入：OpenAI 请求；输出：compress / decompress 工具调用或 undefined。 */
 let decompressTriggered = false
 function fakeToolCall(body) {
@@ -158,23 +71,9 @@ function fakeToolCall(body) {
   const messages = Array.isArray(body?.messages) ? body.messages : []
   const allUserText = messages
     .filter((message) => message?.role === "user")
-    .map((message) =>
-      typeof message.content === "string"
-        ? message.content
-        : Array.isArray(message.content)
-          ? message.content.map((part) => part?.text ?? "").join("\n")
-          : "",
-    )
+    .map(messageContentText)
     .join("\n")
-  const allText = messages
-    .map((message) =>
-      typeof message?.content === "string"
-        ? message.content
-        : Array.isArray(message?.content)
-          ? message.content.map((part) => part?.text ?? "").join("\n")
-          : "",
-    )
-    .join("\n")
+  const allText = messages.map(messageContentText).join("\n")
   // 防止 checkpoint 摘要轮被误判成工具轮
   if (allUserText.includes("You are writing a checkpoint")) return undefined
   const wantsDecompress = allUserText.includes("use decompress tool")
@@ -386,21 +285,13 @@ const fake = Bun.serve({
       }
       // 记录每次请求的工具名与全文，供「子代理不带压缩工具」断言按标记查询。
       const messages = Array.isArray(body?.messages) ? body.messages : []
-      const allText = messages
-        .map((message) =>
-          typeof message?.content === "string"
-            ? message.content
-            : Array.isArray(message?.content)
-              ? message.content.map((part) => part?.text ?? "").join("\n")
-              : "",
-        )
-        .join("\n")
+      const allText = messages.map(messageContentText).join("\n")
       const names = body.tools.map((item) => item?.function?.name ?? item?.name)
       capturedRequests.push({
         text: allText,
         names,
         session: request.headers.get("x-opencode-session-id") ?? "unknown",
-        kind: request.headers.get("x-opencode-parent-session-id") === undefined ? "primary" : "child-of-parent",
+        kind: request.headers.get("x-opencode-parent-session-id") === null ? "primary" : "child-of-parent",
       })
     }
     if (mode === "tool-compress" || mode === "tool-decompress") {
@@ -411,12 +302,14 @@ const fake = Bun.serve({
     }
     const tool = fakeToolCall(body)
     if (tool !== undefined) {
-      if (body.stream === true) {
-        return new Response(toolStream(tool), {
-          headers: { "content-type": "text/event-stream", "cache-control": "no-cache" },
-        })
-      }
-      return Response.json(toolResponse(tool))
+      return openAiToolCallResponse({
+        stream: body.stream === true,
+        id: "chatcmpl-tool",
+        name: tool.name,
+        args: tool.arguments,
+        callID: body.stream === true ? `call_tool_${toolPromptCount.toString()}` : "call_tool_1",
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      })
     }
     const content = fakeText(body)
     note(
@@ -424,12 +317,12 @@ const fake = Bun.serve({
       `session=${request.headers.get("x-opencode-session-id") ?? "?"} ` +
         `kind=${classifyPrompt(prompts.at(-1) ?? "")} reply=${content.length}ch usage=${usagePromptTokens}`,
     )
-    if (body.stream === true) {
-      return new Response(chatStream(content), {
-        headers: { "content-type": "text/event-stream", "cache-control": "no-cache" },
-      })
-    }
-    return Response.json(chatResponse(content))
+    const usage = currentUsage()
+    return openAiTextResponse({
+      stream: body.stream === true,
+      content,
+      ...(usage === undefined ? {} : { usage }),
+    })
   },
 })
 
@@ -459,80 +352,29 @@ const config = {
   },
 }
 
-const env = {
-  ...process.env,
-  HOME: root,
-  OPENCODE_CONFIG_DIR: configDir,
-  OPENCODE_CONFIG_CONTENT: JSON.stringify(config),
-  OPENCODE_DB: join(root, "opencode.db"),
-  OPENCODE_DISABLE_FILEWATCHER: "true",
-  OPENCODE_DISABLE_MODELS_FETCH: "true",
-  OPENCODE_PASSWORD: password,
-  XDG_CACHE_HOME: xdgCache,
-  XDG_CONFIG_HOME: xdgConfig,
-  XDG_DATA_HOME: dataDir,
-  XDG_STATE_HOME: xdgState,
-}
-
-const isWindows = process.platform === "win32"
-const opencode = process.env.OPENCODE_BIN ?? (isWindows ? "opencode.cmd" : "opencode")
-const server = Bun.spawn(
-  isWindows
-    ? ["cmd.exe", "/d", "/s", "/c", `${opencode} serve --stdio --port 0 --print-logs`]
-    : [opencode, "serve", "--stdio", "--port", "0", "--print-logs"],
-  {
-  env,
-  stdin: "pipe",
-  stdout: "pipe",
-  stderr: "pipe",
+const opencodeServer = await startIsolatedOpencodeServer({
+  dirs,
+  config,
+  cwd: repo,
+  fakeServer: fake,
+  mirrorStderr: true,
 })
-
-// 服务端日志转到 stderr，插件报错和 debug 才不会闷在管道里。
-let serverStderr = ""
-void (async () => {
-  const reader = server.stderr.getReader()
-  const decoder = new TextDecoder()
-  for (;;) {
-    const { value, done } = await reader.read()
-    if (done) break
-    const text = decoder.decode(value)
-    serverStderr += text
-    process.stderr.write(text)
-  }
-})()
+const { port, basic, getLogs, cleanup } = opencodeServer
+console.log("isolated server:", opencodeServer.url)
 
 /** 输入：方法/路径/body；输出：API 的 data。 */
 async function api(method, path, body) {
   const started = Date.now()
-  const response = await fetch(`http://127.0.0.1:${port}${path}`, {
-    method,
-    headers: { authorization: basic, "content-type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  })
-  if (method === "POST") note("api", `${path} -> ${response.status} in ${Date.now() - started}ms`)
-  if (!response.ok) {
-    throw new Error(`${method} ${path} -> ${response.status}: ${await response.text()}`)
+  const res = await opencodeServer.api(method, path, body)
+  if (method === "POST") note("api", `${path} -> ${res.status} in ${Date.now() - started}ms`)
+  if (!res.ok) {
+    throw new Error(`${method} ${path} -> ${res.status}: ${res.text}`)
   }
-  if (response.status === 204) return undefined
-  const json = await response.json()
-  return json.data ?? json
+  if (res.status === 204) return undefined
+  return res.data?.data ?? res.data
 }
 
-let port
 try {
-  const reader = server.stdout.getReader()
-  const decoder = new TextDecoder()
-  let line = ""
-  while (!line.includes("\n")) {
-    const { value, done } = await reader.read()
-    if (done) break
-    line += decoder.decode(value)
-  }
-  const first = line.split("\n")[0]
-  const ready = JSON.parse(first)
-  port = new URL(ready.url).port
-  console.log("isolated server:", ready.url)
-
   // 插件设置只读自己的 JSONC；写 DB 的旧 seed 已失效。
   const pluginHex = Array.from("compressed-context")
     .map((char) => (char.codePointAt(0) ?? 0).toString(16).padStart(4, "0"))
@@ -652,36 +494,29 @@ const sourceIdsOf = (block) => {
   if (!Number.isInteger(from) || !Number.isInteger(to) || to < from) return []
   return Array.from({ length: to - from + 1 }, (_, index) => `b${String(from + index)}`)
 }
-const stateFor = (sessionID) => {
-    const conn = new Database(join(root, "opencode.db"))
-    const key = `plugin:${pluginHex}:compression:state:${sessionID}`
-    const row = conn.query("select value from kv where key = ?").get(key)
-    conn.close()
-    const state = typeof row?.value === "string" ? JSON.parse(row.value) : undefined
-    // 只有状态真的变了才写一条，否则 waitForState 每 20ms 轮询会把流水账刷满。
-    const signature = JSON.stringify({
-      blocks: (state?.blocks ?? []).map((block) => `${block.id}:T${block.tier}:${block.height}`),
-      phase: state?.phase,
-      pending: state?.pending?.id,
-      attempts: state?.attempts,
-      distillRounds: state?.distillRounds,
-      lastError: state?.lastError,
-    })
-    if (lastStateSignature.get(sessionID) !== signature) {
-      lastStateSignature.set(sessionID, signature)
-      note("state", `${sessionID.slice(0, 12)} ${signature}`)
-    }
-    return state
-  }
+const stateSummary = (state, heightFmt = (h) => String(h)) =>
+  JSON.stringify({
+    blocks: (state?.blocks ?? []).map((block) => `${block.id}:T${block.tier}:${heightFmt(block.height)}`),
+    phase: state?.phase,
+    pending: state?.pending?.id,
+    attempts: state?.attempts,
+    distillRounds: state?.distillRounds,
+    lastError: state?.lastError,
+  })
 
-  /** 输入：插件 storage 的 key；输出：解析后的值；不存在返回 undefined。 */
-  const readPluginKv = (key) => {
-    const conn = new Database(join(root, "opencode.db"))
-    const row = conn.query("select value from kv where key = ?").get(`plugin:${pluginHex}:${key}`)
-    conn.close()
-    if (row === undefined || row === null) return undefined
-    return typeof row.value === "string" ? JSON.parse(row.value) : row.value
+/** 输入：插件 storage 的 key；输出：解析后的值；不存在返回 undefined。 */
+const readPluginKv = (key) => readSharedPluginKv(dbPath, "compressed-context", key)
+
+const stateFor = (sessionID) => {
+  const state = readPluginKv(`compression:state:${sessionID}`)
+  // 只有状态真的变了才写一条，否则 waitForState 每 20ms 轮询会把流水账刷满。
+  const signature = stateSummary(state)
+  if (lastStateSignature.get(sessionID) !== signature) {
+    lastStateSignature.set(sessionID, signature)
+    note("state", `${sessionID.slice(0, 12)} ${signature}`)
   }
+  return state
+}
 
   /**
    * 输入：sessionID + 期望块数 + 标签。
@@ -691,38 +526,30 @@ const stateFor = (sessionID) => {
    */
   const assertBlockCount = (sessionID, expected, label) => {
     const state = stateFor(sessionID)
-    const actual = JSON.stringify({
-      blocks: (state?.blocks ?? []).map((block) => `${block.id}:T${block.tier}:{h${block.height}}`),
-      phase: state?.phase,
-      pending: state?.pending?.id,
-      attempts: state?.attempts,
-      distillRounds: state?.distillRounds,
-      lastError: state?.lastError,
-    })
+    const actual = stateSummary(state, (h) => `{h${h}}`)
     assert.equal(state?.blocks?.length, expected, `${label} — actual ${actual}`)
     return state
   }
 
   /** 输入：sessionID；输出：插件持久化的缓存命中历史。 */
   const cacheHistoryFor = (sessionID) => {
-    const conn = new Database(join(root, "opencode.db"))
-    const key = `plugin:${pluginHex}:cache:samples:${sessionID}`
-    const row = conn.query("select value from kv where key = ?").get(key)
-    conn.close()
-    if (typeof row?.value !== "string") return undefined
-    const samples = JSON.parse(row.value)
+    const samples = readPluginKv(`cache:samples:${sessionID}`)
+    if (samples === undefined) return undefined
     return { samples: Array.isArray(samples) ? samples : [] }
   }
 
   /** 输入：sessionID + state；输出：无；预期：只改临时 DB 的插件状态。 */
   const setState = (sessionID, state) => {
-    const conn = new Database(join(root, "opencode.db"))
-    const key = `plugin:${pluginHex}:compression:state:${sessionID}`
-    const at = Date.now()
-    conn
-      .query("insert or replace into kv (key, value, time_created, time_updated) values (?, ?, ?, ?)")
-      .run(key, JSON.stringify(state), at, at)
-    conn.close()
+    const conn = new Database(dbPath)
+    try {
+      const key = `plugin:${pluginHex}:compression:state:${sessionID}`
+      const at = Date.now()
+      conn
+        .query("insert or replace into kv (key, value, time_created, time_updated) values (?, ?, ?, ?)")
+        .run(key, JSON.stringify(state), at, at)
+    } finally {
+      conn.close()
+    }
   }
 
   /** 输入：sessionID；输出：messages 数组。 */
@@ -789,11 +616,6 @@ const stateFor = (sessionID) => {
     if ((stateFor(sessionID)?.blocks ?? []).some((block) => block.tier === 2)) break
     await promptSession(sessionID, "continue")
   }
-  await waitForState(
-    sessionID,
-    (state) => (state?.blocks ?? []).some((block) => block.tier === 2),
-    "T2 merge",
-  )
   await waitForState(
     sessionID,
     (state) => (state?.blocks ?? []).some((block) => block.tier === 2),
@@ -879,6 +701,9 @@ const stateFor = (sessionID) => {
     "manual compaction:",
     JSON.stringify(manualCompaction?.error ?? manualCompaction?.status ?? "missing"),
   )
+  assert.ok(manualCompaction !== undefined, "manual compaction message must exist")
+  assert.ok(!manualCompaction.error, `manual compaction must not error: ${String(manualCompaction.error)}`)
+  assert.ok((stateFor(manual)?.blocks ?? []).length > 0, "manual compaction must produce at least one block")
   console.log("manual state:", JSON.stringify(stateFor(manual)))
   console.log(
     "manual prompts:",
@@ -1694,9 +1519,8 @@ const stateFor = (sessionID) => {
   )
   console.log("case passed: cache-friendly instructions")
 } finally {
-  server.kill()
-  await server.exited
-  const stderr = serverStderr
+  const stderr = getLogs().stderr
+  await cleanup()
   if (stderr.trim()) {
     const interesting = stderr
       .split(/\r?\n/)
@@ -1704,9 +1528,6 @@ const stateFor = (sessionID) => {
       .slice(-120)
     if (interesting.length > 0) console.error("server compaction logs:\n" + interesting.join("\n"))
   }
-  fake.stop()
-  // 服务端子进程（git 等）可能还占着临时目录；清理失败不能盖掉真正的断言错误。
-  await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => undefined)
   // 无论成败都打：失败要看现场，成功要能证明「每一步实际发生了什么」，而不是只相信全绿。
   if (journal.length > 0) {
     console.error(

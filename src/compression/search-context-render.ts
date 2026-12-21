@@ -39,11 +39,16 @@ function subtreeLines(block: Block, path: string, all: Map<string, Block>, visit
     if (children.length !== 1) break
     const next = children[0]
     if (next === undefined || visited.has(next.id)) break
-    visited.add(next.id)
     cursor = next
     chain.push(cursor)
   }
   const folded = chain.length >= 3
+  if (folded) {
+    for (let i = 1; i < chain.length; i += 1) {
+      const item = chain[i]
+      if (item !== undefined) visited.add(item.id)
+    }
+  }
   const headPath = folded ? `${path}-${chain.length.toString()}` : path
   const headBlock = folded ? cursor : block
   const tokens = folded ? chain.reduce((sum, item) => sum + item.summaryTokens, 0) : block.summaryTokens
@@ -105,6 +110,16 @@ export function formatStoredMessages(blockID: string, messages: readonly StoredM
   return lines.join("\n\n")
 }
 
+/** 无损分页输出元数据（供 search_context 工具与渲染器共享）。 */
+export interface PaginatedOutput {
+  readonly path?: string
+  readonly tokens?: number
+  readonly matches?: number
+  readonly total?: number
+  readonly nextOffset?: number
+  readonly nextCharOffset?: number
+}
+
 /** 按字符窗口无损分页（绝不硬截断，允许模型通过 charOffset 读完 100% 内容）。 */
 export async function deliverPaginatedText(params: {
   readonly body: string
@@ -116,20 +131,9 @@ export async function deliverPaginatedText(params: {
   readonly charOffset: number
   readonly explicitCharOffset: boolean
   readonly showTokens: boolean
-  readonly extraOutput?: {
-    readonly matches?: number
-    readonly total?: number
-    readonly nextOffset?: number
-  }
+  readonly extraOutput?: Pick<PaginatedOutput, "matches" | "total" | "nextOffset">
 }): Promise<{
-  readonly output: {
-    readonly path?: string
-    readonly tokens?: number
-    readonly matches?: number
-    readonly total?: number
-    readonly nextOffset?: number
-    readonly nextCharOffset?: number
-  }
+  readonly output: PaginatedOutput
   readonly content: string
 }> {
   const { body, header, sessionID, tag, inlineMax, tempCap, charOffset, explicitCharOffset, showTokens, extraOutput } = params
@@ -139,9 +143,28 @@ export async function deliverPaginatedText(params: {
   // 1) 未显式传 charOffset 且超出 inlineMax → 先写完整临时文件并同时给出第一页无损窗口，
   //    模型既可以用 read 读完整文件，也可以直接传 charOffset 翻下一页！
   if (explicitCharOffset || body.length > inlineMax) {
-    const safeStart = Math.min(charOffset, body.length)
-    const slice = body.slice(safeStart, safeStart + inlineMax)
-    const nextCharOffset = safeStart + slice.length < body.length ? safeStart + slice.length : undefined
+    const isHighSurrogate = (code: number): boolean => code >= 0xd800 && code <= 0xdbff
+    const isLowSurrogate = (code: number): boolean => code >= 0xdc00 && code <= 0xdfff
+    let safeStart = Math.max(0, Math.min(charOffset, body.length))
+    if (
+      safeStart > 0 &&
+      safeStart < body.length &&
+      isLowSurrogate(body.charCodeAt(safeStart)) &&
+      isHighSurrogate(body.charCodeAt(safeStart - 1))
+    ) {
+      safeStart += 1
+    }
+    let sliceEnd = Math.min(body.length, safeStart + inlineMax)
+    if (
+      sliceEnd > safeStart &&
+      sliceEnd < body.length &&
+      isHighSurrogate(body.charCodeAt(sliceEnd - 1)) &&
+      isLowSurrogate(body.charCodeAt(sliceEnd))
+    ) {
+      sliceEnd -= 1
+    }
+    const slice = body.slice(safeStart, sliceEnd)
+    const nextCharOffset = sliceEnd < body.length ? sliceEnd : undefined
 
     let tempPath: string | undefined
     if (!explicitCharOffset && body.length > inlineMax) {

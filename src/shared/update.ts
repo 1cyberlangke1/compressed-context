@@ -15,7 +15,7 @@ const OPENCODE_COMMAND = "opencode"
 const UPDATE_ARGS = ["plugin", "update", PLUGIN_PACKAGE] as const
 
 /** 输入：URL 与请求参数；输出：registry 响应。测试可注入避免真实网络。 */
-export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
+type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 
 /** 检查结果。`failed` 的 reason 只用于测试与排查，不直接展示给用户。 */
 export type UpdateCheckResult =
@@ -157,7 +157,10 @@ export async function checkLatestVersion(
       } catch {
         return { kind: "failed", reason: "network" }
       }
-      if (!response.ok) return { kind: "failed", reason: "response" }
+      if (!response.ok) {
+        void response.body?.cancel().catch(() => undefined)
+        return { kind: "failed", reason: "response" }
+      }
 
       let payload: unknown
       try {
@@ -212,22 +215,26 @@ function readVersion(payload: unknown): string | undefined {
  * 输出：数字段数组；不是 `x.y.z` 形态时返回 undefined。
  * 预期：忽略 `v` 前缀与 `-pre`/`+build` 后缀；只做数字比较，不引入 semver 依赖。
  */
-function parseVersion(value: string): readonly number[] | undefined {
+function parseVersion(value: string): readonly [number, number, number] | undefined {
   const core = value.trim().replace(/^v/i, "").split(/[-+]/, 1)[0] ?? ""
   const parts = core.split(".")
   if (parts.length !== 3 || !parts.every((part) => /^\d+$/.test(part))) return undefined
-  const numbers = parts.map((part) => Number.parseInt(part, 10))
-  return numbers.every(Number.isSafeInteger) ? numbers : undefined
+  const [major, minor, patch] = parts.map((part) => Number.parseInt(part, 10))
+  if (
+    major === undefined || minor === undefined || patch === undefined ||
+    !Number.isSafeInteger(major) || !Number.isSafeInteger(minor) || !Number.isSafeInteger(patch)
+  ) {
+    return undefined
+  }
+  return [major, minor, patch]
 }
 
-/** 输入：两个数字段版本；输出：正数表示 a 更新。预期：缺段按 0 补齐。 */
-function compareVersions(a: readonly number[], b: readonly number[]): number {
-  const length = Math.max(a.length, b.length)
-  for (let index = 0; index < length; index += 1) {
-    const diff = (a[index] ?? 0) - (b[index] ?? 0)
-    if (diff !== 0) return diff
-  }
-  return 0
+/** 输入：两个三段数字版本；输出：正数表示 a 更新。 */
+function compareVersions(
+  a: readonly [number, number, number],
+  b: readonly [number, number, number],
+): number {
+  return a[0] - b[0] || a[1] - b[1] || a[2] - b[2]
 }
 
 /** 输入：无；输出：失败提示里展示的固定命令。 */
@@ -297,6 +304,9 @@ export function startUpdate(
       stream.on("end", () => {
         drain(true)
       })
+      stream.on("error", () => {
+        drain(true)
+      })
       flush.push(() => {
         drain(true)
       })
@@ -331,5 +341,9 @@ function cleanProgressLine(value: string): string {
   const text = stripVTControlCharacters(value)
     .replace(/\s+/g, " ")
     .trim()
-  return text.length > 240 ? `${text.slice(0, 237)}...` : text
+  if (text.length <= 240) return text
+  let end = 237
+  const last = text.charCodeAt(end - 1)
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1
+  return `${text.slice(0, end)}...`
 }

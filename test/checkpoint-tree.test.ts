@@ -1,14 +1,26 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import {mkdirSync, mkdtempSync, writeFileSync, rmSync} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Plugin } from "@opencode/plugin"
-import { Schema } from "effect"
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it } from "vitest"
 
 import { registerSearchContextTool, renderContextTree } from "../src/compression/search-context-tool.ts"
-import { saveState, type Block, type State, type StorageLike } from "../src/compression/state.ts"
+import { saveState, type Block, type State } from "../src/compression/state.ts"
 import { CONFIG_FILE } from "../src/shared/config-paths.ts"
+import { createMemoryStorage as createStorage } from "./helpers.ts"
 
+
+const trackedTempDirs: string[] = []
+function trackTempDir(dir: string): string {
+  trackedTempDirs.push(dir)
+  return dir
+}
+afterEach(() => {
+  while (trackedTempDirs.length > 0) {
+    const dir = trackedTempDirs.pop()
+    if (dir !== undefined) rmSync(dir, { recursive: true, force: true })
+  }
+})
 const summary = {
   title: "t",
   goal: "g",
@@ -144,22 +156,6 @@ type TreeExecute = (
   toolCtx: { sessionID: string },
 ) => Promise<{ output: { inline: string }; content: string }>
 
-/** 输入：无；输出：内存 storage。预期：state 直接存进 Map，设置走项目配置文件。 */
-function createStorage(): StorageLike {
-  const data = new Map<string, Schema.Json>()
-  return {
-    get: (key) => Promise.resolve(data.get(key)),
-    set: (key, value) => {
-      data.set(key, value)
-      return Promise.resolve()
-    },
-    remove: (key) => {
-      data.delete(key)
-      return Promise.resolve()
-    },
-  }
-}
-
 /**
  * 输入：两个工具开关。
  * 输出：checkpoint_tree 的 execute。
@@ -169,7 +165,7 @@ async function setupTree(settings: {
   readonly enableSearchContextTool: boolean
   readonly enableDecompressTool: boolean
 }): Promise<TreeExecute> {
-  const directory = mkdtempSync(join(tmpdir(), "cc-checkpoint-tree-"))
+  const directory = trackTempDir(mkdtempSync(join(tmpdir(), "cc-checkpoint-tree-")))
   mkdirSync(join(directory, ".opencode"), { recursive: true })
   writeFileSync(join(directory, ".opencode", CONFIG_FILE), JSON.stringify(settings), "utf8")
   const storage = createStorage()

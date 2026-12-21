@@ -25,6 +25,7 @@ export interface UpdateDeps {
 export interface UpdateMenuOptions {
   readonly deps?: UpdateDeps
   readonly onResult?: (result: UpdateCheckResult) => void
+  readonly locale?: () => string | undefined
 }
 
 /** 生产依赖：真实 registry 查询 + 固定命令执行。 */
@@ -56,11 +57,11 @@ export function createUpdateMenu(
     options.onResult?.(result)
 
     if (result.kind === "up-to-date") {
-      await showUnifiedAlert(context, { title: text.update.title, message: text.update.upToDate })
+      await showUnifiedAlert(context, { title: text.update.title, message: text.update.upToDate, locale: options.locale?.() })
       return false
     }
     if (result.kind === "failed") {
-      await showUnifiedAlert(context, { title: text.update.title, message: text.update.failed })
+      await showUnifiedAlert(context, { title: text.update.title, message: text.update.failed, locale: options.locale?.() })
       return false
     }
 
@@ -69,6 +70,7 @@ export function createUpdateMenu(
       message: text.update.confirm(result.currentVersion, result.latestVersion),
       confirmLabel: text.update.updateNow,
       cancelLabel: text.update.cancel,
+      locale: options.locale?.(),
     })
     if (!confirmed) return false
 

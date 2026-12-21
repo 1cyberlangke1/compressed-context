@@ -9,25 +9,9 @@ import type { CacheDrop, CacheDropNode } from "../src/shared/cache-drops.ts"
 import { DEFAULT_SETTINGS, type Settings } from "../src/shared/settings.ts"
 import { DropCompare } from "../src/tui/panel/drops-compare.tsx"
 import { DropsDialog, NodeTextDialog } from "../src/tui/panel/drops-dialog.tsx"
+import { fakeTheme } from "./helpers.ts"
 
 const copy = resolveMessages("zh")
-
-/** 输入：无；输出：对比组件需要的最小主题。 */
-function fakeTheme(): Context["theme"] {
-  return {
-    text: {
-      base: "#ffffff",
-      muted: "#888888",
-      feedback: {
-        success: { base: "#00ff00" },
-        warning: { base: "#ffff00" },
-        error: { base: "#ff0000" },
-        info: { base: "#00aaff" },
-      },
-    },
-    background: { raised: { high: "#222222" } },
-    } as unknown as Context["theme"]
-}
 
 /** 测试里手动调用 keyboard factory 取命令列表模拟按键。 */
 type KeymapFactory = () => { readonly commands: readonly { readonly bind: string; readonly run: () => void }[] }

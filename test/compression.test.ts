@@ -1,13 +1,25 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import {mkdirSync, mkdtempSync, writeFileSync, rmSync} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it } from "vitest"
 import type { Schema } from "effect"
 import type { Plugin } from "@opencode/plugin"
 
 import { CONFIG_FILE } from "../src/shared/config-paths.ts"
 import { sourceIdsOf } from "../src/compression/state.ts"
 
+
+const trackedTempDirs: string[] = []
+function trackTempDir(dir: string): string {
+  trackedTempDirs.push(dir)
+  return dir
+}
+afterEach(() => {
+  while (trackedTempDirs.length > 0) {
+    const dir = trackedTempDirs.pop()
+    if (dir !== undefined) rmSync(dir, { recursive: true, force: true })
+  }
+})
 /**
  * 输入：块（可为 undefined）。
  * 输出：它的子块 id 列表。
@@ -21,7 +33,7 @@ function sourceIds(block: Block | undefined): readonly string[] {
 const SETTINGS_KEY = "settings"
 
 import { maybeAutoCompress, maybeAutoCompressStep } from "../src/compression/auto.ts"
-import { endCompaction, markCompactionInFlight } from "../src/compression/inflight.ts"
+import { acquireCompactionLock, endCompaction } from "../src/compression/inflight.ts"
 import { distillOnce, groupCandidates, pickMergeGroup, planT1Phase } from "../src/compression/distill.ts"
 import { handleCompactionEvent } from "../src/compression/events.ts"
 import { handleCompaction, type CompactionEvent } from "../src/compression/compaction.ts"
@@ -31,7 +43,7 @@ import { resolveDecompress } from "../src/compression/decompress.ts"
 import { loadTranscriptManifest } from "../src/compression/transcript-store.ts"
 import { countText } from "../src/shared/tokens.ts"
 import { isBabelSummary, isMarkdownSummary, type Summary, type SummaryFields } from "../src/compression/schema.ts"
-import { eligibleMessages, isCheckpoint, olderMessages, textChars, type MessageLike } from "../src/compression/select.ts"
+import { eligibleMessages, isCheckpoint, olderMessages, type MessageLike } from "../src/compression/select.ts"
 import { commitPending, dropPending, loadState, MAX_DISTILL_ROUNDS, parseState, saveState, stateKey, withPending, type Block, type CompactionPhase, type State, type StorageLike } from "../src/compression/state.ts"
 import {
   buildMergeInstruction,
@@ -111,7 +123,7 @@ const configDirectories = new WeakMap<StorageLike, string>()
 /** 输入：初始键值；输出：内存版 StorageLike。预期：settings 落成临时 JSONC 文件。 */
 function memoryStorage(initial: Record<string, unknown> = {}): StorageLike {
   const values = new Map<string, Schema.Json>(Object.entries(initial) as [string, Schema.Json][])
-  const directory = mkdtempSync(join(tmpdir(), "cc-settings-"))
+  const directory = trackTempDir(mkdtempSync(join(tmpdir(), "cc-settings-")))
   const settings = initial[SETTINGS_KEY]
   if (settings !== undefined) {
     const opencode = join(directory, ".opencode")
@@ -198,7 +210,6 @@ describe("选区", () => {
     ]
     expect(eligibleMessages(messages).map((item) => item.id)).toEqual(["m1", "m2", "m4"])
     expect(isCheckpoint(checkpoint)).toBe(true)
-    expect(textChars(eligibleMessages(messages))).toBe(5 + 5 + 4)
   })
 
   it("没有 user 消息时为空", () => {
@@ -541,13 +552,13 @@ describe("侧调用摘要", () => {
   it("多候选时一次返回 candidate + 摘要", async () => {
     const result = await summarizeChoiceInstruction({
       prompt: "b1 + b2",
-      candidates: [{ index: 1, description: "b1+b2 → T2", sourceChars: 10_000, tier: 2 }],
+      candidates: [{ index: 1, sourceChars: 10_000, tier: 2 }],
       generate: {
         text: () => Promise.resolve({ text: JSON.stringify({ candidate: 1, ...summary }) }),
       },
     })
-    expect(result?.candidate.index).toBe(1)
-    expect(jsonSummary(result?.summary)?.goal).toBe(summary.goal)
+    expect(result.candidate.index).toBe(1)
+    expect(jsonSummary(result.summary)?.goal).toBe(summary.goal)
   })
 
   it("多候选返回越界 candidate 时判失败，不改用最后一个候选", async () => {
@@ -556,8 +567,8 @@ describe("侧调用摘要", () => {
       summarizeChoiceInstruction({
         prompt: "b1 + b2",
         candidates: [
-          { index: 1, description: "b1", sourceChars: 10_000, tier: 2 },
-          { index: 2, description: "b1+b2", sourceChars: 10_000, tier: 2 },
+          { index: 1, sourceChars: 10_000, tier: 2 },
+          { index: 2, sourceChars: 10_000, tier: 2 },
         ],
         generate: { text: () => Promise.resolve({ text: JSON.stringify({ candidate: 99, ...summary }) }) },
         onFailure: (reason) => {
@@ -573,7 +584,7 @@ describe("侧调用摘要", () => {
     await expect(
       summarizeChoiceInstruction({
         prompt: "b1 + b2",
-        candidates: [{ index: 1, description: "b1", sourceChars: 10_000, tier: 2 }],
+        candidates: [{ index: 1, sourceChars: 10_000, tier: 2 }],
         generate: { text: () => Promise.resolve({ text: JSON.stringify({ candidate: "1", ...summary }) }) },
         onFailure: (reason) => {
           failures = [...failures, reason]
@@ -587,7 +598,7 @@ describe("侧调用摘要", () => {
     let calls = 0
     const result = await summarizeChoiceInstruction({
       prompt: "b1 + b2",
-      candidates: [{ index: 1, description: "b1+b2 → T2", sourceChars: 10_000, tier: 2 }],
+      candidates: [{ index: 1, sourceChars: 10_000, tier: 2 }],
       generate: {
         text: () => {
           calls += 1
@@ -598,8 +609,8 @@ describe("侧调用摘要", () => {
       },
     })
     expect(calls).toBe(3)
-    expect(result?.candidate.index).toBe(1)
-    expect(jsonSummary(result?.summary)?.goal).toBe(summary.goal)
+    expect(result.candidate.index).toBe(1)
+    expect(jsonSummary(result.summary)?.goal).toBe(summary.goal)
   })
 
   it("解析前后带说明的 JSON", async () => {
@@ -663,7 +674,7 @@ describe("侧调用摘要", () => {
         text: () => Promise.resolve({ text: JSON.stringify({ ...summary, title: "x".repeat(100) }) }),
       },
     })
-    expect(result?.title).toHaveLength(80)
+    expect(result.title).toHaveLength(80)
   })
 
   it("空 goal 抛出精确原因", async () => {
@@ -825,14 +836,14 @@ describe("自动压缩", () => {
       () => {
         // 模拟 compaction 钩子生命周期：inFlight 置位 → 写 pending → 清除。
         void (async () => {
-          markCompactionInFlight("ses_test", true)
+          acquireCompactionLock("ses_test")
           await new Promise((resolve) => setTimeout(resolve, 50))
           const state = await loadState(storage, "ses_test")
           await saveState(storage, "ses_test", withPending(state, { ...block, id: "b1" }))
           await new Promise((resolve) => setTimeout(resolve, 20))
           const pendingState = await loadState(storage, "ses_test")
           await saveState(storage, "ses_test", commitPending(pendingState))
-          markCompactionInFlight("ses_test", false)
+          endCompaction("ses_test")
         })()
         return Promise.resolve()
       },
@@ -1157,14 +1168,14 @@ describe("自动压缩", () => {
         compacts += 1
         // 模拟 compaction 钩子生命周期：inFlight 置位 → 写 pending → 清除。
         void (async () => {
-          markCompactionInFlight("ses_test", true)
+          acquireCompactionLock("ses_test")
           await new Promise((resolve) => setTimeout(resolve, 100))
           const state = await loadState(storage, "ses_test")
           await saveState(storage, "ses_test", withPending(state, { ...block, id: "b1" }))
           await new Promise((resolve) => setTimeout(resolve, 20))
           const pendingState = await loadState(storage, "ses_test")
           await saveState(storage, "ses_test", commitPending(pendingState))
-          markCompactionInFlight("ses_test", false)
+          endCompaction("ses_test")
         })()
         return Promise.resolve()
       },
@@ -1515,7 +1526,7 @@ describe("自动压缩", () => {
         return Promise.resolve()
       },
     )
-    markCompactionInFlight("ses_test", true)
+    acquireCompactionLock("ses_test")
     try {
       await maybeAutoCompress({
         ctx,
@@ -1526,7 +1537,7 @@ describe("自动压缩", () => {
         model: { providerID: "test", id: "test" },
       })
     } finally {
-      markCompactionInFlight("ses_test", false)
+      endCompaction("ses_test")
     }
     expect(compacts).toBe(0)
   })
@@ -2054,7 +2065,7 @@ describe("compaction 事件", () => {
     const storage = memoryStorage({
       [stateKey("ses_event")]: withPending({ blocks: [], attempts: 1 }, block),
     })
-    markCompactionInFlight("ses_event", true)
+    acquireCompactionLock("ses_event")
     try {
       await handleCompactionEvent(
         eventCtx(storage, ""),

@@ -60,7 +60,6 @@ async function mount(settings: Settings, width = 120, stats?: Record<string, unk
         context={context}
         sessionID="ses_a"
         settings={{ ...settings, locale: "zh" }}
-        updateSettings={() => Promise.resolve()}
       />
     ),
     { width, height: 12 },

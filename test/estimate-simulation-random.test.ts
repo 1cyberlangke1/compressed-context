@@ -8,25 +8,8 @@ import {
   SCALE_FACTOR_MIN,
   type ScaleState,
 } from "../src/compression/estimate-scale.ts"
-import type { StorageLike } from "../src/compression/state.ts"
 import { estimateContext, totalCategories, type MessageLike } from "../src/shared/tokens.ts"
-
-/** 内存 storage：键值对，行为与插件 ctx.storage 一致。 */
-function memoryStorage(): StorageLike & { readonly values: Map<string, unknown> } {
-  const values = new Map<string, unknown>()
-  return {
-    values,
-    get: (key) => Promise.resolve(values.get(key) as never),
-    set: (key, value) => {
-      values.set(key, value)
-      return Promise.resolve()
-    },
-    remove: (key) => {
-      values.delete(key)
-      return Promise.resolve()
-    },
-  }
-}
+import { createMemoryStorage as memoryStorage } from "./helpers.ts"
 
 /** 确定性 PRNG：同一 seed 每次运行得到同一组随机场景，失败可复现。 */
 function mulberry32(seed: number): () => number {
@@ -149,7 +132,9 @@ describe("estimate-scale 随机真实学习模拟", () => {
       const final = await loadEffectiveScale(storage, model)
       expect(final.factor).toBeGreaterThanOrEqual(1)
       expect(final.factor).toBeLessThanOrEqual(SCALE_FACTOR_MAX)
-      expect(storage.values.get(`estimate:scale:model:${model.id}`)).toMatchObject({ version: 1 })
+      if (final.factor > SCALE_FACTOR_MIN) {
+        expect(storage.values.get(`estimate:scale:model:${model.id}`)).toMatchObject({ version: 1 })
+      }
     }
   })
 

@@ -93,9 +93,6 @@ export function formatCompactionTransition(
 const COMPACTION_STALE_TTL_MS = 180_000
 const MIGRATION_STALE_TTL_MS = 120_000
 
-const visualWidth = displayWidth
-export const truncateVisual = truncateDisplay
-
 /** 计算进度条可用格数，确保手机 Termux 窄屏绝不折行。 */
 function computeBarCells(terminalWidth: number | undefined): number {
   if (terminalWidth === undefined || terminalWidth <= 0) return 14
@@ -124,6 +121,8 @@ function useLiveProgress<T extends { readonly active: boolean }>(params: {
   createEffect(() => {
     if (params.disabled) return
     params.deps?.()
+    setLive(undefined)
+    params.onInactive?.()
     const rpc = contextRpc(params.context.client)
     const loc = rpcLocation(params.context)
     let cancelled = false
@@ -178,7 +177,7 @@ export function RainbowBarView(props: {
   const titleChars = createMemo(() => {
     const title = props.maxHeaderWidth === undefined || props.maxHeaderWidth <= 0
       ? props.title
-      : truncateVisual(props.title, Math.max(4, props.maxHeaderWidth - visualWidth(props.badge) - headerPadRight() - 1))
+      : truncateDisplay(props.title, Math.max(4, props.maxHeaderWidth - displayWidth(props.badge) - headerPadRight() - 1))
     return Array.from(title)
   })
   const colorAt = (idx: number, length: number): string =>
@@ -206,7 +205,7 @@ export function RainbowBarView(props: {
                     ? (PARTIAL_BLOCKS[partialIndex()] ?? "█")
                     : "░"
               return (
-                <span style={{ fg: activeCell() ? colorAt(idx, indices().length) : props.mutedColor }}>
+                <span style={{ fg: activeCell() ? colorAt(idx, cellCount()) : props.mutedColor }}>
                   {glyph()}
                 </span>
               )
@@ -245,6 +244,7 @@ export function CompactionProgressPanel(props: {
         setNow(Date.now())
       }),
     onActive: () => { setLastReceivedAt(Date.now()) },
+    onInactive: () => { setLastReceivedAt(0) },
   })
 
   const progress = createMemo(() =>
@@ -364,6 +364,7 @@ export function GroupedProgressPanel(props: {
     if (props.overrideItems !== undefined) return
     // 同步读取 sessionID 让 SolidJS 追踪会话切换并重新拉取该会话的分组进度。
     const currentSessionID = props.sessionID
+    setLiveItems((prev) => prev.filter((entry) => entry.sessionID === undefined || entry.sessionID === currentSessionID))
     const rpc = contextRpc(props.context.client)
     const loc = rpcLocation(props.context)
     let cancelled = false
@@ -410,6 +411,7 @@ export function GroupedProgressPanel(props: {
         if (now - receivedAt > MIGRATION_STALE_TTL_MS) {
           expired.add(id)
           lastReceivedAt.delete(id)
+          latestOrder.delete(id)
         }
       }
       if (expired.size > 0) {
@@ -461,17 +463,13 @@ export function GroupedProgressPanel(props: {
           {([group, groupItems]) => (
             <box width="100%" flexDirection="column">
               <text fg={theme.text.muted}>
-                <b>{
-                  group === "compaction"
-                    ? copy().progress.groups.compaction
-                    : group === "indexing"
-                      ? copy().progress.groups.indexing
-                      : group === "model"
-                        ? copy().progress.groups.model
-                        : group === "migration"
-                          ? copy().progress.groups.migration
-                          : copy().progress.groups.search
-                }</b>
+                <b>{({
+                  compaction: copy().progress.groups.compaction,
+                  indexing: copy().progress.groups.indexing,
+                  model: copy().progress.groups.model,
+                  migration: copy().progress.groups.migration,
+                  search: copy().progress.groups.search,
+                })[group]}</b>
               </text>
               <For each={groupItems}>
                 {(item) => (

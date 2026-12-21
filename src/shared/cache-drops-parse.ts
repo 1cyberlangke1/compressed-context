@@ -131,18 +131,25 @@ function parseBreak(value: unknown): CacheDropBreak | undefined {
   return { segment, offset, before, after }
 }
 
+function parseSegmentHeader(
+  item: unknown,
+): { readonly record: Record<string, unknown>; readonly key: string; readonly chars: number } | undefined {
+  if (typeof item !== "object" || item === null) return undefined
+  const record = item as Record<string, unknown>
+  const key = record["key"]
+  const chars = record["chars"]
+  if (typeof key !== "string" || key.length === 0) return undefined
+  if (typeof chars !== "number" || !Number.isFinite(chars) || chars < 0) return undefined
+  return { record, key, chars }
+}
+
 /** 输入：任意值；输出：合法轮廓或 undefined；空数组视为缺省。 */
 function parseOutline(value: unknown): readonly CacheDropSegment[] | undefined {
   if (!Array.isArray(value)) return undefined
   const segments: CacheDropSegment[] = []
   for (const item of value) {
-    if (typeof item !== "object" || item === null) continue
-    const record = item as Record<string, unknown>
-    const key = record["key"]
-    const chars = record["chars"]
-    if (typeof key !== "string" || key.length === 0) continue
-    if (typeof chars !== "number" || !Number.isFinite(chars) || chars < 0) continue
-    segments.push({ key, chars })
+    const header = parseSegmentHeader(item)
+    if (header !== undefined) segments.push({ key: header.key, chars: header.chars })
   }
   return segments.length === 0 ? undefined : segments
 }
@@ -152,18 +159,14 @@ function parseTree(value: unknown, depth = 0): readonly CacheDropNode[] | undefi
   if (depth > 8 || !Array.isArray(value)) return undefined
   const nodes: CacheDropNode[] = []
   for (const item of value) {
-    if (typeof item !== "object" || item === null) continue
-    const record = item as Record<string, unknown>
-    const key = record["key"]
-    const chars = record["chars"]
-    if (typeof key !== "string" || key.length === 0) continue
-    if (typeof chars !== "number" || !Number.isFinite(chars) || chars < 0) continue
-    const children = parseTree(record["children"], depth + 1)
-    const text = record["text"]
-    const truncated = record["truncated"]
+    const header = parseSegmentHeader(item)
+    if (header === undefined) continue
+    const children = parseTree(header.record["children"], depth + 1)
+    const text = header.record["text"]
+    const truncated = header.record["truncated"]
     nodes.push({
-      key,
-      chars,
+      key: header.key,
+      chars: header.chars,
       ...(typeof text === "string" ? { text } : {}),
       ...(typeof truncated === "boolean" ? { truncated } : {}),
       ...(children === undefined ? {} : { children }),
@@ -221,12 +224,88 @@ export function appendCacheDrop(
     .slice(-limit)
 }
 
+function sameBreak(left?: CacheDropBreak, right?: CacheDropBreak): boolean {
+  if (left === right) return true
+  if (left === undefined || right === undefined) return false
+  return (
+    left.segment === right.segment &&
+    left.offset === right.offset &&
+    left.before === right.before &&
+    left.after === right.after
+  )
+}
+
+function sameOutline(
+  left?: readonly CacheDropSegment[],
+  right?: readonly CacheDropSegment[],
+): boolean {
+  if (left === right) return true
+  if (left?.length !== right?.length || left === undefined || right === undefined) return false
+  return left.every((seg, i) => {
+    const other = right[i]
+    return other?.key === seg.key && other.chars === seg.chars
+  })
+}
+
+function sameTree(
+  left?: readonly CacheDropNode[],
+  right?: readonly CacheDropNode[],
+): boolean {
+  if (left === right) return true
+  if (left?.length !== right?.length || left === undefined || right === undefined) return false
+  return left.every((node, i) => {
+    const other = right[i]
+    return (
+      other?.key === node.key &&
+      other.chars === node.chars &&
+      other.text === node.text &&
+      other.truncated === node.truncated &&
+      sameTree(node.children, other.children)
+    )
+  })
+}
+
+function sameRequest(left?: CacheDropRequest, right?: CacheDropRequest): boolean {
+  if (left === right) return true
+  if (left === undefined || right === undefined) return false
+  return left.segment === right.segment && left.text === right.text && left.truncated === right.truncated
+}
+
+function sameBodies(left?: CacheDropBodies, right?: CacheDropBodies): boolean {
+  if (left === right) return true
+  if (left === undefined || right === undefined) return false
+  return left.body === right.body && left.previousBody === right.previousBody
+}
+
+function cacheDropEqual(left: CacheDrop, right: CacheDrop): boolean {
+  return (
+    left.messageID === right.messageID &&
+    left.at === right.at &&
+    left.kind === right.kind &&
+    left.model === right.model &&
+    left.prevMessageID === right.prevMessageID &&
+    left.prompt === right.prompt &&
+    left.hit === right.hit &&
+    left.hitRate === right.hitRate &&
+    left.prevPrompt === right.prevPrompt &&
+    left.prevHit === right.prevHit &&
+    left.prevHitRate === right.prevHitRate &&
+    left.dropPp === right.dropPp &&
+    left.cause === right.cause &&
+    sameBreak(left.breakPoint, right.breakPoint) &&
+    sameBreak(left.appended, right.appended) &&
+    sameOutline(left.outline, right.outline) &&
+    sameTree(left.tree, right.tree) &&
+    sameRequest(left.request, right.request) &&
+    sameBodies(left.bodies, right.bodies)
+  )
+}
+
 /** 输入：两条记录；输出：是否完全一致；用于避免无变化时重复写盘。 */
 export function cacheDropsEqual(left: readonly CacheDrop[], right: readonly CacheDrop[]): boolean {
   if (left.length !== right.length) return false
   return left.every((drop, index) => {
     const other = right[index]
-    if (other === undefined) return false
-    return drop.messageID === other.messageID && drop.at === other.at && drop.dropPp === other.dropPp
+    return other !== undefined && cacheDropEqual(drop, other)
   })
 }

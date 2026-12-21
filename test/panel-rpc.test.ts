@@ -1,9 +1,8 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import {mkdirSync, mkdtempSync, writeFileSync, rmSync} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Plugin } from "@opencode/plugin"
-import type { Schema } from "effect"
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { CONFIG_FILE } from "../src/shared/config-paths.ts"
 
@@ -16,25 +15,20 @@ import { registerSettingsRpc } from "../src/compression/settings-rpc.ts"
 import type { ServerSettings } from "../src/compression/settings.ts"
 import type { SummaryFields } from "../src/compression/schema.ts"
 import type { CacheDrop } from "../src/shared/cache-drops.ts"
+import { createMemoryStorage as createStorage } from "./helpers.ts"
 
-/** 输入：无；输出：内存 storage 替身。 */
-function createStorage(): StorageLike {
-  const data = new Map<string, unknown>()
-  return {
-    get(key) {
-      return Promise.resolve(data.get(key) as Schema.Json | undefined)
-    },
-    set(key, value) {
-      data.set(key, value)
-      return Promise.resolve()
-    },
-    remove(key) {
-      data.delete(key)
-      return Promise.resolve()
-    },
-  }
+
+const trackedTempDirs: string[] = []
+function trackTempDir(dir: string): string {
+  trackedTempDirs.push(dir)
+  return dir
 }
-
+afterEach(() => {
+  while (trackedTempDirs.length > 0) {
+    const dir = trackedTempDirs.pop()
+    if (dir !== undefined) rmSync(dir, { recursive: true, force: true })
+  }
+})
 /** 输入：标题；输出：最小合法摘要。 */
 function summary(title: string): SummaryFields {
   return {
@@ -89,7 +83,7 @@ async function createHandlers(
   contextImpl?: (sessionID: string) => Promise<readonly CacheMessage[]>,
 ): Promise<Record<string, (input: unknown) => Promise<unknown>>> {
   const handlers: Record<string, (input: unknown) => Promise<unknown>> = {}
-  const directory = mkdtempSync(join(tmpdir(), "cc-settings-"))
+  const directory = trackTempDir(mkdtempSync(join(tmpdir(), "cc-settings-")))
   const opencode = join(directory, ".opencode")
   mkdirSync(opencode, { recursive: true })
   writeFileSync(join(opencode, CONFIG_FILE), "{}", "utf8")
@@ -275,7 +269,7 @@ describe("settingsSet", () => {
 describe("statsGet", () => {
   it("metadata 已有统计时直接返回，不重读整段上下文", async () => {
     const storage = createStorage()
-    const directory = mkdtempSync(join(tmpdir(), "cc-stats-"))
+    const directory = trackTempDir(mkdtempSync(join(tmpdir(), "cc-stats-")))
     const opencode = join(directory, ".opencode")
     mkdirSync(opencode, { recursive: true })
     writeFileSync(join(opencode, CONFIG_FILE), "{}", "utf8")
@@ -325,7 +319,7 @@ describe("statsGet", () => {
 
   it("metadata 缺失时从最新 completed compaction 之后的上下文重算", async () => {
     const storage = createStorage()
-    const directory = mkdtempSync(join(tmpdir(), "cc-stats-"))
+    const directory = trackTempDir(mkdtempSync(join(tmpdir(), "cc-stats-")))
     const opencode = join(directory, ".opencode")
     mkdirSync(opencode, { recursive: true })
     writeFileSync(join(opencode, CONFIG_FILE), "{}", "utf8")

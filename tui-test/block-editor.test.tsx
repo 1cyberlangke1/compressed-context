@@ -6,23 +6,7 @@ import { resolveMessages } from "../src/i18n/index.ts"
 import type { SummaryBlock } from "../src/shared/blocks.ts"
 import { BlockEditorDialog } from "../src/tui/panel/block-editor.tsx"
 import { SummaryDialog } from "../src/tui/panel/summaries.tsx"
-
-/** 输入：无；输出：弹窗需要的最小主题。 */
-function fakeTheme(): Context["theme"] {
-  return {
-    text: {
-      base: "#ffffff",
-      muted: "#888888",
-      feedback: {
-        success: { base: "#00ff00" },
-        warning: { base: "#ffff00" },
-        error: { base: "#ff0000" },
-        info: { base: "#00aaff" },
-      },
-    },
-    background: { raised: { high: "#222222" } },
-  } as unknown as Context["theme"]
-}
+import { fakeTheme } from "./helpers.ts"
 
 /** 输入：无；输出：弹窗需要的最小上下文。 */
 function fakeContext(height = 40): Context {
@@ -151,11 +135,11 @@ describe("摘要块弹窗", () => {
       expect(foreground("esc")).toEqual([136, 136, 136])
 
       await app.mockMouse.moveTo(column(line.indexOf("esc")), row)
-      await Bun.sleep(50)
+      await app.waitFor(() => foreground("esc").join(",") === "255,0,0")
       expect(foreground("esc")).toEqual([255, 0, 0])
 
       await app.mockMouse.moveTo(column(line.indexOf("✎")), row)
-      await Bun.sleep(50)
+      await app.waitFor(() => foreground("✎").join(",") === "0,170,255")
       expect(foreground("✎")).toEqual([0, 170, 255])
     } finally {
       app.renderer.destroy()
@@ -202,11 +186,11 @@ describe("摘要块弹窗", () => {
       }
 
       await app.mockMouse.moveTo(column(line.indexOf(copy.cancel)), row)
-      await Bun.sleep(50)
+      await app.waitFor(() => foreground(copy.cancel).join(",") === "255,0,0")
       expect(foreground(copy.cancel)).toEqual([255, 0, 0])
 
       await app.mockMouse.moveTo(column(line.indexOf(copy.save)), row)
-      await Bun.sleep(50)
+      await app.waitFor(() => foreground(copy.save).join(",") === "0,255,0")
       expect(foreground(copy.save)).toEqual([0, 255, 0])
     } finally {
       app.renderer.destroy()

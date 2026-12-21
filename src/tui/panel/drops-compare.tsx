@@ -6,10 +6,11 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "so
 
 import { resolveMessages } from "../../i18n/index.ts"
 import type { CacheDrop, CacheDropBodies } from "../../shared/cache-drops.ts"
-import { displayWidth } from "../../shared/display-width.ts"
+import { displayWidth, truncateDisplay } from "../../shared/display-width.ts"
 import { diffLines, type LineDiffRow } from "../../shared/line-diff.ts"
 import { bindCommands } from "../keymap.ts"
 import { prettyJsonLines } from "./drops-format.ts"
+import { CloseButton } from "../settings/ui-kit-primitives.tsx"
 
 const MAX_DIFF_ROWS = 4_000
 const VIRTUAL_BUFFER = 4
@@ -34,6 +35,7 @@ interface ComparePane {
   readonly setBox: (box: ScrollBoxRenderable) => void
   readonly moveBy: (delta: number) => void
   readonly jumpTo: (target: number) => void
+  readonly pollScroll: () => void
   readonly windowRows: () => readonly SideLine[]
   readonly topSpacer: () => number
   readonly bottomSpacer: () => number
@@ -42,15 +44,12 @@ interface ComparePane {
 /** 占满弹窗的对比界面；优先对比完整报文，缺省时回退到断点摘录。 */
 export function DropCompare(props: {
   readonly context: Context
-  readonly sessionID: string
   readonly drop: CacheDrop
   readonly bodies?: CacheDropBodies | undefined
   readonly copy: ReturnType<typeof resolveMessages>
   readonly onBack: () => void
 }) {
   const theme = props.context.theme
-  const [hovered, setHovered] = createSignal(false)
-  const escColor = () => (hovered() ? theme.text.feedback.error.base : theme.text.muted)
 
   const viewportHeight = createMemo(() => {
     const height = props.context.renderer.height
@@ -94,11 +93,11 @@ export function DropCompare(props: {
   const panelHeight = createMemo(() => Math.max(4, fixedHeight() - 6))
   const dialogWidth = createMemo(() => {
     const terminal = props.context.renderer.width
-    const limit = Number.isFinite(terminal) && terminal > 0 ? terminal - 2 : DIALOG_WIDTH
-    return Math.max(40, Math.min(DIALOG_WIDTH, limit) - 6)
+    const limit = Number.isFinite(terminal) && terminal > 0 ? Math.max(10, terminal - 8) : DIALOG_WIDTH - 6
+    return Math.min(DIALOG_WIDTH - 6, limit)
   })
   // 每栏宽度：弹窗一半减中间竖线（1）与左右两个 gap（共 3）。
-  const columnWidth = createMemo(() => Math.max(20, Math.floor((dialogWidth() - 3) / 2)))
+  const columnWidth = createMemo(() => Math.max(1, Math.floor((dialogWidth() - 3) / 2)))
 
   // ---- 虚拟滚动：每栏独立维护自己的偏移，只渲染本栏可视窗口 ± 缓冲区 ----
   const createPane = (lines: () => readonly SideLine[]): ComparePane => {
@@ -123,16 +122,12 @@ export function DropCompare(props: {
       void lines()
       syncOffset(0)
     })
-    // 原生滚轮滚动不经过键盘层：轮询本栏 scrollTop 刷新虚拟窗口。
-    createEffect(() => {
-      const timer = setInterval(() => {
-        const current = box?.scrollTop
-        if (current === undefined || !Number.isFinite(current)) return
-        const top = Math.floor(current)
-        if (Math.abs(top - syncedTop) >= 1) syncOffset(top)
-      }, SCROLL_POLL_MS)
-      onCleanup(() => { clearInterval(timer) })
-    })
+    const pollScroll = (): void => {
+      const current = box?.scrollTop
+      if (current === undefined || !Number.isFinite(current)) return
+      const top = Math.floor(current)
+      if (Math.abs(top - syncedTop) >= 1) syncOffset(top)
+    }
 
     const windowStart = createMemo(() => Math.max(0, clampOffset(offset()) - VIRTUAL_BUFFER))
     const windowEnd = createMemo(() => Math.min(lines().length, windowStart() + panelHeight() + VIRTUAL_BUFFER * 2))
@@ -140,6 +135,7 @@ export function DropCompare(props: {
       setBox: (next: ScrollBoxRenderable) => { box = next },
       moveBy: (delta: number) => { syncOffset(offset() + delta) },
       jumpTo: syncOffset,
+      pollScroll,
       windowRows: createMemo(() => lines().slice(windowStart(), windowEnd())),
       topSpacer: createMemo(() => windowStart()),
       bottomSpacer: createMemo(() => lines().length - windowEnd()),
@@ -149,6 +145,15 @@ export function DropCompare(props: {
   const [activePane, setActivePane] = createSignal<"left" | "right">("left")
   const leftPane = createPane(leftLines)
   const rightPane = createPane(rightLines)
+
+  // 原生滚轮滚动不经过键盘层：共用一个定时器轮询两栏 scrollTop 刷新虚拟窗口。
+  createEffect(() => {
+    const timer = setInterval(() => {
+      leftPane.pollScroll()
+      rightPane.pollScroll()
+    }, SCROLL_POLL_MS)
+    onCleanup(() => { clearInterval(timer) })
+  })
   /** 输入：无；输出：当前键盘操作栏的状态。预期：Tab 切换后方向键只移动该栏。 */
   const activeState = (): ComparePane => (activePane() === "left" ? leftPane : rightPane)
 
@@ -222,26 +227,20 @@ export function DropCompare(props: {
     )
   }
 
+  const headerText = createMemo(() => {
+    const label = props.copy.drops.closeLabel
+    const budget = Math.max(4, dialogWidth() - displayWidth(label) - 1)
+    const full = `${props.copy.drops.compareTitle}  -${props.drop.dropPp.toFixed(1)}pp  ·  ${props.copy.drops.kind[props.drop.kind ?? "unknown"]}  ·  ${props.copy.drops.causeIcon[props.drop.cause]} ${props.copy.drops.cause[props.drop.cause]}`
+    return truncateDisplay(full, budget)
+  })
+
   return (
     <box flexDirection="column" width="100%" height={fixedHeight()} flexShrink={0} gap={1}>
       <box flexDirection="row" justifyContent="space-between" gap={1} height={1} flexShrink={0} flexWrap="no-wrap">
-        <text fg={theme.text.base} wrapMode="none">
-          {`${props.copy.drops.compareTitle}  -${props.drop.dropPp.toFixed(1)}pp  ·  ${props.copy.drops.kind[props.drop.kind ?? "unknown"]}  ·  ${props.copy.drops.causeIcon[props.drop.cause]} ${props.copy.drops.cause[props.drop.cause]}`}
+        <text fg={theme.text.base} wrapMode="none" flexShrink={1}>
+          {headerText()}
         </text>
-        <text
-          fg={escColor()}
-          flexShrink={0}
-          wrapMode="none"
-          onMouseOver={() => {
-            setHovered(true)
-          }}
-          onMouseOut={() => {
-            setHovered(false)
-          }}
-          onMouseUp={props.onBack}
-        >
-          {props.copy.drops.closeLabel}
-        </text>
+        <CloseButton theme={theme} label={props.copy.drops.closeLabel} onClose={props.onBack} />
       </box>
 
       <Show

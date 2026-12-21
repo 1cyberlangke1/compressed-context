@@ -119,15 +119,18 @@ function rejectSummary(reason: string, onFailure?: (reason: string) => void): ne
   throw new Error(reason)
 }
 
-async function runSummaryPrompt(
-  base: string,
-  sourceChars: number,
-  generate: GenerateLike,
-  model: ModelRefLike | undefined,
-  maxChars: number | undefined,
-  format: SummaryFormat,
-  onFailure?: (reason: string) => void,
-): Promise<Summary | undefined> {
+/** 输入：已经拼好的会话内指令；输出：摘要；失败抛错。 */
+export async function summarizeInstruction(input: {
+  readonly prompt: string
+  readonly sourceChars: number
+  readonly generate: GenerateLike
+  readonly model?: ModelRefLike
+  readonly maxChars?: number
+  readonly format?: SummaryFormat
+  readonly onFailure?: (reason: string) => void
+}): Promise<Summary> {
+  const { prompt: base, sourceChars, generate, model, maxChars, onFailure } = input
+  const format = input.format ?? "json"
   let prompt = base
   let reason = "summary rejected"
   for (let attempt = 0; attempt < SUMMARY_ATTEMPTS; attempt += 1) {
@@ -157,36 +160,18 @@ async function runSummaryPrompt(
   return rejectSummary(reason, onFailure)
 }
 
-/** 输入：已经拼好的会话内指令；输出：摘要；失败返回 undefined。 */
-export async function summarizeInstruction(input: {
+/** 输入：已经拼好的合并指令 + 候选；输出：选择 + 摘要；失败抛错。 */
+export async function summarizeChoiceInstruction(input: {
   readonly prompt: string
-  readonly sourceChars: number
+  readonly candidates: readonly SummaryChoiceCandidate[]
   readonly generate: GenerateLike
   readonly model?: ModelRefLike
   readonly maxChars?: number
   readonly format?: SummaryFormat
   readonly onFailure?: (reason: string) => void
-}): Promise<Summary | undefined> {
-  return runSummaryPrompt(
-    input.prompt,
-    input.sourceChars,
-    input.generate,
-    input.model,
-    input.maxChars,
-    input.format ?? "json",
-    input.onFailure,
-  )
-}
-
-async function runChoicePrompt(
-  base: string,
-  candidates: readonly SummaryChoiceCandidate[],
-  generate: GenerateLike,
-  model: ModelRefLike | undefined,
-  maxChars: number | undefined,
-  format: SummaryFormat,
-  onFailure?: (reason: string) => void,
-): Promise<{ readonly summary: Summary; readonly candidate: SummaryChoiceCandidate } | undefined> {
+}): Promise<{ readonly summary: Summary; readonly candidate: SummaryChoiceCandidate }> {
+  const { prompt: base, candidates, generate, model, maxChars, onFailure } = input
+  const format = input.format ?? "json"
   let prompt = base
   let reason = "choice rejected"
   for (let attempt = 0; attempt < SUMMARY_ATTEMPTS; attempt += 1) {
@@ -243,23 +228,3 @@ async function runChoicePrompt(
   return rejectSummary(reason, onFailure)
 }
 
-/** 输入：已经拼好的合并指令 + 候选；输出：选择 + 摘要；失败返回 undefined。 */
-export async function summarizeChoiceInstruction(input: {
-  readonly prompt: string
-  readonly candidates: readonly SummaryChoiceCandidate[]
-  readonly generate: GenerateLike
-  readonly model?: ModelRefLike
-  readonly maxChars?: number
-  readonly format?: SummaryFormat
-  readonly onFailure?: (reason: string) => void
-}): Promise<{ readonly summary: Summary; readonly candidate: SummaryChoiceCandidate } | undefined> {
-  return runChoicePrompt(
-    input.prompt,
-    input.candidates,
-    input.generate,
-    input.model,
-    input.maxChars,
-    input.format ?? "json",
-    input.onFailure,
-  )
-}

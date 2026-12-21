@@ -6,12 +6,23 @@
  * 预期：避免绑定 @opencode/ai 的具体类，调用方按鸭子类型传入。
  */
 /** 单条消息内容的最小结构，避免绑定 @opencode/ai 的具体类。 */
-export interface FileAttachmentLike {
+interface FileAttachmentLike {
   readonly mime?: string | undefined
   readonly data?: string | Uint8Array | undefined
   readonly name?: string | undefined
   readonly uri?: string | undefined
   readonly durationSeconds?: number | undefined
+}
+
+/** 媒体 source 的最小结构；bytes/base64 可落盘，url/ref 只保留引用。 */
+export interface MediaSourceLike {
+  readonly type: string
+  readonly data?: string | Uint8Array | undefined
+  readonly mediaType?: string | undefined
+  readonly url?: string | undefined
+  readonly provider?: string | undefined
+  readonly id?: string | undefined
+  readonly expiresAt?: number | undefined
 }
 
 export interface ContentPartLike {
@@ -27,16 +38,12 @@ export interface ContentPartLike {
         readonly output?: unknown
       }
     | undefined
+  readonly filename?: string | undefined
   readonly file?: FileAttachmentLike | undefined
   readonly media?:
     | {
-        readonly source?:
-          | {
-              readonly type?: string | undefined
-              readonly data?: string | Uint8Array | undefined
-              readonly mediaType?: string | undefined
-            }
-          | undefined
+        readonly source?: MediaSourceLike | undefined
+        readonly mediaType?: string | undefined
         readonly info?:
           | {
               readonly width?: number | undefined
@@ -44,11 +51,13 @@ export interface ContentPartLike {
               readonly durationSeconds?: number | undefined
             }
           | undefined
+        readonly providerMetadata?: unknown
       }
     | undefined
 }
 
 export interface MessageLike {
+  readonly id?: string | undefined
   readonly role?: string
   readonly content: readonly ContentPartLike[]
   /** @opencode/ai 的 Message 用 content；保留 text 兼容旧的扁平静态消息。 */

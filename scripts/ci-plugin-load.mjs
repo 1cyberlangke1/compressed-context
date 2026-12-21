@@ -28,8 +28,8 @@ const registry = "https://registry.npmjs.org"
 /** 输入：命令名与参数；输出：可直接交给 Bun.spawn 的 argv。预期：Windows 经 cmd.exe。 */
 function argv(bin, args) {
   if (process.platform !== "win32") return [bin, ...args]
-  const quoted = args.map((arg) => (/\s/.test(arg) ? `"${arg}"` : arg))
-  return ["cmd.exe", "/d", "/s", "/c", [bin, ...quoted].join(" ")]
+  const quote = (value) => (/\s/.test(value) ? `"${value}"` : value)
+  return ["cmd.exe", "/d", "/s", "/c", [quote(bin), ...args.map(quote)].join(" ")]
 }
 
 /** 输入：命令与工作目录；输出：stdout 文本。预期：非零退出直接抛错并带上 stderr。 */
@@ -109,6 +109,7 @@ try {
   await mkdir(env.OPENCODE_CONFIG_DIR, { recursive: true })
 
   const chunks = []
+  const decoder = new TextDecoder()
   const bin = process.env["OPENCODE_BIN"] ?? "opencode"
   const proc = Bun.spawn(argv(bin, ["--standalone", "--print-logs", "--log-level", "debug"]), {
     cwd: root,
@@ -117,7 +118,7 @@ try {
       cols: 120,
       rows: 40,
       data(_terminal, data) {
-        chunks.push(new TextDecoder().decode(data))
+        chunks.push(decoder.decode(data, { stream: true }))
       },
     },
   })

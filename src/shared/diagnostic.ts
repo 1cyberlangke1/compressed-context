@@ -66,7 +66,7 @@ export function renderDiagnostic(d: Diagnostic): string {
 }
 
 /** 诊断写进 output 的字段；error 保留核心一句以兼容既有断言，其余为结构化补充。 */
-export interface DiagnosticOutput extends DiagnosticExtra {
+interface DiagnosticOutput extends DiagnosticExtra {
   readonly error: string
   readonly code: string
 }

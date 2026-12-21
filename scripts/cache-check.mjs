@@ -14,11 +14,6 @@
 
 import { readFile } from "node:fs/promises"
 
-/** 输入：两个值；输出：稳定 JSON 字符串。 */
-function stable(value) {
-  return JSON.stringify(value)
-}
-
 /** 输入：两个请求体字符串；输出：分类结果。 */
 function compare(before, after) {
   if (after.startsWith(before)) {
@@ -42,10 +37,19 @@ function compare(before, after) {
 
   const shared = Math.min(am.length, bm.length)
   for (let index = 0; index < shared; index += 1) {
-    if (stable(am[index]) !== stable(bm[index])) {
+    if (JSON.stringify(am[index]) !== JSON.stringify(bm[index])) {
       return {
         kind: "rewrite",
         detail: `第 ${index.toString()} 条 message 被改写（before ${am.length} 条，after ${bm.length} 条）`,
+      }
+    }
+  }
+
+  for (const field of ["system", "tools", "model"]) {
+    if (JSON.stringify(a?.[field]) !== JSON.stringify(b?.[field])) {
+      return {
+        kind: "rewrite",
+        detail: `前缀字段 ${field} 被改写`,
       }
     }
   }

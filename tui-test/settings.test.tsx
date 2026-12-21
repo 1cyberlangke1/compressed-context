@@ -149,14 +149,16 @@ async function waitForFg(
   expected: readonly [number, number, number],
 ): Promise<readonly number[] | undefined> {
   const target = expected.join(",")
+  const deadline = Date.now() + 2_000
   let last: readonly number[] | undefined
-  for (let attempt = 0; attempt < 25; attempt += 1) {
-    await Bun.sleep(15)
+  while (Date.now() < deadline) {
+    await app.renderOnce()
     const got = spanFg(app, needle)
     if (got !== undefined) {
       last = got
       if (got.join(",") === target) return got
     }
+    await Bun.sleep(15)
   }
   return last
 }

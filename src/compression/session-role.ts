@@ -1,6 +1,6 @@
 import type { Plugin } from "@opencode/plugin"
 
-import { getBounded, setBounded } from "../shared/bounded.ts"
+import { getBounded, setBounded, weakMapEntry } from "../shared/bounded.ts"
 
 /** 单实例缓存上限；超出按 LRU 淘汰最老会话，避免长跑进程无界增长。 */
 const MAX_ROLE_CACHE = 512
@@ -10,12 +10,7 @@ const roleCaches = new WeakMap<object, Map<string, boolean>>()
 
 /** 输入：插件上下文；输出：该上下文对应的有界角色缓存。 */
 function cacheOf(ctx: Plugin.Context): Map<string, boolean> {
-  let cache = roleCaches.get(ctx)
-  if (cache === undefined) {
-    cache = new Map<string, boolean>()
-    roleCaches.set(ctx, cache)
-  }
-  return cache
+  return weakMapEntry(roleCaches, ctx, () => new Map())
 }
 
 /**

@@ -11,6 +11,7 @@
  */
 
 import { processRegistry } from "../core/kernel.ts"
+import { trimBounded } from "../shared/bounded.ts"
 import type { CompactionProgressPayload, MigrationProgressPayload, ProgressGroupKind, ProgressGroupPayload } from "../shared/rpc.ts"
 
 /** 单会话的实时压缩进度快照。 */
@@ -54,11 +55,29 @@ function registry(): ProgressRegistry {
   }))
 }
 
-function trimCompactionMap(map: Map<string, CompactionProgress>): void {
-  while (map.size > MAX_PROGRESS_SESSIONS) {
-    const oldest = map.keys().next().value
-    if (oldest === undefined) return
-    map.delete(oldest)
+function clamp01(ratio: number): number {
+  return Number.isFinite(ratio) ? Math.min(1, Math.max(0, ratio)) : 0
+}
+
+function isFreshProgress(entry: { readonly active: boolean; readonly updatedAt: number }, now = Date.now()): boolean {
+  const elapsed = now - entry.updatedAt
+  return entry.active && elapsed >= 0 && elapsed <= PROGRESS_TTL_MS
+}
+
+function subscribe<T>(set: Set<(value: T) => void>, listener: (value: T) => void): () => void {
+  set.add(listener)
+  return () => {
+    set.delete(listener)
+  }
+}
+
+function broadcast<T>(set: Set<(value: T) => void>, value: T): void {
+  for (const listener of set) {
+    try {
+      listener(value)
+    } catch {
+      // 单个监听异常不影响主流程
+    }
   }
 }
 
@@ -67,17 +86,11 @@ export function publishCompactionProgress(progress: CompactionProgress): void {
   const reg = registry()
   if (progress.active) {
     reg.compaction.set(progress.sessionID, progress)
-    trimCompactionMap(reg.compaction)
+    trimBounded(reg.compaction, MAX_PROGRESS_SESSIONS)
   } else {
     reg.compaction.delete(progress.sessionID)
   }
-  for (const listener of reg.compactionListeners) {
-    try {
-      listener(progress)
-    } catch {
-      // 单个监听异常不影响压缩主流程
-    }
-  }
+  broadcast(reg.compactionListeners, progress)
 }
 
 /** 输入：sessionID；输出：当前仍在有效期内的压缩进度或 undefined。 */
@@ -85,8 +98,7 @@ export function getCompactionProgress(sessionID: string): CompactionProgress | u
   const reg = registry()
   const entry = reg.compaction.get(sessionID)
   if (entry === undefined) return undefined
-  const elapsed = Date.now() - entry.updatedAt
-  if (!entry.active || elapsed < 0 || elapsed > PROGRESS_TTL_MS) {
+  if (!isFreshProgress(entry)) {
     reg.compaction.delete(sessionID)
     return undefined
   }
@@ -95,24 +107,14 @@ export function getCompactionProgress(sessionID: string): CompactionProgress | u
 
 /** 输入：监听函数；输出：取消订阅函数。 */
 export function onCompactionProgress(listener: CompactionListener): () => void {
-  const reg = registry()
-  reg.compactionListeners.add(listener)
-  return () => {
-    reg.compactionListeners.delete(listener)
-  }
+  return subscribe(registry().compactionListeners, listener)
 }
 
 /** 输入：迁移进度快照；输出：无；预期：更新全局迁移状态并广播。 */
 export function publishMigrationProgress(progress: MigrationProgress): void {
   const reg = registry()
   reg.migration = progress.active ? progress : undefined
-  for (const listener of reg.migrationListeners) {
-    try {
-      listener(progress)
-    } catch {
-      // ignore
-    }
-  }
+  broadcast(reg.migrationListeners, progress)
 }
 
 /** 输入：无；输出：当前活跃的迁移进度或 undefined。 */
@@ -120,8 +122,7 @@ export function getMigrationProgress(): MigrationProgress | undefined {
   const reg = registry()
   const entry = reg.migration
   if (entry === undefined) return undefined
-  const elapsed = Date.now() - entry.updatedAt
-  if (!entry.active || elapsed < 0 || elapsed > PROGRESS_TTL_MS) {
+  if (!isFreshProgress(entry)) {
     reg.migration = undefined
     return undefined
   }
@@ -130,18 +131,15 @@ export function getMigrationProgress(): MigrationProgress | undefined {
 
 /** 输入：监听函数；输出：取消订阅函数。 */
 export function onMigrationProgress(listener: MigrationListener): () => void {
-  const reg = registry()
-  reg.migrationListeners.add(listener)
-  return () => {
-    reg.migrationListeners.delete(listener)
-  }
+  return subscribe(registry().migrationListeners, listener)
 }
 
 /** 发布或清除一条统一分组进度条状态并实时广播给所有订阅者（自动附加单调 seq 防同毫秒乱序复活）。 */
-export function publishGroupProgress(item: GroupProgressItem): void {
+function publishGroupProgress(item: GroupProgressItem): void {
   const reg = registry()
   const stamped: GroupProgressItem = {
     ...item,
+    ratio: clamp01(item.ratio),
     seq: item.seq ?? ++reg.groupSeq,
   }
   if (stamped.active) {
@@ -155,13 +153,7 @@ export function publishGroupProgress(item: GroupProgressItem): void {
   } else {
     reg.groups.delete(stamped.id)
   }
-  for (const listener of reg.groupListeners) {
-    try {
-      listener(stamped)
-    } catch {
-      // 单个监听异常不影响主流程
-    }
-  }
+  broadcast(reg.groupListeners, stamped)
 }
 
 /** 读取当前全部有效（未过 TTL）的分组进度项列表。 */
@@ -170,8 +162,7 @@ export function getGroupProgressList(): GroupProgressItem[] {
   const now = Date.now()
   const out: GroupProgressItem[] = []
   for (const [id, entry] of reg.groups.entries()) {
-    const elapsed = now - entry.updatedAt
-    if (!entry.active || elapsed < 0 || elapsed > PROGRESS_TTL_MS) {
+    if (!isFreshProgress(entry, now)) {
       reg.groups.delete(id)
       reg.groupOwners.delete(id)
       continue
@@ -183,11 +174,7 @@ export function getGroupProgressList(): GroupProgressItem[] {
 
 /** 订阅分组进度变更；返回取消订阅函数。 */
 export function onGroupProgress(listener: GroupListener): () => void {
-  const reg = registry()
-  reg.groupListeners.add(listener)
-  return () => {
-    reg.groupListeners.delete(listener)
-  }
+  return subscribe(registry().groupListeners, listener)
 }
 
 /** 统一耗时任务包装器：自动登记分组进度并在完成或异常时清理，带 owner 令牌防止同 id 并发互相覆盖。 */
@@ -209,13 +196,12 @@ export async function withGroupProgress<T>(
   let lastRatio = 0
   const emit = (active: boolean, ratio: number, badge: string, label: string): void => {
     if (reg.groupOwners.get(spec.id) !== owner) return
-    const clamped = Number.isFinite(ratio) ? Math.min(1, Math.max(0, ratio)) : 0
     publishGroupProgress({
       id: spec.id,
       group: spec.group,
       label,
       badge,
-      ratio: clamped,
+      ratio,
       active,
       startedAt,
       updatedAt: Date.now(),
@@ -225,7 +211,7 @@ export async function withGroupProgress<T>(
   emit(true, 0, lastBadge, currentLabel)
   try {
     return await work((ratio, badge, label) => {
-      const clamped = Number.isFinite(ratio) ? Math.min(1, Math.max(0, ratio)) : 0
+      const clamped = clamp01(ratio)
       lastRatio = clamped
       if (label !== undefined) currentLabel = label
       lastBadge = badge ?? `${Math.round(clamped * 100).toString()}%`

@@ -1,7 +1,7 @@
 import type { Plugin } from "@opencode/plugin"
 
 import { endCompactionRequest, isCompactionInFlight, tryBeginCompactionRequest } from "../inflight.ts"
-import { loadState } from "../state.ts"
+import { parseState, rememberStateCache, stateKey } from "../state.ts"
 
 /** 入队后等待压缩完成的最大时长；OpenCode 原生压缩在 step 循环里同步等，这里对齐该语义。 */
 const COMPACTION_WAIT_MS = 5 * 60_000
@@ -12,6 +12,8 @@ const COMPACTION_POLL_INITIAL_MS = 150
 const COMPACTION_POLL_MAX_MS = 400
 /** 钩子从头到尾未接手时的放行判定时长。 */
 const COMPACTION_HANDOFF_GRACE_MS = 600
+/** in-flight 从运行转为结束后，等待迟到 saveState 的宽限期。 */
+const COMPACTION_SETTLE_GRACE_MS = 1_000
 
 /**
  * 输入：服务端上下文 + sessionID + 入队前的 state 快照。
@@ -29,8 +31,14 @@ export async function waitForCompaction(
   let pendingSince: number | undefined
   let sawInFlight = false
   let pollMs = COMPACTION_POLL_INITIAL_MS
+  const readFreshState = async () => {
+    const raw = await ctx.storage.get(stateKey(sessionID))
+    const parsed = parseState(raw)
+    rememberStateCache(ctx.storage, sessionID, parsed)
+    return parsed
+  }
   while (Date.now() < deadline) {
-    const state = await loadState(ctx.storage, sessionID)
+    const state = await readFreshState()
     const settled = state.blocks.length > before.blocks
     const failed = state.lastError !== undefined && state.lastError !== before.lastError
     if (settled || failed) {
@@ -42,7 +50,12 @@ export async function waitForCompaction(
     }
     if (isCompactionInFlight(sessionID)) {
       sawInFlight = true
-    } else if (!sawInFlight && Date.now() - started > COMPACTION_HANDOFF_GRACE_MS) {
+    } else if (sawInFlight) {
+      // 钩子已退出但状态尚未变化：等待短宽限期让迟到的 saveState 落地，再重读一次后放行。
+      await new Promise((resolve) => setTimeout(resolve, COMPACTION_SETTLE_GRACE_MS))
+      await readFreshState()
+      return
+    } else if (Date.now() - started > COMPACTION_HANDOFF_GRACE_MS) {
       // 钩子从头到尾没接手（宿主拒绝空压缩、别的实例已处理）：立刻放行，
       // 否则会占着发起权、并把该会话的事件队列串行阻塞 5 分钟。
       return

@@ -1,9 +1,8 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import { mkdirSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import type { Schema } from "effect"
 import type { Plugin } from "@opencode/plugin"
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it } from "vitest"
 
 import { buildNudgeText, maybeNudge } from "../src/compression/auto.ts"
 import { hasMinSourceChars, NUDGE_PREFIX } from "../src/compression/nudge.ts"
@@ -12,33 +11,27 @@ import { loadState, saveState, type Block, type StorageLike } from "../src/compr
 import type { MessageLike } from "../src/compression/select.ts"
 import { CONFIG_FILE } from "../src/shared/config-paths.ts"
 import { formatTokens } from "../src/shared/format.ts"
-import { priceText, type TokenCategories } from "../src/shared/tokens.ts"
+import { priceText } from "../src/shared/tokens.ts"
+import { createMemoryStorage, createTempDirTracker } from "./helpers.ts"
 
+const tempTracker = createTempDirTracker()
+afterEach(() => {
+  tempTracker.cleanup()
+})
 /** 测试里只作为 JSONC 的旧键名，插件本身不再读 storage 设置。 */
 const SETTINGS_KEY = "settings"
 const configDirectories = new WeakMap<StorageLike, string>()
 
 /** 输入：初始键值；输出：内存版 StorageLike。预期：settings 落成临时 JSONC 文件。 */
 function memoryStorage(initial: Record<string, unknown> = {}): StorageLike {
-  const values = new Map<string, Schema.Json>(Object.entries(initial) as [string, Schema.Json][])
-  const directory = mkdtempSync(join(tmpdir(), "cc-settings-"))
+  const directory = tempTracker.make("cc-settings-")
   const settings = initial[SETTINGS_KEY]
   if (settings !== undefined) {
     const opencode = join(directory, ".opencode")
     mkdirSync(opencode, { recursive: true })
     writeFileSync(join(opencode, CONFIG_FILE), JSON.stringify(settings), "utf8")
   }
-  const storage: StorageLike = {
-    get: (key) => Promise.resolve(values.get(key)),
-    set: (key, value) => {
-      values.set(key, value)
-      return Promise.resolve()
-    },
-    remove: (key) => {
-      values.delete(key)
-      return Promise.resolve()
-    },
-  }
+  const storage: StorageLike = createMemoryStorage(initial)
   configDirectories.set(storage, directory)
   return storage
 }
@@ -83,22 +76,10 @@ const settings = (nudgeGrowthTokens: number) => ({
 })
 
 describe("主动压缩提醒", () => {
-  /** 输入：可选分类覆盖；输出：完整的分类估算；预期：默认全 0，便于只断言关心的字段。 */
-  const categories = (overrides: Partial<TokenCategories> = {}): TokenCategories => ({
-    system: 0,
-    tools: 0,
-    tool: 0,
-    text: 0,
-    recent: 0,
-    summaries: 0,
-    media: 0,
-    ...overrides,
-  })
 
   it("增长量显示自上次压缩块（或会话起始）以来的累计增量", () => {
     const textCompressed = buildNudgeText({
       growthTokens: 52_300,
-      categories: categories(),
       hasCompressed: true,
       format: "babel",
     })
@@ -106,7 +87,6 @@ describe("主动压缩提醒", () => {
 
     const textUncompressed = buildNudgeText({
       growthTokens: 52_300,
-      categories: categories(),
       hasCompressed: false,
       format: "babel",
     })
@@ -121,14 +101,6 @@ describe("主动压缩提醒", () => {
   it("提醒首行只给窗口占用、不再输出分类构成；占用未知时首行只留前缀", () => {
     const withUsage = buildNudgeText({
       growthTokens: 51_000,
-      categories: categories({
-        system: 12_000,
-        tools: 5_300,
-        tool: 45_200,
-        text: 15_100,
-        summaries: 38_000,
-        media: 1_500,
-      }),
       hasCompressed: true,
       format: "babel",
       promptTokens: 84_000,
@@ -141,7 +113,6 @@ describe("主动压缩提醒", () => {
 
     const noUsage = buildNudgeText({
       growthTokens: 51_000,
-      categories: categories({ system: 12_000, tool: 45_200, summaries: 38_000 }),
       hasCompressed: true,
       format: "babel",
     })
@@ -153,7 +124,6 @@ describe("主动压缩提醒", () => {
   it("Babel 提醒带正反例铁律，禁止括号里写整句", () => {
     const text = buildNudgeText({
       growthTokens: 51_000,
-      categories: categories({ tool: 45_200 }),
       hasCompressed: true,
       format: "babel",
     })
@@ -169,7 +139,6 @@ describe("主动压缩提醒", () => {
   it("Markdown 与 JSON 提醒各自只带对应格式的规则", () => {
     const markdown = buildNudgeText({
       growthTokens: 51_000,
-      categories: categories({ text: 20_000 }),
       hasCompressed: true,
       format: "markdown",
     })
@@ -179,7 +148,6 @@ describe("主动压缩提醒", () => {
 
     const json = buildNudgeText({
       growthTokens: 51_000,
-      categories: categories({ text: 20_000 }),
       hasCompressed: true,
       format: "json",
     })
@@ -427,7 +395,6 @@ describe("主动压缩提醒", () => {
   it("提醒带当前占用与生效窗口（Window usage 行）", () => {
     const text = buildNudgeText({
       growthTokens: 51_000,
-      categories: categories({ text: 84_000 }),
       hasCompressed: true,
       format: "babel",
       promptTokens: 84_000,
@@ -439,7 +406,6 @@ describe("主动压缩提醒", () => {
   it("占用或窗口未知时不写 Window usage 行", () => {
     const noLimit = buildNudgeText({
       growthTokens: 51_000,
-      categories: categories(),
       hasCompressed: true,
       format: "babel",
       promptTokens: 84_000,
@@ -449,7 +415,6 @@ describe("主动压缩提醒", () => {
 
     const noUsage = buildNudgeText({
       growthTokens: 51_000,
-      categories: categories(),
       hasCompressed: true,
       format: "babel",
       contextLimit: 200_000,

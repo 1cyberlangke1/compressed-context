@@ -11,6 +11,7 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 
+import { isSessionDeleted } from "./deleted-sessions.ts"
 import { withGroupProgress } from "./progress.ts"
 import { quantizeTo1Bit } from "./search-tokenize.ts"
 import {
@@ -18,8 +19,10 @@ import {
   defaultSemanticModelDir,
   ensureBlinkModelDownloaded,
   type ModelDownloadOptions,
+  parseSafetensorsEmbeddingsHeader,
+  parseSafetensorsHeaderLength,
 } from "./semantic-model-download.ts"
-import type { TranscriptSearchDb } from "./transcript-db.ts"
+import { toByteView, type TranscriptSearchDb } from "./transcript-db.ts"
 
 export interface EncodedVector {
   readonly vec1Bit: Uint32Array
@@ -221,15 +224,7 @@ function buildTokenizer(raw: RawTokenizerJson): {
         }
       }
 
-      if (isCjkCodePoint(cp)) {
-        flushBuf()
-        const id = vocab.get(ch)
-        if (id !== undefined) out.push(id)
-        i += step
-        continue
-      }
-
-      if (isPunctChar(cp, ch)) {
+      if (isCjkCodePoint(cp) || isPunctChar(cp, ch)) {
         flushBuf()
         const id = vocab.get(ch)
         if (id !== undefined) out.push(id)
@@ -253,66 +248,15 @@ export function loadBlinkModelFromDir(modelDir = defaultSemanticModelDir()): Bli
   const { encodeIds, padId, unkId } = buildTokenizer(tokenizerRaw)
 
   const rawBuf = readFileSync(join(modelDir, "model.safetensors"))
-  if (rawBuf.byteLength < 16) {
-    throw new Error("Invalid safetensors file: too small")
-  }
-  const hdrLenBig = rawBuf.readBigUInt64LE(0)
-  if (hdrLenBig <= 0n || hdrLenBig > 16n * 1024n * 1024n) {
+  const hdrLen = parseSafetensorsHeaderLength(rawBuf, rawBuf.byteLength)
+  if (hdrLen === undefined) {
     throw new Error("Invalid safetensors header length")
   }
-  const hdrLen = Number(hdrLenBig)
-  if (8 + hdrLen > rawBuf.byteLength) {
-    throw new Error("Invalid safetensors header length")
-  }
-  const hdr = JSON.parse(rawBuf.subarray(8, 8 + hdrLen).toString("utf8")) as unknown
-  if (typeof hdr !== "object" || hdr === null || Array.isArray(hdr)) {
-    throw new Error("Invalid safetensors header JSON")
-  }
-  const emb = (hdr as { readonly embeddings?: unknown }).embeddings
-  if (typeof emb !== "object" || emb === null || Array.isArray(emb)) {
+  const header = parseSafetensorsEmbeddingsHeader(rawBuf.subarray(8, 8 + hdrLen), hdrLen, rawBuf.byteLength)
+  if (header === undefined) {
     throw new Error("Invalid safetensors embeddings metadata")
   }
-  const embObj = emb as {
-    readonly dtype?: unknown
-    readonly shape?: unknown
-    readonly data_offsets?: unknown
-  }
-  if (
-    embObj.dtype !== "I8" ||
-    !Array.isArray(embObj.shape) ||
-    embObj.shape.length !== 2 ||
-    !Array.isArray(embObj.data_offsets) ||
-    embObj.data_offsets.length !== 2
-  ) {
-    throw new Error("Invalid safetensors embeddings metadata")
-  }
-  const vocabSize = embObj.shape[0] as unknown
-  const dim = embObj.shape[1] as unknown
-  const dataStart = embObj.data_offsets[0] as unknown
-  const dataEnd = embObj.data_offsets[1] as unknown
-  if (
-    typeof vocabSize !== "number" ||
-    typeof dim !== "number" ||
-    typeof dataStart !== "number" ||
-    typeof dataEnd !== "number" ||
-    !Number.isSafeInteger(vocabSize) ||
-    !Number.isSafeInteger(dim) ||
-    !Number.isSafeInteger(dataStart) ||
-    !Number.isSafeInteger(dataEnd) ||
-    vocabSize <= 0 ||
-    dim <= 0 ||
-    dataStart < 0 ||
-    dataEnd <= dataStart
-  ) {
-    throw new Error("Invalid safetensors embeddings bounds")
-  }
-  const byteLength = dataEnd - dataStart
-  if (
-    BigInt(vocabSize) * BigInt(dim) !== BigInt(byteLength) ||
-    8 + hdrLen + dataEnd > rawBuf.byteLength
-  ) {
-    throw new Error("Invalid safetensors embeddings byte range")
-  }
+  const { vocabSize, dim, dataStart, byteLength } = header
   const byteOffset = rawBuf.byteOffset + 8 + hdrLen + dataStart
   const weights = new Int8Array(rawBuf.buffer, byteOffset, byteLength)
 
@@ -376,10 +320,12 @@ export async function backfillDatabaseVectors(
     },
     async (report) => {
       report(0, `0/${initialRemaining.toString()}`)
+      let beforeId: number | undefined
       for (;;) {
         if (isAborted()) break
-        const rows = db.listUnindexedVectors(model.modelId, BACKFILL_BATCH_SIZE)
+        const rows = db.listUnindexedVectors(model.modelId, BACKFILL_BATCH_SIZE, beforeId)
         if (rows.length === 0) break
+        let minId = Number.POSITIVE_INFINITY
         const batch: {
           readonly msgId: number
           readonly sessionID: string
@@ -388,7 +334,9 @@ export async function backfillDatabaseVectors(
           readonly vecInt8: Uint8Array
         }[] = []
         for (const row of rows) {
+          if (row.id < minId) minId = row.id
           if (isAborted()) break
+          if (isSessionDeleted(row.sessionID)) continue
           const encoded = model.encode(row.plainText)
           const vecInt8 = encoded?.vecInt8 ?? new Int8Array(model.dim)
           const vec1Bit = encoded?.vec1Bit ?? new Uint32Array(Math.ceil(model.dim / 32))
@@ -396,8 +344,8 @@ export async function backfillDatabaseVectors(
             msgId: row.id,
             sessionID: row.sessionID,
             modelId: model.modelId,
-            vec1Bit: new Uint8Array(vec1Bit.buffer, vec1Bit.byteOffset, vec1Bit.byteLength),
-            vecInt8: new Uint8Array(vecInt8.buffer, vecInt8.byteOffset, vecInt8.byteLength),
+            vec1Bit: toByteView(vec1Bit),
+            vecInt8: toByteView(vecInt8),
           })
         }
         if (batch.length > 0) {
@@ -405,6 +353,13 @@ export async function backfillDatabaseVectors(
           indexed += batch.length
           const total = Math.max(initialRemaining, indexed)
           report(Math.min(1, indexed / total), `${indexed.toString()}/${total.toString()}`)
+        } else if (!isAborted()) {
+          // 整批都被跳过（例如均为已删除会话）：若还有更旧的 rowid 则推进游标继续，否则结束。
+          if (!Number.isFinite(minId) || minId <= 1 || (beforeId !== undefined && minId >= beforeId)) {
+            break
+          }
+          beforeId = minId
+          continue
         }
         await new Promise<void>((resolve) => {
           setImmediate(resolve)
@@ -425,10 +380,6 @@ class SemanticSearchRuntime {
   private lastTask: Promise<void> = Promise.resolve()
   private boundDb: TranscriptSearchDb | undefined
   private generation = 0
-
-  isEnabled(): boolean {
-    return this.enabled
-  }
 
   getReadyModel(): BlinkStaticModel | undefined {
     return this.enabled ? this.model : undefined
@@ -515,15 +466,6 @@ class SemanticSearchRuntime {
   async disposeAndWait(): Promise<void> {
     this.unload()
     await this.lastTask.catch(() => undefined)
-  }
-
-  /** 仅供测试注入内存模型，跳过磁盘下载。 */
-  setModelForTest(model: BlinkStaticModel | undefined): void {
-    this.unload()
-    if (model !== undefined) {
-      this.enabled = true
-      this.model = model
-    }
   }
 }
 

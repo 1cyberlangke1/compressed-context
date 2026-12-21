@@ -83,10 +83,12 @@ export async function maybePromptNativeCompaction(
   }
   if (state.status === "disabled") return
 
-  const copy = resolveMessages(localeArgument(settings.locale)).nativeCompaction
+  const locale = localeArgument(settings.locale)
+  const copy = resolveMessages(locale).nativeCompaction
   const picked = await showUnifiedSelect<"disable" | "keep" | "dismiss">(context, {
     title: copy.title,
     description: displayPath(state.path),
+    locale,
     options: [
       {
         title: copy.disable,
@@ -96,9 +98,20 @@ export async function maybePromptNativeCompaction(
       { title: copy.dismiss, value: "dismiss" },
     ],
   })
+  if (picked !== undefined) {
+    const dialog: { clear?: () => void } = context.ui.dialog
+    if (typeof dialog.clear === "function") dialog.clear()
+  }
 
   if (picked === "disable") {
-    const result = await disableNativeCompaction(context, state.path)
+    let result: Awaited<ReturnType<typeof disableNativeCompaction>>
+    try {
+      result = await disableNativeCompaction(context, state.path)
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      context.ui.toast.show({ message: copy.writeFailed(msg || copy.unknownError), variant: "error" })
+      return
+    }
     if (!result.ok) {
       context.ui.toast.show({ message: copy.writeFailed(result.error ?? copy.unknownError), variant: "error" })
       return

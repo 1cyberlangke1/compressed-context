@@ -168,6 +168,18 @@ export function diffRequests(prevBody: string, nextBody: string): RequestDiff {
       return edgeResult(key, nextArray, windowShift(), 0, "", canonicalJson(first))
     }
     const prevValue = prevObj[key]
+    const prevArray = Array.isArray(prevValue)
+    if (prevArray !== nextArray) {
+      const left = canonicalJson(prevValue)
+      const right = canonicalJson(nextValue)
+      return {
+        cause: causeOf(key, nextArray, windowShift()),
+        breakPoint: excerptOf(key, left, right, firstDiffCodePoint(left, right)),
+        outline,
+        tree,
+        request: requestOf(key, right),
+      }
+    }
     const prevCount = itemCount(prevValue)
     const nextCount = itemCount(nextValue)
     const limit = Math.min(prevCount, nextCount)

@@ -32,7 +32,6 @@ import {
   endCompaction,
   isCompactionInFlight,
   isCompactionLockOwner,
-  markCompactionInFlight,
   refreshCompactionLock,
 } from "../src/compression/inflight.ts"
 import { deriveMarkdownTitle, markdownGoal, toMarkdownSummary } from "../src/compression/markdown.ts"
@@ -728,17 +727,16 @@ describe("properties: batch 2 counterexamples & invariants", () => {
     expect(toMarkdownSummary("```md\n# Title\nBody\n```").text).toBe("# Title\nBody")
   })
 
-  it("20. inflight markCompactionInFlight preserves lock ownership token", () => {
+  it("20. inflight lock ownership token blocks stale release and supports refresh", () => {
     const ses = "ses_b3_token_preserve"
     endCompaction(ses)
     const token = acquireCompactionLock(ses)
     expect(token).toBeDefined()
     if (token === undefined) return
     expect(isCompactionLockOwner(ses, token)).toBe(true)
-    markCompactionInFlight(ses, true)
-    expect(isCompactionLockOwner(ses, token)).toBe(true)
     expect(refreshCompactionLock(ses, token)).toBe(true)
-    markCompactionInFlight(ses, false)
+    const stale = Symbol("stale-token")
+    endCompaction(ses, stale)
     expect(isCompactionLockOwner(ses, token)).toBe(true)
     expect(isCompactionInFlight(ses)).toBe(true)
     endCompaction(ses, token)
@@ -774,7 +772,6 @@ describe("properties: batch 2 counterexamples & invariants", () => {
 
     const nudge = buildNudgeText({
       growthTokens: 1000,
-      categories: { system: 0, tools: 0, tool: 0, text: 0, recent: 0, summaries: 0, media: 0 },
       hasCompressed: false,
       format: "markdown",
       promptTokens: Number.POSITIVE_INFINITY,

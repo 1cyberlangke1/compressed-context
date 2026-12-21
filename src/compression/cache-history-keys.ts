@@ -21,3 +21,13 @@ export function cacheDropBodiesPrefix(sessionID: string): string {
 export function cacheDropBodiesKey(sessionID: string, messageID: string): string {
   return `${cacheDropBodiesPrefix(sessionID)}${messageID}`
 }
+
+/** 按 BODIES_BATCH_SIZE 分批并发执行异步操作，避免单次 Promise.all 压力过大。 */
+export async function runBatched<T>(
+  items: readonly T[],
+  fn: (item: T) => Promise<unknown>,
+): Promise<void> {
+  for (let start = 0; start < items.length; start += BODIES_BATCH_SIZE) {
+    await Promise.all(items.slice(start, start + BODIES_BATCH_SIZE).map(fn))
+  }
+}

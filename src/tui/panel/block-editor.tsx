@@ -1,6 +1,6 @@
 import type { Context } from "@opencode/plugin/tui/context"
 import type { TextareaRenderable } from "@opentui/core"
-import { createSignal, Show } from "solid-js"
+import { createSignal, onCleanup, Show } from "solid-js"
 
 import type { Messages } from "../../i18n/types.ts"
 import type { SummaryBlock } from "../../shared/blocks.ts"
@@ -10,34 +10,21 @@ import { contextRpc, rpcLocation, type BlockUpdateResult } from "../../shared/rp
 function errorText(copy: Messages["blockEditor"], result: BlockUpdateResult): string {
   const a = result.a ?? "?"
   const b = result.b ?? "?"
-  switch (result.code) {
-    case "compacting":
-      return copy.errors.compacting
-    case "nul":
-      return copy.errors.nul
-    case "notFound":
-      return copy.errors.notFound
-    case "merged":
-      return copy.errors.merged
-    case "stale":
-      return copy.errors.stale
-    case "legacyJson":
-      return copy.errors.legacyJson
-    case "badHeader":
-      return copy.errors.badHeader
-    case "noSession":
-      return copy.errors.noSession
-    case "foreignSession":
-      return copy.errors.foreignSession
-    case "tooLong":
-      return copy.errors.tooLong(a, b)
-    case "notSmaller":
-      return copy.errors.notSmaller(a, b)
-    case "chainBudget":
-      return copy.errors.chainBudget(a, b)
-    default:
-      return copy.errors.unknown
+  if (result.code === "tooLong") return copy.errors.tooLong(a, b)
+  if (result.code === "notSmaller") return copy.errors.notSmaller(a, b)
+  if (result.code === "chainBudget") return copy.errors.chainBudget(a, b)
+  const staticErrors: Partial<Record<NonNullable<BlockUpdateResult["code"]>, string>> = {
+    compacting: copy.errors.compacting,
+    nul: copy.errors.nul,
+    notFound: copy.errors.notFound,
+    merged: copy.errors.merged,
+    stale: copy.errors.stale,
+    legacyJson: copy.errors.legacyJson,
+    badHeader: copy.errors.badHeader,
+    noSession: copy.errors.noSession,
+    foreignSession: copy.errors.foreignSession,
   }
+  return (result.code !== undefined ? staticErrors[result.code] : undefined) ?? copy.errors.unknown
 }
 
 /**
@@ -62,6 +49,10 @@ export function BlockEditorDialog(props: {
   const saveColor = () =>
     hovered() === "save" ? theme.text.feedback.success.base : theme.text.muted
   let textarea: TextareaRenderable | undefined
+  let disposed = false
+  onCleanup(() => {
+    disposed = true
+  })
   const height = Math.max(10, Math.min(28, props.context.renderer.height - 8))
 
   /** 输入：无；输出：无。预期：只有用户明确触发才写盘；文本没变就直接关掉，不碰状态。 */
@@ -84,6 +75,7 @@ export function BlockEditorDialog(props: {
         },
         rpcLocation(props.context),
       )
+      if (disposed) return
       if (!result.ok) {
         setError(errorText(props.copy, result))
         setBusy(false)
@@ -97,6 +89,7 @@ export function BlockEditorDialog(props: {
       })
       props.onSaved()
     } catch (cause) {
+      if (disposed) return
       setError(cause instanceof Error ? cause.message : String(cause))
       setBusy(false)
     }

@@ -71,8 +71,6 @@ export function SettingsScopeBar(props: {
         <HoverButton
           theme={props.theme}
           label="+"
-          accent="success"
-          boldOnHover
           onPress={() => {
             const add = props.onAddScope
             if (add !== undefined) props.deferSubDialog(() => add())
@@ -117,7 +115,7 @@ export function SettingsPickerOverlay(props: {
           {(option, idx) => {
             const active = () => idx() === props.activeIndex
             const hovered = () => hoveredPickerIdx() === idx()
-            const isCurrent = option.value === props.picker.current
+            const isCurrent = () => option.value === props.picker.current
             return (
               <box
                 flexDirection="row"
@@ -130,7 +128,7 @@ export function SettingsPickerOverlay(props: {
                 onMouseUp={() => { props.onPick(option) }}
               >
                 <StaticText fg={hovered() ? props.theme.text.feedback.info.base : props.theme.text.base}>
-                  {`${active() ? "▸ " : "  "}${option.label}${isCurrent ? " ●" : ""}`}
+                  {`${active() ? "▸ " : "  "}${option.label}${isCurrent() ? " ●" : ""}`}
                 </StaticText>
                 <Show when={option.detail !== undefined}>
                   <StaticText fg={props.theme.text.muted}>{option.detail ?? ""}</StaticText>
@@ -179,7 +177,7 @@ export function SettingsRowControl(props: {
   readonly theme: Context["theme"]
   readonly row: Exclude<SettingsRow, { readonly kind: "header" | "note" }>
   readonly rowHovered: () => boolean
-  readonly maxValueCols: number
+  readonly maxValueCols: () => number
   readonly hoveredSeg: () => string | undefined
   readonly setHoveredSeg: (value: string | undefined) => void
   readonly hoveredStep: () => string | undefined
@@ -235,7 +233,7 @@ export function SettingsRowControl(props: {
   if (row.kind === "select") {
     return (
       <box flexDirection="row" gap={1} flexShrink={0}>
-        <StaticText fg={valueFg()}>{fitSingleLine(row.display, Math.max(8, props.maxValueCols - 2))}</StaticText>
+        <StaticText fg={valueFg()}>{fitSingleLine(row.display, Math.max(6, props.maxValueCols() - 2))}</StaticText>
         <StaticText fg={props.rowHovered() ? theme().text.feedback.info.base : theme().text.muted}>▾</StaticText>
       </box>
     )
@@ -278,11 +276,11 @@ export function SettingsRowControl(props: {
     )
   }
   if (row.kind === "text") {
-    return <StaticText fg={valueFg()}>{fitSingleLine(row.display, props.maxValueCols)}</StaticText>
+    return <StaticText fg={valueFg()}>{fitSingleLine(row.display, props.maxValueCols())}</StaticText>
   }
   return (
     <StaticText fg={props.rowHovered() ? theme().text.feedback.info.base : theme().text.muted}>
-      {row.detail !== undefined ? fitSingleLine(row.detail, props.maxValueCols) : "›"}
+      {row.detail !== undefined ? fitSingleLine(row.detail, props.maxValueCols()) : "›"}
     </StaticText>
   )
 }

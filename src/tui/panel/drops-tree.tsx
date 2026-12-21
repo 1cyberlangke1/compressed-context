@@ -1,5 +1,5 @@
 import type { Context } from "@opencode/plugin/tui/context"
-import { createSignal, For, Show, type Accessor } from "solid-js"
+import { createSignal, For, onCleanup, Show, type Accessor } from "solid-js"
 
 import type { resolveMessages } from "../../i18n/index.ts"
 import type { CacheDropNode } from "../../shared/cache-drops.ts"
@@ -18,6 +18,7 @@ export function TreeNode(props: {
   readonly onOpen: (node: CacheDropNode, path: readonly string[]) => void
   readonly theme: Context["theme"]
   readonly copy: ReturnType<typeof resolveMessages>
+  readonly locale?: string | undefined
 }) {
   const key = () => props.path.join("/")
   const children = () => props.node.children ?? []
@@ -26,11 +27,20 @@ export function TreeNode(props: {
   const [hovered, setHovered] = createSignal(false)
   // 子元素（箭头/数量）按下时先置位，行处理器看到后只展开、不打开内容。
   let suppressOpen = false
+  let suppressTimer: ReturnType<typeof setTimeout> | undefined
+  onCleanup(() => {
+    if (suppressTimer !== undefined) {
+      clearTimeout(suppressTimer)
+      suppressTimer = undefined
+    }
+  })
   /** 输入：无；输出：无；预期：本次点击只展开，不触发内容视图。 */
   const toggleOnly = (): void => {
     suppressOpen = true
     props.toggle(key())
-    setTimeout(() => {
+    if (suppressTimer !== undefined) clearTimeout(suppressTimer)
+    suppressTimer = setTimeout(() => {
+      suppressTimer = undefined
       suppressOpen = false
     }, 0)
   }
@@ -86,7 +96,7 @@ export function TreeNode(props: {
           when={hasChildren()}
           fallback={
             <text fg={props.theme.text.muted} wrapMode="none" selectable={false}>
-              {props.copy.drops.chars(props.node.chars.toLocaleString())}
+              {props.copy.drops.chars(props.node.chars.toLocaleString(props.locale))}
             </text>
           }
         >
@@ -104,9 +114,8 @@ export function TreeNode(props: {
         </Show>
       </box>
       <Show when={opened()}>
-        <Show
-          when={props.depth === 1 && children().length > 10}
-          fallback={
+        {(() => {
+          const nodes = () => (
             <For each={children()}>
               {(child) => (
                 <TreeNode
@@ -118,28 +127,19 @@ export function TreeNode(props: {
                   onOpen={props.onOpen}
                   theme={props.theme}
                   copy={props.copy}
+                  locale={props.locale}
                 />
               )}
             </For>
-          }
-        >
-          <scrollbox height={10} width="100%" scrollY={true} flexShrink={0}>
-            <For each={children()}>
-              {(child) => (
-                <TreeNode
-                  node={child}
-                  path={[...props.path, child.key]}
-                  depth={props.depth + 1}
-                  open={props.open}
-                  toggle={props.toggle}
-                  onOpen={props.onOpen}
-                  theme={props.theme}
-                  copy={props.copy}
-                />
-              )}
-            </For>
-          </scrollbox>
-        </Show>
+          )
+          return (
+            <Show when={props.depth === 1 && children().length > 10} fallback={nodes()}>
+              <scrollbox height={10} width="100%" scrollY={true} flexShrink={0}>
+                {nodes()}
+              </scrollbox>
+            </Show>
+          )
+        })()}
       </Show>
     </box>
   )

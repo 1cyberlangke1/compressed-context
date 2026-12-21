@@ -90,8 +90,7 @@ const ASCII_SPACE = 1
 const ASCII_DIGIT = 2
 const ASCII_LETTER = 4
 const ASCII_PUNCT = 8
-const ASCII_UPPER = 16
-const ASCII_LOWER = 32
+const ASCII_LOWER = 16
 
 /** 输入：无；输出：128 字节 ASCII 分类表（下标即码点，值是分类位组合）。 */
 function buildAsciiLut(): Uint8Array {
@@ -102,7 +101,6 @@ function buildAsciiLut(): Uint8Array {
     if (isDigitCode(code)) bits |= ASCII_DIGIT
     if (isLetterCode(code)) bits |= ASCII_LETTER
     if (isAsciiPunctCode(code)) bits |= ASCII_PUNCT
-    if (code >= 0x41 && code <= 0x5a) bits |= ASCII_UPPER
     if (code >= 0x61 && code <= 0x7a) bits |= ASCII_LOWER
     lut[code] = bits
   }

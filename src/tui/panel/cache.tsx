@@ -15,6 +15,7 @@ import {
   type ChartCell,
 } from "../chart/cache-chart.ts"
 import { FALLBACK_ERROR, FALLBACK_SUCCESS, FALLBACK_WARNING, themeHex } from "../chart/color.ts"
+import { SectionHeader } from "../settings/ui-kit-primitives.tsx"
 import type { UpdateSettings } from "../types.ts"
 
 /** 输入：一行 chart cell；输出：可直接放进 `<text>` 的 span 序列。 */
@@ -98,18 +99,14 @@ export function CacheSection(props: {
   return (
     <Show when={props.settings.showCacheChart || props.settings.showCacheLog}>
       <box width="100%" flexDirection="column">
-        <box
-          flexDirection="row"
-          height={1}
-          onMouseDown={() => {
+        <SectionHeader
+          theme={props.theme}
+          title={props.copy.cacheTitle}
+          expanded={props.settings.cacheExpanded}
+          onToggle={() => {
             toggleFold("cacheExpanded")
           }}
-        >
-          <box flexDirection="row" gap={1}>
-            <text fg={props.theme.text.base}>{props.settings.cacheExpanded ? "▼" : "▶"}</text>
-            <text fg={props.theme.text.base}>
-              <b>{props.copy.cacheTitle}</b>
-            </text>
+          suffix={
             <Show
               when={latestHit() !== undefined}
               fallback={<text fg={props.theme.text.muted}>{"(--)"}</text>}
@@ -118,8 +115,8 @@ export function CacheSection(props: {
                 {`(${formatHitRate(latestHit() ?? 0)}%)`}
               </text>
             </Show>
-          </box>
-        </box>
+          }
+        />
         <Show when={props.settings.cacheExpanded}>
           <box paddingLeft={2} flexDirection="column" width="100%">
             <Show when={props.settings.showCacheChart}>

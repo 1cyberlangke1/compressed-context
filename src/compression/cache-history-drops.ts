@@ -7,7 +7,7 @@ import {
   type CacheDropBodies,
 } from "../shared/cache-drops.ts"
 import { type RequestPair } from "./cache-drops.ts"
-import { BODIES_BATCH_SIZE, cacheDropBodiesKey, cacheDropsKey } from "./cache-history-keys.ts"
+import { cacheDropBodiesKey, cacheDropsKey, runBatched } from "./cache-history-keys.ts"
 import { isSessionDeleted } from "./deleted-sessions.ts"
 import type { StorageLike } from "./state.ts"
 
@@ -45,24 +45,12 @@ export async function hydrateDropBodies(
     const item = drops[index]
     if (item !== undefined && item.bodies === undefined) missing.push(index)
   }
-  for (let start = 0; start < missing.length; start += BODIES_BATCH_SIZE) {
-    const batch = missing.slice(start, start + BODIES_BATCH_SIZE)
-    const loaded = await Promise.all(
-      batch.map(async (idx) => {
-        const drop = out[idx]
-        if (drop === undefined) return undefined
-        const raw = await storage.get(cacheDropBodiesKey(sessionID, drop.messageID))
-        return parseCacheDropBodies(raw)
-      }),
-    )
-    for (let i = 0; i < batch.length; i += 1) {
-      const idx = batch[i]
-      const bodies = loaded[i]
-      if (idx === undefined || bodies === undefined) continue
-      const current = out[idx]
-      if (current !== undefined) out[idx] = { ...current, bodies }
-    }
-  }
+  await runBatched(missing, async (idx) => {
+    const drop = out[idx]
+    if (drop === undefined) return
+    const bodies = parseCacheDropBodies(await storage.get(cacheDropBodiesKey(sessionID, drop.messageID)))
+    if (bodies !== undefined) out[idx] = { ...drop, bodies }
+  })
   return out
 }
 
@@ -107,13 +95,13 @@ export async function writeSplitDrops(
     const alreadyWritten = previousIDs?.has(drop.messageID) ?? false
     if (explicit !== undefined && !alreadyWritten) bodiesToWrite.push({ id: drop.messageID, bodies: explicit })
   }
-  for (let start = 0; start < bodiesToWrite.length; start += BODIES_BATCH_SIZE) {
-    const batch = bodiesToWrite.slice(start, start + BODIES_BATCH_SIZE)
-    await Promise.all(
-      batch.map((entry) =>
-        storage.set(cacheDropBodiesKey(sessionID, entry.id), entry.bodies as unknown as Schema.Json),
-      ),
-    )
+  await runBatched(bodiesToWrite, async (entry) => {
+    if (isSessionDeleted(sessionID)) return
+    await storage.set(cacheDropBodiesKey(sessionID, entry.id), entry.bodies as unknown as Schema.Json)
+  })
+  if (isSessionDeleted(sessionID)) {
+    await runBatched(bodiesToWrite, (entry) => storage.remove(cacheDropBodiesKey(sessionID, entry.id)))
+    return
   }
   await storage.set(cacheDropsKey(sessionID), metas as unknown as Schema.Json)
   if (previousIDs !== undefined) {
@@ -121,10 +109,7 @@ export async function writeSplitDrops(
     for (const id of previousIDs) {
       if (!kept.has(id)) evicted.push(id)
     }
-    for (let start = 0; start < evicted.length; start += BODIES_BATCH_SIZE) {
-      const batch = evicted.slice(start, start + BODIES_BATCH_SIZE)
-      await Promise.all(batch.map((id) => storage.remove(cacheDropBodiesKey(sessionID, id))))
-    }
+    await runBatched(evicted, (id) => storage.remove(cacheDropBodiesKey(sessionID, id)))
   }
 }
 
@@ -139,10 +124,7 @@ export async function removeSplitDrops(
   drops: readonly CacheDrop[],
 ): Promise<void> {
   await storage.remove(cacheDropsKey(sessionID))
-  for (let start = 0; start < drops.length; start += BODIES_BATCH_SIZE) {
-    const batch = drops.slice(start, start + BODIES_BATCH_SIZE)
-    await Promise.all(batch.map((drop) => storage.remove(cacheDropBodiesKey(sessionID, drop.messageID))))
-  }
+  await runBatched(drops, (drop) => storage.remove(cacheDropBodiesKey(sessionID, drop.messageID)))
 }
 
 /** 输入：两组突变记录 + 上限；输出：按 messageID 去重、按时间升序的合并结果。 */

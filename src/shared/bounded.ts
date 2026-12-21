@@ -79,3 +79,17 @@ export function addBounded<K>(set: Set<K>, key: K, max: number): void {
     set.delete(first.value)
   }
 }
+
+/** 输入：WeakMap、键、惰性创建函数；输出：该键对应的唯一容器（不存在时创建并写回）。 */
+export function weakMapEntry<K extends object, V>(
+  map: WeakMap<K, V>,
+  key: K,
+  create: () => NoInfer<V>,
+): V {
+  let entry = map.get(key)
+  if (entry === undefined) {
+    entry = create()
+    map.set(key, entry)
+  }
+  return entry
+}

@@ -6,23 +6,7 @@ import { resolveMessages } from "../src/i18n/index.ts"
 import type { SummaryBlock } from "../src/shared/blocks.ts"
 import { DEFAULT_SETTINGS } from "../src/shared/settings.ts"
 import { SummarySection } from "../src/tui/panel/summaries.tsx"
-
-/** 输入：无；输出：侧栏需要的最小主题。 */
-function fakeTheme(): Context["theme"] {
-  return {
-    text: {
-      base: "#ffffff",
-      muted: "#888888",
-      feedback: {
-        success: { base: "#00ff00" },
-        warning: { base: "#ffff00" },
-        error: { base: "#ff0000" },
-        info: { base: "#00aaff" },
-      },
-    },
-    background: { raised: { high: "#222222" } },
-  } as unknown as Context["theme"]
-}
+import { fakeTheme } from "./helpers.ts"
 
 /** 输入：数量；输出：这么多条 Babel 块，id 从 b1 递增。 */
 function fakeBlocks(count: number): SummaryBlock[] {

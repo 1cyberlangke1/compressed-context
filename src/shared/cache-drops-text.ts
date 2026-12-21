@@ -11,6 +11,18 @@ export const EXCERPT_LEAD = 40
 /** 摘录总长（码点）。 */
 export const EXCERPT_LENGTH = 96
 
+/** 输入：文本与 UTF-16 索引；输出：当前码点值与 UTF-16 步长（1 或 2）。 */
+function readCodePointStep(text: string, index: number): { readonly code: number; readonly step: 1 | 2 } {
+  const unit = text.charCodeAt(index)
+  if (unit >= 0xd800 && unit <= 0xdbff && index + 1 < text.length) {
+    const low = text.charCodeAt(index + 1)
+    if (low >= 0xdc00 && low <= 0xdfff) {
+      return { code: ((unit - 0xd800) << 10) + (low - 0xdc00) + 0x10000, step: 2 }
+    }
+  }
+  return { code: unit, step: 1 }
+}
+
 /**
  * 输入：文本。
  * 输出：Unicode 码点长度（与 `Array.from(text).length` 等价，零数组分配）。
@@ -18,12 +30,8 @@ export const EXCERPT_LENGTH = 96
 export function codePointLength(text: string): number {
   const n = text.length
   let count = 0
-  for (let i = 0; i < n; i += 1) {
-    const unit = text.charCodeAt(i)
-    if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < n) {
-      const low = text.charCodeAt(i + 1)
-      if (low >= 0xdc00 && low <= 0xdfff) i += 1
-    }
+  for (let i = 0; i < n; ) {
+    i += readCodePointStep(text, i).step
     count += 1
   }
   return count
@@ -40,28 +48,21 @@ export function sliceCodePoints(
   limitCp: number,
 ): { readonly text: string; readonly truncated: boolean } {
   const n = text.length
-  if (limitCp <= 0 || n === 0) return { text: "", truncated: n > 0 && startCp === 0 }
+  const safeStart = startCp < 0 ? 0 : startCp
+  if (limitCp <= 0 || n === 0) return { text: "", truncated: n > 0 && codePointLength(text) > safeStart }
   let cp = 0
   let startIdx = n
-  let endIdx = n
-  const endCp = startCp + limitCp
+  const endCp = safeStart + limitCp
   for (let i = 0; i < n; ) {
-    if (cp === startCp) startIdx = i
+    if (cp === safeStart) startIdx = i
     if (cp === endCp) {
-      endIdx = i
-      return { text: text.slice(startIdx, endIdx), truncated: true }
+      return { text: text.slice(startIdx, i), truncated: true }
     }
-    const unit = text.charCodeAt(i)
-    if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < n) {
-      const low = text.charCodeAt(i + 1)
-      i += low >= 0xdc00 && low <= 0xdfff ? 2 : 1
-    } else {
-      i += 1
-    }
+    i += readCodePointStep(text, i).step
     cp += 1
   }
-  if (cp <= startCp) return { text: "", truncated: false }
-  return { text: text.slice(startIdx, endIdx), truncated: false }
+  if (cp <= safeStart) return { text: "", truncated: false }
+  return { text: text.slice(startIdx, n), truncated: false }
 }
 
 /**
@@ -76,29 +77,11 @@ export function firstDiffCodePoint(left: string, right: string): number {
   let ri = 0
   let cp = 0
   while (li < leftLen && ri < rightLen) {
-    const lu = left.charCodeAt(li)
-    const ru = right.charCodeAt(ri)
-    let lc = lu
-    let lStep = 1
-    if (lu >= 0xd800 && lu <= 0xdbff && li + 1 < leftLen) {
-      const low = left.charCodeAt(li + 1)
-      if (low >= 0xdc00 && low <= 0xdfff) {
-        lc = ((lu - 0xd800) << 10) + (low - 0xdc00) + 0x10000
-        lStep = 2
-      }
-    }
-    let rc = ru
-    let rStep = 1
-    if (ru >= 0xd800 && ru <= 0xdbff && ri + 1 < rightLen) {
-      const low = right.charCodeAt(ri + 1)
-      if (low >= 0xdc00 && low <= 0xdfff) {
-        rc = ((ru - 0xd800) << 10) + (low - 0xdc00) + 0x10000
-        rStep = 2
-      }
-    }
-    if (lc !== rc) return cp
-    li += lStep
-    ri += rStep
+    const l = readCodePointStep(left, li)
+    const r = readCodePointStep(right, ri)
+    if (l.code !== r.code) return cp
+    li += l.step
+    ri += r.step
     cp += 1
   }
   return cp

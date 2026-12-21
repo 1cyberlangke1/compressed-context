@@ -177,7 +177,10 @@ export function watchConfigFiles(options: SettingsWatcherOptions): SettingsWatch
    * 输入：已确认变化的目标文件；输出：无。
    * 预期：本进程刚写过就更新基线指纹后丢弃；否则防抖合并后触发回调。
    */
+  let disposed = false
+
   const scheduleIfExternal = (matchedPath: string): void => {
+    if (disposed) return
     const now = Date.now()
     pruneSelfSaved(now)
     const lastSaved = selfSavedAt.get(matchedPath)
@@ -191,6 +194,7 @@ export function watchConfigFiles(options: SettingsWatcherOptions): SettingsWatch
   const checkChangedFiles = (): void => {
     void (async () => {
       const changed = await collectChangedFiles([...targetFiles.keys()], fingerprints)
+      if (disposed) return
       for (const filePath of changed) scheduleIfExternal(filePath)
     })()
   }
@@ -244,6 +248,7 @@ export function watchConfigFiles(options: SettingsWatcherOptions): SettingsWatch
       selfSavedAt.set(resolve(filePath), now)
     },
     dispose(): void {
+      disposed = true
       if (timer !== undefined) {
         clearTimeout(timer)
         timer = undefined

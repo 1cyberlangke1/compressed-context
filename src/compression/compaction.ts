@@ -28,13 +28,12 @@ import {
   MAX_DISTILL_ROUNDS,
   MAX_TIER,
   type CompactionPhase,
-  type State,
 } from "./state.ts"
 import { buildT1Instruction, sessionGenerator, summarizeInstruction } from "./summarize.ts"
 import type { ModelRefLike } from "./summarize.ts"
 import { buildTranscript } from "./transcript.ts"
 import { saveTranscriptToIndex } from "./transcript-store.ts"
-import { MIN_SOURCE_CHARS, MIN_SUMMARY_CHARS, validateSummary } from "./validate.ts"
+import { MIN_SOURCE_CHARS, MIN_SUMMARY_CHARS } from "./validate.ts"
 
 /** compaction 钩子需要的最小事件形状。 */
 export interface CompactionEvent {
@@ -70,7 +69,6 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
   try {
     const state = await loadState(ctx.storage, event.sessionID)
     const settings = resolveForModel(await loadServerSettings(ctx), event.model)
-    const summaryTokens = (text: string): number => priceText(text)
     const windowTokens = await resolveLimit(ctx, event.model, settings.contextLimit, event.sessionID)
     const limits = resolveSummaryLimits(settings, windowTokens)
     const renderOptions = {
@@ -78,13 +76,12 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
       showBlockTokens: settings.showBlockTokens,
     }
 
-    const renderInput = (chain: CompactionChain): Pick<State, "blocks" | "pending"> =>
-      chain.pending === undefined
-        ? { blocks: chain.blocks }
-        : { blocks: chain.blocks, pending: chain.pending }
-
     const renderChain = (chain: CompactionChain): string =>
-      renderActiveSummary(event.sessionID, renderInput(chain), renderOptions)
+      renderActiveSummary(
+        event.sessionID,
+        chain.pending === undefined ? { blocks: chain.blocks } : { blocks: chain.blocks, pending: chain.pending },
+        renderOptions,
+      )
 
     /** 持久化当前链（支持阶段中途断点落盘，也可在收尾写入最终 phase / error / attempts）。 */
     const save = (
@@ -117,7 +114,7 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
     const canFoldSource = !mergeOnly && older.length > 0 && sourceChars > MIN_SUMMARY_CHARS
     const needFold = canFoldSource && chain.pending === undefined
     let estimatedStages = estimateTotalStages(
-      summaryTokens(renderChain(chain)),
+      priceText(renderChain(chain)),
       limits.budgetTokens,
       needFold,
     )
@@ -169,7 +166,6 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
           stageIndex: completedStages + 1,
         })
 
-        let failure = "unknown"
         const summary = await summarizeInstruction({
           prompt: buildT1Instruction({
             maxChars: limits.blockChars,
@@ -184,13 +180,7 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
             ...(event.generateTimeoutMs === undefined ? {} : { timeoutMs: event.generateTimeoutMs }),
           }),
           format: settings.summaryFormat,
-          onFailure: (reason) => {
-            failure = reason
-          },
         })
-        if (summary === undefined) throw new Error(`compression failed: ${failure}`)
-        const validation = validateSummary(summary, sourceChars, undefined, limits.blockChars)
-        if (!validation.ok) throw new Error(validation.message)
 
         const range = messageRange(older)
         if (range === undefined) throw new Error("messages are missing ids")
@@ -235,7 +225,7 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
         throw new Error("compaction lock lost")
       }
       const currentSummary = renderChain(chain)
-      const beforeTokens = summaryTokens(currentSummary)
+      const beforeTokens = priceText(currentSummary)
       if (beforeTokens <= limits.budgetTokens) break
 
       const active = activeBlocks(chain.blocks, chain.pending)
@@ -288,6 +278,7 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
           summaryFormat: settings.summaryFormat,
           showTimeline: settings.showTimeline,
           showBlockTokens: settings.showBlockTokens,
+          precomputed: { active, currentSummary, group },
           ...(event.signal === undefined ? {} : { signal: event.signal }),
           ...(event.generateTimeoutMs === undefined ? {} : { generateTimeoutMs: event.generateTimeoutMs }),
         })
@@ -311,7 +302,7 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
         pending: result.pending,
         rounds: result.distillRounds ?? chain.rounds + 1,
       }
-      const afterTokens = summaryTokens(renderChain(nextChain))
+      const afterTokens = priceText(renderChain(nextChain))
       const nextActive = activeBlocks(nextChain.blocks, nextChain.pending)
       const afterCount = nextActive.length
       const beforeCount = active.length
@@ -371,7 +362,9 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
 
       // 第 1 阶段就失败且没有任何新进展：走失败路径，原子递增 attempts 并受 MAX_RETRY_ATTEMPTS 约束，
       // 绝不在抛错前写入 event.result，避免宿主误把旧摘要当成新 checkpoint 落盘。
-      await save(chain, 2, partialError, "increment")
+      // 空链（无 blocks 且无 pending）不得持久化 phase: 2。
+      const failPhase = chain.blocks.length === 0 && chain.pending === undefined ? undefined : (2 as const)
+      await save(chain, failPhase, partialError, "increment")
       stateFlags.failureRecorded = true
       throw new Error(partialError)
     }

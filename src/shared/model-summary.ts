@@ -1,5 +1,6 @@
 import { formatTokens } from "./format.ts"
 import {
+  MODEL_OVERRIDE_FIELDS,
   resolveSummaryLimits,
   triggerTokens,
   type ModelOverrideField,
@@ -7,23 +8,13 @@ import {
   type Settings,
 } from "./settings.ts"
 
-/** 可按模型覆盖的字段，顺序与配置一致。 */
-const FIELDS: readonly ModelOverrideField[] = [
-  "contextLimit",
-  "triggerPercent",
-  "nudgeGrowthTokens",
-  "summaryBlockPercent",
-  "summaryTotalPercent",
-  "recentT1Blocks",
-]
-
 /**
  * 本模块需要的面板文案子集（结构类型）。
  * 输入：调用方传入的完整语言表（如 `resolveMessages` 的结果）。
  * 输出：只读自己用到的字段。
  * 预期：shared 不反向依赖 i18n 层——文案形状在此本地声明，完整语言表结构上天然满足。
  */
-export interface ModelSummaryCopy {
+interface ModelSummaryCopy {
   readonly settings: {
     readonly limitCapped: (requested: string, actual: string) => string
     readonly off: string
@@ -50,7 +41,7 @@ export interface ModelSummaryCopy {
 export type Layer = "global" | "name" | "exact"
 
 /** 一行里的一个片段：文本 + 来源层，面板按层上色。 */
-export interface Segment {
+interface Segment {
   readonly text: string
   readonly layer: Layer
 }
@@ -65,7 +56,7 @@ export function fieldLayers(
   name: Settings["models"][string] | undefined,
 ): Readonly<Record<ModelOverrideField, Layer>> {
   const layers = {} as Record<ModelOverrideField, Layer>
-  for (const field of FIELDS) {
+  for (const field of MODEL_OVERRIDE_FIELDS) {
     layers[field] = exact?.[field] !== undefined ? "exact" : name?.[field] !== undefined ? "name" : "global"
   }
   return layers
@@ -114,13 +105,13 @@ export function summarySegments(input: {
   const threshold = triggerTokens(scoped, limit)
   const limits = resolveSummaryLimits(scoped, limit)
   const window =
-    native === undefined
-      ? copy.modelPanel.windowUnknown
-      : scoped.contextLimit === "auto"
-        ? copy.modelPanel.windowNative(formatTokens(native))
-        : native < scoped.contextLimit
-          ? copy.settings.limitCapped(formatTokens(scoped.contextLimit), formatTokens(native))
-          : formatTokens(scoped.contextLimit)
+    scoped.contextLimit === "auto"
+      ? native === undefined
+        ? copy.modelPanel.windowUnknown
+        : copy.modelPanel.windowNative(formatTokens(native))
+      : native !== undefined && native < scoped.contextLimit
+        ? copy.settings.limitCapped(formatTokens(scoped.contextLimit), formatTokens(native))
+        : formatTokens(scoped.contextLimit)
   return [
     {
       layer: layers.triggerPercent,

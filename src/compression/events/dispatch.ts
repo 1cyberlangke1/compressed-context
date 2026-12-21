@@ -3,6 +3,8 @@ import type { Plugin } from "@opencode/plugin"
 import { addBounded } from "../../shared/bounded.ts"
 import { sameLocation, type LocationLike } from "../../shared/location.ts"
 import { flushCacheHistorySamples, recordCacheHistory } from "../cache-history.ts"
+import { flushAllScaleFeedback } from "../estimate-scale.ts"
+import { withSessionLock } from "../session-lock.ts"
 import { forgetSessionSnapshot } from "../session-ownership.ts"
 import { recomputeSessionStats } from "../session-stats.ts"
 import { forgetStateCache } from "../state.ts"
@@ -118,12 +120,13 @@ export function startSessionEvents(
         // 一次读取同时供应 pending 对账与统计刷新；统计不能再用压缩前的旧消息列表。
         const messages = await ctx.session.context({ sessionID: data.sessionID }).catch(() => undefined)
         await handleCompactionEvent(ctx, type, data.sessionID, failure, messages)
-        // 压缩收尾是天然 flush 点：把内存里攒的历史样本落盘。
+        // 压缩收尾是天然 flush 点：把内存里攒的历史样本与倍率落盘。
         await flushCacheHistorySamples(ctx.storage, data.sessionID)
+        await flushAllScaleFeedback(ctx.storage)
         if (type === "ended") {
           const statsOptions = messages === undefined ? undefined : { messages }
           await recomputeSessionStats(ctx, data.sessionID, statsOptions)
-          options.onCompactionEnded?.(data.sessionID)
+          await options.onCompactionEnded?.(data.sessionID)
         }
         return
       }
@@ -139,37 +142,30 @@ export function startSessionEvents(
         // usage.updated 每个 step 都发；全量拉 session.context 在这里纯属重复工作——
         // 主请求样本已由 step.ended 的增量路径 (onStepEnded) 记录，辅助请求由
         // generate/title 等钩子直接记账。这里只确认归属，不拉整段上下文。
-        // 真正的全量补写留给同轮结束的 session.idle 只做一次。
-        return
-      }
-      case "session.idle": {
-        const data = event.data as { sessionID: string }
-        if (!(await owns(data.sessionID))) return
-        // session.idle 在新版本里已标记 deprecated，usage.updated 每个 step 都会发；
-        // 两个都接，谁先到都能补写（按 messageID 去重）。
-        await recordCacheHistory(ctx, data.sessionID)
-        // 一轮结束：把内存里攒的历史样本落盘（debounce 之外的最后一道保险）。
-        await flushCacheHistorySamples(ctx.storage, data.sessionID)
-        options.onSessionIdle?.(data.sessionID)
+        // 真正的全量补写留给同轮结束的 session.execution.succeeded 只做一次。
         return
       }
       case "session.execution.succeeded": {
-        // 2.1.x 起 session.idle 是 ephemeral，到不了插件；真正表示“这一轮跑完了”的是
-        // execution.succeeded。这里只做内存清理，不重复写缓存历史。
         const data = event.data as { sessionID: string }
         if (!(await owns(data.sessionID))) return
-        options.onSessionIdle?.(data.sessionID)
+        await recordCacheHistory(ctx, data.sessionID)
+        // 一轮结束：把内存里攒的历史样本与倍率落盘（debounce 之外的最后一道保险）。
+        await flushCacheHistorySamples(ctx.storage, data.sessionID)
+        await flushAllScaleFeedback(ctx.storage)
+        await options.onSessionIdle?.(data.sessionID)
         return
       }
       case "session.moved": {
         const data = event.data as { sessionID: string; location?: unknown }
         // 移动事件同时投给旧 location 与新 location 的实例：先让旧归属立即失效。
         owned.delete(data.sessionID)
+        await options.onSessionMoved?.(data.sessionID)
         forgetSessionSnapshot(ctx, data.sessionID)
-        // 归属切换前先失效进程内状态快照并落盘缓冲样本：
+        // 归属切换前先失效进程内状态快照并落盘缓冲样本与倍率：
         // 新 location 立即读盘，旧实例的 5s 缓存与未落盘样本不能跨 location 生效。
         forgetStateCache(ctx.storage, data.sessionID)
         await flushCacheHistorySamples(ctx.storage, data.sessionID)
+        await flushAllScaleFeedback(ctx.storage)
         // payload 的 data.location 是真实目的地；信封 location 是源 location，不能拿来兜底。
         // 读不到目的地说明载荷缺失/损坏，按已迁走处理，宁可漏记也不能把旧会话重新认领。
         const destination = readLocation(data.location)
@@ -219,16 +215,11 @@ export function startSessionEvents(
    *       慢任务（压缩对账要读 session.context）不再拖住其它会话的记账。
    */
   const enqueue = (sessionID: string, task: () => Promise<void>): void => {
-    const previous = chains.get(sessionID) ?? Promise.resolve()
-    const next: Promise<void> = previous
-      .then(task)
-      .catch(() => {
+    void withSessionLock(chains, sessionID, () =>
+      task().catch(() => {
         // 单条事件失败不能让订阅退出：事件流没有重放，退出就再也不会收到后续事件。
-      })
-      .finally(() => {
-        if (chains.get(sessionID) === next) chains.delete(sessionID)
-      })
-    chains.set(sessionID, next)
+      }),
+    )
   }
 
   void (async () => {

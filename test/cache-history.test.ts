@@ -22,25 +22,7 @@ import {
 } from "../src/compression/cache-history.ts"
 import { clearDeletedSessions, markSessionDeleted } from "../src/compression/deleted-sessions.ts"
 import type { StorageLike } from "../src/compression/state.ts"
-
-/** 输入：无；输出：内存 storage 替身。 */
-function createStorage(): StorageLike & { readonly data: Map<string, unknown> } {
-  const data = new Map<string, unknown>()
-  return {
-    data,
-    get(key) {
-      return Promise.resolve(data.get(key) as Schema.Json | undefined)
-    },
-    set(key, value) {
-      data.set(key, value)
-      return Promise.resolve()
-    },
-    remove(key) {
-      data.delete(key)
-      return Promise.resolve()
-    },
-  }
-}
+import { createMemoryStorage as createStorage } from "./helpers.ts"
 
 /**
  * 输入：无。

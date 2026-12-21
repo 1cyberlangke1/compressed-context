@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
+import {mkdirSync, mkdtempSync, writeFileSync, rmSync} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Plugin } from "@opencode/plugin"
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 
 import plugin from "../src/index.ts"
 import {
@@ -16,6 +16,18 @@ import {
 import { parseStats, STATS_KEY } from "../src/shared/stats.ts"
 import { estimateContext, totalCategories } from "../src/shared/tokens.ts"
 
+
+const trackedTempDirs: string[] = []
+function trackTempDir(dir: string): string {
+  trackedTempDirs.push(dir)
+  return dir
+}
+afterEach(() => {
+  while (trackedTempDirs.length > 0) {
+    const dir = trackedTempDirs.pop()
+    if (dir !== undefined) rmSync(dir, { recursive: true, force: true })
+  }
+})
 interface RecordedHook {
   readonly name: string
   readonly callback: (input: unknown) => void | Promise<void>
@@ -188,7 +200,7 @@ describe("服务端插件入口", () => {
   })
 
   it("开启缓存突变后，http 钩子会把非主请求的 usage 落进 storage", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "cc-hooks-"))
+    const directory = trackTempDir(mkdtempSync(join(tmpdir(), "cc-hooks-")))
     mkdirSync(join(directory, ".opencode"), { recursive: true })
     writeFileSync(join(directory, ".opencode", "compressed-context.json"), JSON.stringify({ cacheDropsEnabled: true }))
     const data = new Map<string, unknown>()
@@ -293,7 +305,7 @@ describe("服务端插件入口", () => {
   })
 
   it("开关关闭时在 context 钩子里隐藏对应工具", async () => {
-    const directory = mkdtempSync(join(tmpdir(), "cc-plugin-config-"))
+    const directory = trackTempDir(mkdtempSync(join(tmpdir(), "cc-plugin-config-")))
     mkdirSync(join(directory, ".opencode"), { recursive: true })
     writeFileSync(
       join(directory, ".opencode", "compressed-context.json"),
@@ -373,6 +385,8 @@ describe("服务端插件入口", () => {
     expect(estimateB).toBeGreaterThan(estimateA ?? 0)
 
     releaseBlocked?.()
+    // 借 session.moved 触发无损 flush，同时保留尚未收到 m2 的 estimateB pending 快照。
+    events.push({ type: "session.moved", data: { sessionID, location: ctx.location } })
     await vi.waitFor(() => {
       expect(parseStats(updates.at(-1)?.metadata?.[STATS_KEY])?.lastReal).toBe(3_500)
     })
@@ -385,6 +399,7 @@ describe("服务端插件入口", () => {
         tokens: { input: 7_000, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
       },
     })
+    events.push({ type: "session.execution.succeeded", data: { sessionID } })
     await vi.waitFor(() => {
       const stats = parseStats(updates.at(-1)?.metadata?.[STATS_KEY])
       expect(stats?.lastEstimate).toBe(estimateB)

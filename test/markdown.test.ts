@@ -103,8 +103,8 @@ describe("Markdown 摘要", () => {
       format: "markdown",
       generate: { text: () => Promise.resolve({ text: markdown }) },
     })
-    expect(result !== undefined && isMarkdownSummary(result)).toBe(true)
-    if (result !== undefined && isMarkdownSummary(result)) {
+    expect(isMarkdownSummary(result)).toBe(true)
+    if (isMarkdownSummary(result)) {
       expect(result.title).toBe("项目配置与压缩修复")
     }
   })
@@ -127,21 +127,21 @@ describe("Markdown 摘要", () => {
       generate: { text: () => Promise.resolve({ text: JSON.stringify(json) }) },
     })
     expect(result).toBeDefined()
-    expect(result !== undefined && isMarkdownSummary(result)).toBe(false)
-    if (result !== undefined && !isMarkdownSummary(result)) expect(result.title).toBe("E2E T1")
+    expect(isMarkdownSummary(result)).toBe(false)
+    if (!isMarkdownSummary(result)) expect(result.title).toBe("E2E T1")
   })
 
   it("T2 支持 candidate 行 + markdown 正文", async () => {
     const result = await summarizeChoiceInstruction({
       prompt: "test choice prompt",
-      candidates: [{ index: 1, description: "b1+b2 → T2", sourceChars: 10_000, tier: 2 }],
+      candidates: [{ index: 1, sourceChars: 10_000, tier: 2 }],
       format: "markdown",
       generate: {
         text: () => Promise.resolve({ text: `candidate: 1\n${markdown}` }),
       },
     })
-    expect(result?.candidate.index).toBe(1)
-    expect(result?.summary !== undefined && isMarkdownSummary(result.summary)).toBe(true)
+    expect(result.candidate.index).toBe(1)
+    expect(isMarkdownSummary(result.summary)).toBe(true)
   })
 
   it("T2 markdown 模式兼容模型直接返回 JSON", async () => {
@@ -158,27 +158,27 @@ describe("Markdown 摘要", () => {
     }
     const result = await summarizeChoiceInstruction({
       prompt: "test choice prompt",
-      candidates: [{ index: 1, description: "b1+b2 → T2", sourceChars: 10_000, tier: 2 }],
+      candidates: [{ index: 1, sourceChars: 10_000, tier: 2 }],
       format: "markdown",
       generate: {
         text: () => Promise.resolve({ text: JSON.stringify(jsonSummary) }),
       },
     })
-    expect(result?.candidate.index).toBe(1)
-    expect(result?.summary).toBeDefined()
+    expect(result.candidate.index).toBe(1)
+    expect(result.summary).toBeDefined()
   })
 
   it("T2 markdown 模式接受代码围栏里的 candidate 行", async () => {
     const result = await summarizeChoiceInstruction({
       prompt: "test choice prompt",
-      candidates: [{ index: 1, description: "b1+b2 → T2", sourceChars: 10_000, tier: 2 }],
+      candidates: [{ index: 1, sourceChars: 10_000, tier: 2 }],
       format: "markdown",
       generate: {
         text: () => Promise.resolve({ text: `\`\`\`markdown\ncandidate: 1\n${markdown}\`\`\`` }),
       },
     })
-    expect(result?.candidate.index).toBe(1)
-    expect(result?.summary !== undefined && isMarkdownSummary(result.summary)).toBe(true)
+    expect(result.candidate.index).toBe(1)
+    expect(isMarkdownSummary(result.summary)).toBe(true)
   })
 
   it("Markdown 坏格式连续两次后第三次成功", async () => {
@@ -195,14 +195,14 @@ describe("Markdown 摘要", () => {
       },
     })
     expect(calls).toBe(3)
-    expect(result !== undefined && isMarkdownSummary(result)).toBe(true)
+    expect(isMarkdownSummary(result)).toBe(true)
   })
 
   it("Markdown T2 坏格式连续两次后第三次成功", async () => {
     let calls = 0
     const result = await summarizeChoiceInstruction({
       prompt: "test choice prompt",
-      candidates: [{ index: 1, description: "b1+b2 → T2", sourceChars: 10_000, tier: 2 }],
+      candidates: [{ index: 1, sourceChars: 10_000, tier: 2 }],
       format: "markdown",
       generate: {
         text: () => {
@@ -212,7 +212,7 @@ describe("Markdown 摘要", () => {
       },
     })
     expect(calls).toBe(3)
-    expect(result?.candidate.index).toBe(1)
-    expect(result?.summary !== undefined && isMarkdownSummary(result.summary)).toBe(true)
+    expect(result.candidate.index).toBe(1)
+    expect(isMarkdownSummary(result.summary)).toBe(true)
   })
 })

@@ -2,7 +2,7 @@ import type { Plugin } from "@opencode/plugin"
 
 import { isCompactionLockOwner } from "./inflight.ts"
 import { MAX_DISTILL_ROUNDS, type Block, type CompactionPhase, type State } from "./state.ts"
-import { MAX_RETRY_ATTEMPTS } from "./state/transitions.ts"
+import { carryCounters, MAX_RETRY_ATTEMPTS } from "./state/transitions.ts"
 import { stateStore } from "./state-store.ts"
 
 /** 摘要链的一次推进：已落盘块、未提交块、已合并轮数。 */
@@ -27,15 +27,6 @@ export function estimateTotalStages(
   const ratio = currentSummaryTokens / budgetTokens
   const extraMerges = Math.min(MAX_DISTILL_ROUNDS, Math.max(1, Math.ceil(Math.log2(ratio) + 0.5)))
   return Math.max(1, base + extraMerges)
-}
-
-/** 保留既有 nudge 计数与基线字段（用于失败/部分失败写回时不抹掉进度）。 */
-function preserveNudgeFields(current: State): Partial<Pick<State, "nudgeBaselineTokens" | "nudgeAnchorTokens" | "nudgeCount">> {
-  return {
-    ...(current.nudgeBaselineTokens === undefined ? {} : { nudgeBaselineTokens: current.nudgeBaselineTokens }),
-    ...(current.nudgeAnchorTokens === undefined ? {} : { nudgeAnchorTokens: current.nudgeAnchorTokens }),
-    ...(current.nudgeCount === undefined ? {} : { nudgeCount: current.nudgeCount }),
-  }
 }
 
 /**
@@ -76,10 +67,9 @@ export async function saveCompactionState(input: {
       attempts,
       ...(pending === undefined ? {} : { pending, pendingAt: Date.now() }),
       ...(resolvedPhase === undefined ? {} : { phase: resolvedPhase }),
-      distillRounds: input.chain.rounds,
       ...(input.error === undefined
-        ? { nudgeCount: 0 }
-        : { lastError: input.error, lastErrorAt: Date.now(), ...preserveNudgeFields(current) }),
+        ? { distillRounds: input.chain.rounds, nudgeCount: 0 }
+        : { ...carryCounters(current), distillRounds: input.chain.rounds, lastError: input.error, lastErrorAt: Date.now() }),
     }
     return { next, result: attempts }
   })
@@ -103,8 +93,7 @@ export async function recordCompactionFailure(
         ...(current.pending === undefined ? {} : { pending: current.pending }),
         ...(current.pendingAt === undefined ? {} : { pendingAt: current.pendingAt }),
         ...(nextPhase === undefined ? {} : { phase: nextPhase }),
-        ...(current.distillRounds === undefined ? {} : { distillRounds: current.distillRounds }),
-        ...preserveNudgeFields(current),
+        ...carryCounters(current),
         lastError: error instanceof Error ? (error.stack ?? error.message) : String(error),
         lastErrorAt: Date.now(),
       }

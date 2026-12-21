@@ -5,7 +5,8 @@ import { priceText } from "../../shared/tokens.ts"
 import { renderActiveSummary } from "../active-summary-cache.ts"
 import { pickMergeGroup } from "../distill.ts"
 import { activeBlocks } from "../render.ts"
-import { clearPhase, PENDING_TIMEOUT_MS, type State } from "../state.ts"
+import { hasActivePending } from "../nudge.ts"
+import { clearPhase, type State } from "../state.ts"
 import { MAX_RETRY_ATTEMPTS } from "../state/transitions.ts"
 import { stateStore } from "../state-store.ts"
 
@@ -30,12 +31,7 @@ export function failureCooldownMs(attempts: number): number {
 }
 
 export function blockedByState(state: State, now = Date.now()): boolean {
-  if (state.pending !== undefined) {
-    const marked = state.pendingAt
-    if (marked === undefined) return true
-    const pendingElapsed = now - marked
-    if (pendingElapsed >= 0 && pendingElapsed < PENDING_TIMEOUT_MS) return true
-  }
+  if (hasActivePending(state, now)) return true
   const cooldown = failureCooldownMs(state.attempts)
   if (cooldown > 0 && state.lastErrorAt !== undefined) {
     const errorElapsed = now - state.lastErrorAt

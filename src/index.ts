@@ -8,7 +8,12 @@ import {
 } from "./compression/auto.ts"
 import { recordCacheHistoryStep, recordCacheHistoryUsage, flushAllCacheHistorySamples } from "./compression/cache-history.ts"
 import { dropTracker } from "./compression/cache-drops.ts"
-import { applyScaleTokens, loadEffectiveScale, recordScaleFeedback } from "./compression/estimate-scale.ts"
+import {
+  applyScaleTokens,
+  flushAllScaleFeedback,
+  loadEffectiveScale,
+  recordScaleFeedback,
+} from "./compression/estimate-scale.ts"
 import { adoptNativeCheckpoint } from "./compression/adopt.ts"
 import { handleCompaction } from "./compression/compaction.ts"
 import { cleanupStaleTempFiles } from "./compression/decompress.ts"
@@ -16,6 +21,7 @@ import { reconcileAll, startSessionEvents } from "./compression/events.ts"
 import { loadServerSettings, type ServerSettings } from "./compression/settings.ts"
 import { forgetSessionRole, hideTools, isSubagentSession } from "./compression/session-role.ts"
 import { updateSessionMetadata } from "./compression/session-metadata.ts"
+import { peekSessionSnapshot, rememberSessionSnapshot } from "./compression/session-ownership.ts"
 import { registerSettingsRpc, type Disposable } from "./compression/settings-rpc.ts"
 import { registerCompressTool } from "./compression/tool.ts"
 import { registerSearchContextTool } from "./compression/search-context-tool.ts"
@@ -101,8 +107,72 @@ export default Plugin.define({
       dropTracker().clearPending(sessionID)
     }
 
+    const LAST_REQUEST_FLUSH_DELAY_MS = 3_000
+    interface PendingLastRequest {
+      readonly estimatedTotal: number
+      readonly realTotal: number
+      readonly at: number
+      timer: ReturnType<typeof setTimeout> | undefined
+    }
+    const pendingLastRequests = new Map<string, PendingLastRequest>()
+
+    const flushLastRequest = async (sessionID: string): Promise<void> => {
+      const entry = pendingLastRequests.get(sessionID)
+      if (entry === undefined) return
+      if (entry.timer !== undefined) {
+        clearTimeout(entry.timer)
+        entry.timer = undefined
+      }
+      pendingLastRequests.delete(sessionID)
+      await updateSessionMetadata(ctx, sessionID, (metadata) => {
+        const current = parseStats(metadata?.[STATS_KEY])
+        return mergeMetadata(
+          metadata,
+          withLastRequest(current, entry.estimatedTotal, entry.realTotal, entry.at),
+        )
+      })
+    }
+
+    const flushAllLastRequests = async (): Promise<void> => {
+      const sessionIDs = [...pendingLastRequests.keys()]
+      await Promise.all(sessionIDs.map((sessionID) => flushLastRequest(sessionID).catch(() => undefined)))
+    }
+
+    const discardLastRequest = (sessionID: string): void => {
+      const entry = pendingLastRequests.get(sessionID)
+      if (entry?.timer !== undefined) clearTimeout(entry.timer)
+      pendingLastRequests.delete(sessionID)
+    }
+
+    const scheduleLastRequest = (
+      sessionID: string,
+      estimatedTotal: number,
+      realTotal: number,
+      at: number,
+    ): void => {
+      const existing = pendingLastRequests.get(sessionID)
+      if (existing?.timer !== undefined) clearTimeout(existing.timer)
+      // 立即写穿内存会话快照，供只读路径零延迟看到最新估算/真实对比。
+      const cached = peekSessionSnapshot(ctx, sessionID)
+      if (cached !== undefined) {
+        const current = parseStats(cached.metadata?.[STATS_KEY])
+        const metadata = mergeMetadata(cached.metadata, withLastRequest(current, estimatedTotal, realTotal, at))
+        rememberSessionSnapshot(ctx, sessionID, { ...cached, metadata })
+      }
+      const entry: PendingLastRequest = { estimatedTotal, realTotal, at, timer: undefined }
+      entry.timer = setTimeout(() => {
+        entry.timer = undefined
+        if (pendingLastRequests.get(sessionID) === entry) {
+          void flushLastRequest(sessionID).catch(() => undefined)
+        }
+      }, LAST_REQUEST_FLUSH_DELAY_MS)
+      entry.timer.unref()
+      pendingLastRequests.set(sessionID, entry)
+    }
+
     /** 输入：sessionID；输出：无；预期：会话删除时清掉进程内状态与角色缓存。 */
     const forgetMemory = (sessionID: string): void => {
+      discardLastRequest(sessionID)
       invalidateSessionEstimate(sessionID)
       forgetSessionRole(ctx, sessionID)
       dropTracker().forget(sessionID)
@@ -130,56 +200,61 @@ export default Plugin.define({
           return
         }
         const registered: Disposable[] = []
-        registered.push(
-          await ctx.session.hook("http.request", async (event) => {
-            if (disposed) return
-            const settings = await loadServerSettings(ctx)
-            if (!settings.cacheDropsEnabled) {
-              dropTracker().forget(event.sessionID)
-              return
-            }
-            // 子代理会话短命，侧栏不展示；不抓它的报文，省内存也避免噪声。
-            if (await isSubagentSession(ctx, event.sessionID)) return
-            try {
-              const body = await event.request.clone().text()
-              const modelRef = event.model as { readonly providerID?: string; readonly id?: string } | undefined
-              const model =
-                modelRef?.providerID !== undefined && modelRef.id !== undefined
-                  ? `${modelRef.providerID}/${modelRef.id}`
-                  : undefined
-              dropTracker().capture(event.sessionID, {
-                body,
-                at: Date.now(),
-                kind: event.kind,
-                ...(model === undefined ? {} : { model }),
-              })
-            } catch {
-              // 请求体读失败只影响这条记录，不影响真正发出去的请求。
-            }
-          }),
-        )
-        registered.push(
-          await ctx.session.hook("http.response", async (event) => {
-            if (disposed || event.kind === "primary") return
-            const settings = await loadServerSettings(ctx)
-            if (!settings.cacheDropsEnabled) return
-            if (await isSubagentSession(ctx, event.sessionID)) return
-            const sessionID = event.sessionID
-            const kind = event.kind
-            const model = `${event.model.providerID}/${event.model.id}`
-            const sampleID = `${kind}:${Date.now().toString(36)}`
-            void event.response
-              .clone()
-              .text()
-              .then((text) => {
-                if (disposed) return undefined
-                const tokens = usageFromWireBody(text)
-                if (tokens === undefined) return undefined
-                return recordCacheHistoryUsage(ctx, sessionID, { sampleID, kind, tokens, model })
-              })
-              .catch(() => undefined)
-          }),
-        )
+        try {
+          registered.push(
+            await ctx.session.hook("http.request", async (event) => {
+              if (disposed) return
+              const settings = await loadServerSettings(ctx)
+              if (!settings.cacheDropsEnabled) {
+                dropTracker().forget(event.sessionID)
+                return
+              }
+              // 子代理会话短命，侧栏不展示；不抓它的报文，省内存也避免噪声。
+              if (await isSubagentSession(ctx, event.sessionID)) return
+              try {
+                const body = await event.request.clone().text()
+                const modelRef = event.model as { readonly providerID?: string; readonly id?: string } | undefined
+                const model =
+                  modelRef?.providerID !== undefined && modelRef.id !== undefined
+                    ? `${modelRef.providerID}/${modelRef.id}`
+                    : undefined
+                dropTracker().capture(event.sessionID, {
+                  body,
+                  at: Date.now(),
+                  kind: event.kind,
+                  ...(model === undefined ? {} : { model }),
+                })
+              } catch {
+                // 请求体读失败只影响这条记录，不影响真正发出去的请求。
+              }
+            }),
+          )
+          registered.push(
+            await ctx.session.hook("http.response", async (event) => {
+              if (disposed || event.kind === "primary") return
+              const settings = await loadServerSettings(ctx)
+              if (!settings.cacheDropsEnabled) return
+              if (await isSubagentSession(ctx, event.sessionID)) return
+              const sessionID = event.sessionID
+              const kind = event.kind
+              const model = `${event.model.providerID}/${event.model.id}`
+              const sampleID = `${kind}:${Date.now().toString(36)}`
+              void event.response
+                .clone()
+                .text()
+                .then((text) => {
+                  if (disposed) return undefined
+                  const tokens = usageFromWireBody(text)
+                  if (tokens === undefined) return undefined
+                  return recordCacheHistoryUsage(ctx, sessionID, { sampleID, kind, tokens, model })
+                })
+                .catch(() => undefined)
+            }),
+          )
+        } catch (error) {
+          await disposeAll(registered)
+          throw error
+        }
         if (isDisposed()) {
           await disposeAll(registered)
           return
@@ -240,10 +315,17 @@ export default Plugin.define({
       }),
     )
     const stopEvents = startSessionEvents(ctx, {
-      onSessionIdle: clearSessionMemory,
+      onSessionIdle: async (sessionID) => {
+        await flushLastRequest(sessionID)
+        clearSessionMemory(sessionID)
+      },
       onSessionDeleted: forgetMemory,
-      onCompactionEnded: (sessionID) => {
-        // 压缩完成后立即失效进程内估算与已发布统计缓存，避免压缩前快照错配压缩后的 step.ended。
+      onSessionMoved: async (sessionID) => {
+        await flushLastRequest(sessionID)
+      },
+      onCompactionEnded: async (sessionID) => {
+        // 压缩完成后立即落盘待写 metadata 并失效进程内估算与已发布统计缓存，避免压缩前快照错配压缩后的 step.ended。
+        await flushLastRequest(sessionID)
         invalidateSessionEstimate(sessionID)
       },
       onStepEnded: ({ sessionID, messageID, tokens }) => {
@@ -252,27 +334,23 @@ export default Plugin.define({
         //       覆盖槽位后错配，也避免等待事件队列里的 compaction.ended 造成时序回退。
         const pending = pendingSamples.get(sessionID)
         if (pending !== undefined) pendingSamples.delete(sessionID)
+        const now = Date.now()
+        const realTotal = tokens.input + tokens.cache.read + tokens.cache.write
+        const validPending = pending !== undefined && now - pending.at <= SAMPLE_MAX_AGE_MS && realTotal > 0
+        if (validPending) {
+          // 最近一条真实请求的估算/真实对比：同步入队并写穿内存快照，确保后续 turn-end flush 不会竞态漏写。
+          scheduleLastRequest(sessionID, pending.estimatedTotal, realTotal, now)
+        }
         void (async () => {
           await recordCacheHistoryStep(ctx, sessionID, { messageID, tokens })
-          if (pending !== undefined && Date.now() - pending.at <= SAMPLE_MAX_AGE_MS) {
-            const realTotal = tokens.input + tokens.cache.read + tokens.cache.write
-            if (realTotal > 0) {
-              // 最近一条真实请求的估算/真实对比：写入 metadata 供模型面板显示。
-              await updateSessionMetadata(ctx, sessionID, (metadata) => {
-                const current = parseStats(metadata?.[STATS_KEY])
-                return mergeMetadata(
-                  metadata,
-                  withLastRequest(current, pending.estimatedTotal, realTotal, Date.now()),
-                )
-              })
-              await recordScaleFeedback(ctx.storage, pending.model, {
-                baseTokens: pending.baseTokens,
-                realTokens: realTotal,
-              })
-            }
+          if (validPending) {
+            await recordScaleFeedback(ctx.storage, pending.model, {
+              baseTokens: pending.baseTokens,
+              realTokens: realTotal,
+            })
           }
           await maybeAutoCompressStep({ ctx, sessionID, tokens })
-        })()
+        })().catch(() => undefined)
       },
     })
     // 工具注册后刷新一次工具表，让已存在的会话在下一次请求也能看到 compress。
@@ -405,8 +483,12 @@ export default Plugin.define({
     return async () => {
       disposed = true
       stopEvents()
-      // 卸载前把内存里合并的缓存历史样本落盘，否则最后一次 turn 的观测会丢。
-      await flushAllCacheHistorySamples(ctx.storage)
+      // 卸载前把内存里合并的缓存历史样本、倍率与最近请求 metadata 落盘，否则最后一次 turn 的观测会丢。
+      await Promise.all([
+        flushAllCacheHistorySamples(ctx.storage),
+        flushAllScaleFeedback(ctx.storage),
+        flushAllLastRequests(),
+      ])
       published.clear()
       pendingSamples.clear()
       await httpSyncChain.catch(() => undefined)

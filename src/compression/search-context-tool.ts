@@ -14,13 +14,20 @@ import * as Schema from "effect/Schema"
 import { createDiagnosticHelpers } from "../shared/diagnostic.ts"
 import { effectiveDecompressInlineMax, effectiveDecompressTempCap } from "../shared/settings.ts"
 import { resolveDecompress } from "./decompress.ts"
-import { deliverPaginatedText, formatStoredMessages, renderContextTree } from "./search-context-render.ts"
+import { DIAGNOSTIC_OUTPUT_FIELDS } from "./schema.ts"
+import {
+  deliverPaginatedText,
+  formatStoredMessages,
+  renderContextTree,
+  type PaginatedOutput,
+} from "./search-context-render.ts"
 import { isSubagentSession } from "./session-role.ts"
 import { loadServerSettings } from "./settings.ts"
 import type { Disposable } from "./settings-rpc.ts"
 import { loadState } from "./state.ts"
 import { getSemanticRuntime } from "./semantic-engine.ts"
 import { getSharedTranscriptDb, type TranscriptSearchDb } from "./transcript-db.ts"
+import { clampFiniteInt, sanitizeQuery } from "./transcript-db-query.ts"
 
 export { renderContextTree }
 
@@ -49,18 +56,12 @@ const SearchContextOutput = Schema.Struct({
   total: Schema.optional(Schema.Number),
   nextOffset: Schema.optional(Schema.Number),
   nextCharOffset: Schema.optional(Schema.Number),
-  error: Schema.optional(Schema.String),
-  code: Schema.optional(Schema.String),
-  at: Schema.optional(Schema.String),
-  expected: Schema.optional(Schema.String),
-  got: Schema.optional(Schema.String),
-  excerpt: Schema.optional(Schema.String),
-  fix: Schema.optional(Schema.String),
+  ...DIAGNOSTIC_OUTPUT_FIELDS,
 })
 
 const { failure, fromDiagnostic } = createDiagnosticHelpers("search_context", {})
 
-export interface SearchContextOptions {
+interface SearchContextOptions {
   readonly db?: TranscriptSearchDb
   readonly inlineMax?: number
   readonly tempCap?: number
@@ -87,13 +88,7 @@ export async function executeSearchContext(
   sessionID: string,
   options: SearchContextOptions = {},
 ): Promise<{
-  readonly output: {
-    readonly path?: string
-    readonly tokens?: number
-    readonly matches?: number
-    readonly total?: number
-    readonly nextOffset?: number
-    readonly nextCharOffset?: number
+  readonly output: PaginatedOutput & {
     readonly error?: string
     readonly code?: string
     readonly at?: string
@@ -107,23 +102,16 @@ export async function executeSearchContext(
   const inlineMax = options.inlineMax ?? 10_000
   const tempCap = options.tempCap ?? 50
   const showTokens = options.showTokens !== false
-  const rawQuery = input.query?.replaceAll("\0", "").trim()
-  const query =
-    rawQuery !== undefined && rawQuery.length > 0
-      ? Array.from(rawQuery).slice(0, 512).join("")
-      : undefined
+  const cleanedQuery = input.query === undefined ? "" : sanitizeQuery(input.query)
+  const query = cleanedQuery.length > 0 ? cleanedQuery : undefined
   const block = input.block?.trim()
-  const finiteInt = (value: number | undefined, fallback: number, min: number, max: number): number => {
-    const base = value !== undefined && Number.isFinite(value) ? Math.floor(value) : fallback
-    return Math.min(max, Math.max(min, base))
-  }
   const explicitCharOffset = input.charOffset !== undefined && Number.isFinite(input.charOffset) && input.charOffset > 0
-  const charOffset = finiteInt(input.charOffset, 0, 0, Number.MAX_SAFE_INTEGER)
+  const charOffset = clampFiniteInt(input.charOffset, 0, 0, Number.MAX_SAFE_INTEGER)
 
   // 模式 2：关键词模糊检索（默认从新到旧，支持 offset/limit/charOffset 无损翻页）
   if (query !== undefined && query.length > 0) {
-    const offset = finiteInt(input.offset, 0, 0, Number.MAX_SAFE_INTEGER)
-    const limit = finiteInt(input.limit, 12, 1, 50)
+    const offset = clampFiniteInt(input.offset, 0, 0, Number.MAX_SAFE_INTEGER)
+    const limit = clampFiniteInt(input.limit, 12, 1, 50)
     const sort = input.sort === "relevance" ? "relevance" : input.sort === "newest" ? "newest" : (options.defaultSort ?? "newest")
 
     let dbHits: ReturnType<TranscriptSearchDb["search"]> = []
@@ -249,8 +237,8 @@ export async function executeSearchContext(
     try {
       const db = options.db ?? (await getSharedTranscriptDb())
       if (db.hasBlock(sessionID, block)) {
-        const offset = finiteInt(input.offset, 0, 0, Number.MAX_SAFE_INTEGER)
-        const limit = finiteInt(input.limit, 30, 1, 200)
+        const offset = clampFiniteInt(input.offset, 0, 0, Number.MAX_SAFE_INTEGER)
+        const limit = clampFiniteInt(input.limit, 30, 1, 200)
         const total = db.countBlockMessages(sessionID, block)
         const slice = db.loadBlockMessages(sessionID, block, { offset, limit })
         const end = slice.length === 0 ? offset : offset + slice.length - 1

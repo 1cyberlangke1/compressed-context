@@ -8,7 +8,7 @@ const TITLE_RE = /^\s*T\s*=\s*(.*?)\s*$/i
 const GOAL_RE = /^\s*G\s*=\s*(.*?)\s*$/i
 
 /** 首行形状诊断的字段；由 explainBabelShape 产出，供工具层渲染编译器式错误。 */
-export interface BabelShapeIssue {
+interface BabelShapeIssue {
   readonly at: string
   readonly expected: string
   readonly got: string
@@ -28,56 +28,39 @@ export function explainBabelShape(clean: string): BabelShapeIssue | undefined {
   const header = HEADER_RE.exec(first)
   const titleOnly = TITLE_RE.exec(first)
   const goalOnly = GOAL_RE.exec(first)
-  const secondIsGoal = GOAL_RE.exec(second) !== null
+  const secondGoal = GOAL_RE.exec(second)
 
-  // 合法首行 `T=..|G=..`：检查 T/G 非空与正文非空。
-  if (header !== null) {
-    const titleText = header[1]?.trim() ?? ""
-    const goalText = header[2]?.trim() ?? ""
+  // 合法首行 `T=..|G=..` 或两行写法 `T=..\nG=..`：统一检查 T/G 非空与正文非空。
+  if (header !== null || (titleOnly !== null && secondGoal !== null)) {
+    const twoLine = header === null
+    const titleText = (twoLine ? titleOnly?.[1] : header[1])?.trim() ?? ""
+    const goalText = (twoLine ? secondGoal?.[1] : header[2])?.trim() ?? ""
+    const excerpt = twoLine ? `${first}\n${second}` : first
     if (titleText.length === 0 || goalText.length === 0) {
       return {
-        at: "babel[1:1..1:first-line-end]",
-        expected: "non-empty T=<title>|G=<goal> on line 1",
-        got: first,
-        excerpt: first,
-        fix: "fill both the title after 'T=' and the goal after '|G=' on line 1",
+        at: twoLine ? "babel[1:1..2:end]" : "babel[1:1..1:first-line-end]",
+        expected: twoLine
+          ? "non-empty T=<title> on line 1 and non-empty G=<goal> on line 2"
+          : "non-empty T=<title>|G=<goal> on line 1",
+        got: excerpt,
+        excerpt,
+        fix: twoLine
+          ? "fill both 'T=<title>' on line 1 and 'G=<goal>' on line 2"
+          : "fill both the title after 'T=' and the goal after '|G=' on line 1",
       }
     }
-    const body = lines.slice(1).join("\n").trim()
+    const body = lines.slice(twoLine ? 2 : 1).join("\n").trim()
     if (body.length === 0) {
       return {
-        at: "babel[2:1]",
-        expected: "a non-empty symbolic body after line 1",
+        at: twoLine ? "babel[3:1]" : "babel[2:1]",
+        expected: twoLine
+          ? "a non-empty symbolic body after the T/G lines"
+          : "a non-empty symbolic body after line 1",
         got: "<empty>",
-        excerpt: first,
-        fix: "add symbolic index lines (S[], F[path:line], D[], Config[k=v]) after the header",
-      }
-    }
-    return undefined
-  }
-
-  // 两行写法 `T=..\nG=..`：首行是 T=，第二行是 G=，检查 T/G 非空与正文非空。
-  if (titleOnly !== null && secondIsGoal) {
-    const titleText = titleOnly[1]?.trim() ?? ""
-    const goalMatch = GOAL_RE.exec(second)
-    const goalText = goalMatch?.[1]?.trim() ?? ""
-    if (titleText.length === 0 || goalText.length === 0) {
-      return {
-        at: "babel[1:1..2:end]",
-        expected: "non-empty T=<title> on line 1 and non-empty G=<goal> on line 2",
-        got: `${first}\n${second}`,
-        excerpt: `${first}\n${second}`,
-        fix: "fill both 'T=<title>' on line 1 and 'G=<goal>' on line 2",
-      }
-    }
-    const body = lines.slice(2).join("\n").trim()
-    if (body.length === 0) {
-      return {
-        at: "babel[3:1]",
-        expected: "a non-empty symbolic body after the T/G lines",
-        got: "<empty>",
-        excerpt: `${first}\n${second}`,
-        fix: "add symbolic index lines (S[], F[path:line], D[], Config[k=v]) below the T/G lines",
+        excerpt,
+        fix: twoLine
+          ? "add symbolic index lines (S[], F[path:line], D[], Config[k=v]) below the T/G lines"
+          : "add symbolic index lines (S[], F[path:line], D[], Config[k=v]) after the header",
       }
     }
     return undefined

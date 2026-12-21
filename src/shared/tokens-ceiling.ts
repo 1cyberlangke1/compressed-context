@@ -58,12 +58,14 @@ export function hardCeilingFromBytes(
   toolCount: number,
   mediaTokens: number,
 ): number {
+  const nonNegFinite = (value: number): number =>
+    Number.isFinite(value) && value > 0 ? value : 0
   const nonNegInt = (value: number): number =>
     Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
   const total =
-    nonNegInt(bytes) +
+    nonNegFinite(bytes) +
     nonNegInt(messageCount) * MESSAGE_OVERHEAD_TOKENS +
     nonNegInt(toolCount) * TOOL_OVERHEAD_TOKENS +
-    nonNegInt(mediaTokens)
+    nonNegFinite(mediaTokens)
   return Math.ceil(total)
 }

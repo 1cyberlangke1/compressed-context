@@ -23,7 +23,7 @@ const VIDEO_FALLBACK_TOKENS = 10_000
 /** 未知二进制文件固定估算。 */
 const FILE_FALLBACK_TOKENS = 2_000
 
-export interface AttachmentInput {
+interface AttachmentInput {
   readonly mime?: string | undefined
   readonly data?: string | Uint8Array | undefined
   readonly width?: number | undefined
@@ -31,7 +31,7 @@ export interface AttachmentInput {
   readonly durationSeconds?: number | undefined
 }
 
-export interface ImageSize {
+interface ImageSize {
   readonly width: number
   readonly height: number
 }
@@ -41,7 +41,7 @@ function toBytes(data: string | Uint8Array | undefined): Uint8Array | undefined 
   if (data === undefined) return undefined
   if (data instanceof Uint8Array) return data
   try {
-    return Uint8Array.from(Buffer.from(data, "base64"))
+    return Buffer.from(data, "base64")
   } catch {
     return undefined
   }
@@ -95,20 +95,28 @@ function gifSize(bytes: Uint8Array): ImageSize | undefined {
 function jpegSize(bytes: Uint8Array): ImageSize | undefined {
   if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) return undefined
   let offset = 2
-  while (offset + 9 < bytes.length) {
+  while (offset + 1 < bytes.length) {
     if (bytes[offset] !== 0xff) {
       offset += 1
       continue
     }
-    const marker = bytes[offset + 1] ?? 0
-    const length = u16be(bytes, offset + 2)
+    while (offset < bytes.length && bytes[offset] === 0xff) offset += 1
+    if (offset >= bytes.length) return undefined
+    const marker = bytes[offset] ?? 0
+    if (marker === 0x00 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd9)) {
+      offset += 1
+      continue
+    }
+    if (offset + 2 >= bytes.length) return undefined
+    const length = u16be(bytes, offset + 1)
     if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
-      const height = u16be(bytes, offset + 5)
-      const width = u16be(bytes, offset + 7)
+      if (offset + 7 >= bytes.length) return undefined
+      const height = u16be(bytes, offset + 4)
+      const width = u16be(bytes, offset + 6)
       return width > 0 && height > 0 ? { width, height } : undefined
     }
     if (length < 2) return undefined
-    offset += 2 + length
+    offset += 1 + length
   }
   return undefined
 }
@@ -125,23 +133,20 @@ function webpSize(bytes: Uint8Array): ImageSize | undefined {
   return width > 0 && height > 0 ? { width, height } : undefined
 }
 
-/** 输入：附件数据；输出：图片尺寸；不是图片或解析失败返回 undefined。 */
-function imageSize(data: string | Uint8Array | undefined): ImageSize | undefined {
-  const bytes = toBytes(data)
-  if (bytes === undefined) return undefined
+/** 输入：附件字节；输出：图片尺寸；不是图片或解析失败返回 undefined。 */
+function imageSize(bytes: Uint8Array): ImageSize | undefined {
   return pngSize(bytes) ?? gifSize(bytes) ?? jpegSize(bytes) ?? webpSize(bytes)
 }
 
 /** 输入：图片宽高；输出：通用经验公式估算。 */
 function imageTokens(width: number, height: number): number {
-  if (width <= 0 || height <= 0) return IMAGE_FALLBACK_TOKENS
-  return Math.max(258, Math.ceil((width * height) / 750))
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return IMAGE_FALLBACK_TOKENS
+  const tokens = Math.ceil((width * height) / 750)
+  return Number.isFinite(tokens) ? Math.max(258, tokens) : IMAGE_FALLBACK_TOKENS
 }
 
 /** 输入：PDF 字节；输出：页数；解析失败返回 undefined。 */
-function pdfPages(data: string | Uint8Array | undefined): number | undefined {
-  const bytes = toBytes(data)
-  if (bytes === undefined) return undefined
+function pdfPages(bytes: Uint8Array): number | undefined {
   const text = Buffer.from(bytes).toString("latin1")
   const pages = text.match(/\/Type\s*\/Page\b/g)
   return pages === null ? undefined : pages.length
@@ -155,29 +160,35 @@ function textFileTokens(bytes: Uint8Array): number {
 /** 输入：附件；输出：通用经验估算。 */
 export function attachmentTokens(input: AttachmentInput): number {
   const mime = (input.mime ?? "").toLowerCase()
-  const bytes = toBytes(input.data)
   if (mime.startsWith("image/")) {
     if (input.width !== undefined && input.height !== undefined) {
       return imageTokens(input.width, input.height)
     }
-    const size = imageSize(input.data)
+    const bytes = toBytes(input.data)
+    const size = bytes === undefined ? undefined : imageSize(bytes)
     return size === undefined ? IMAGE_FALLBACK_TOKENS : imageTokens(size.width, size.height)
   }
   if (mime === "application/pdf") {
-    const pages = pdfPages(input.data)
+    const bytes = toBytes(input.data)
+    const pages = bytes === undefined ? undefined : pdfPages(bytes)
     return pages === undefined ? PDF_FALLBACK_TOKENS : pages * PDF_PAGE_TOKENS
   }
   if (mime.startsWith("audio/")) {
-    return input.durationSeconds === undefined
-      ? AUDIO_FALLBACK_TOKENS
-      : Math.max(1, Math.ceil(input.durationSeconds * AUDIO_TOKENS_PER_SECOND))
+    if (input.durationSeconds === undefined || !Number.isFinite(input.durationSeconds) || input.durationSeconds <= 0) {
+      return AUDIO_FALLBACK_TOKENS
+    }
+    const tokens = Math.ceil(input.durationSeconds * AUDIO_TOKENS_PER_SECOND)
+    return Number.isFinite(tokens) ? Math.max(1, tokens) : AUDIO_FALLBACK_TOKENS
   }
   if (mime.startsWith("video/")) {
-    return input.durationSeconds === undefined
-      ? VIDEO_FALLBACK_TOKENS
-      : Math.max(1, Math.ceil(input.durationSeconds * VIDEO_TOKENS_PER_SECOND))
+    if (input.durationSeconds === undefined || !Number.isFinite(input.durationSeconds) || input.durationSeconds <= 0) {
+      return VIDEO_FALLBACK_TOKENS
+    }
+    const tokens = Math.ceil(input.durationSeconds * VIDEO_TOKENS_PER_SECOND)
+    return Number.isFinite(tokens) ? Math.max(1, tokens) : VIDEO_FALLBACK_TOKENS
   }
   if (mime.startsWith("text/") || mime === "application/json") {
+    const bytes = toBytes(input.data)
     return bytes === undefined ? FILE_FALLBACK_TOKENS : textFileTokens(bytes)
   }
   return FILE_FALLBACK_TOKENS

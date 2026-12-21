@@ -5,8 +5,7 @@ import { resolveMessages } from "../../i18n/index.ts"
 import { modelTint, tintAt } from "../../shared/model-color.ts"
 import { fieldLayers, layerLabel, summarySegments, type Layer } from "../../shared/model-summary.ts"
 import { localeArgument, resolveForModel, type Settings } from "../../shared/settings.ts"
-import { toHex, toRgb } from "../chart/color.ts"
-import type { UpdateSettings } from "../types.ts"
+import { themeHex } from "../chart/color.ts"
 import { usePanelData } from "./data-scoped.ts"
 
 /**
@@ -19,7 +18,6 @@ export function ModelPanel(props: {
   readonly context: Context
   readonly sessionID: string
   readonly settings: Settings
-  readonly updateSettings: UpdateSettings
 }) {
   const theme = props.context.theme
   const copy = createMemo(() => resolveMessages(localeArgument(props.settings.locale)))
@@ -74,12 +72,6 @@ export function ModelPanel(props: {
         ? theme.text.feedback.warning.base
         : theme.text.muted
 
-  /** 输入：无；输出：主题文字色的纯色序列。预期：主题色解析不出来时用近白。 */
-  const themeSolid = (): readonly string[] => {
-    const rgb = toRgb(theme.text.base)
-    return [rgb === undefined ? "#e8e8e8" : toHex(rgb)]
-  }
-
   /** 模型名；没有时用占位。 */
   const modelName = createMemo(() => {
     const model = current()
@@ -89,8 +81,9 @@ export function ModelPanel(props: {
   /** 模型名的颜色序列；未知模型退回主题文字色。 */
   const tint = createMemo(() => {
     const model = current()
-    if (model === undefined) return themeSolid()
-    return modelTint(model.modelID, model.providerID) ?? themeSolid()
+    const fallback = [themeHex(theme.text.base, [0xe8, 0xe8, 0xe8])]
+    if (model === undefined) return fallback
+    return modelTint(model.modelID, model.providerID) ?? fallback
   })
 
   const chars = createMemo(() => Array.from(modelName()))

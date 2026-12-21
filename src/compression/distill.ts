@@ -22,7 +22,6 @@ import {
   type MergeBlockSummary,
   type SummaryChoiceCandidate,
 } from "./summarize.ts"
-import { minSummaryChars, validateSummary } from "./validate.ts"
 
 /** 输入：子块 id 列表；输出：存进 Block 的紧凑字段。预期：连续存端点，否则存完整列表。 */
 function compactSources(ids: readonly string[]): {
@@ -67,6 +66,12 @@ export interface DistillOnceInput {
   readonly showBlockTokens?: boolean
   readonly signal?: AbortSignal
   readonly generateTimeoutMs?: number
+  /** 可选：调用方已计算的 active / currentSummary / group，避免重复渲染与选组。 */
+  readonly precomputed?: {
+    readonly active: readonly Block[]
+    readonly currentSummary: string
+    readonly group: MergeGroup
+  }
 }
 
 export interface DistillOnceResult {
@@ -220,10 +225,8 @@ export async function distillOnce(input: DistillOnceInput): Promise<DistillOnceR
     showTimeline: input.showTimeline === true,
     showBlockTokens: input.showBlockTokens === true,
   }
-  /** 输入：摘要文本；输出：估算 token。 */
-  const summaryTokens = (text: string): number => priceText(text)
-  const active = activeBlocks(input.state.blocks, input.pending)
-  const currentSummary = renderAll(input.state.blocks, input.pending, renderOptions)
+  const active = input.precomputed?.active ?? activeBlocks(input.state.blocks, input.pending)
+  const currentSummary = input.precomputed?.currentSummary ?? renderAll(input.state.blocks, input.pending, renderOptions)
   /** 输入：可选错误原因；输出：未合并的结果。预期：所有「状态没变」分支共用同一形状。 */
   const unchanged = (error?: string): DistillOnceResult => ({
     blocks: input.state.blocks,
@@ -233,14 +236,13 @@ export async function distillOnce(input: DistillOnceInput): Promise<DistillOnceR
     ...(error === undefined ? {} : { error }),
   })
   // 预算内不动：合并只由「摘要撑爆预算」触发，不做整理性合并。
-  if (summaryTokens(currentSummary) <= input.budgetTokens) return unchanged()
-  const group = pickMergeGroup(active, input.recentT1Blocks)
+  if (priceText(currentSummary) <= input.budgetTokens) return unchanged()
+  const group = input.precomputed?.group ?? pickMergeGroup(active, input.recentT1Blocks)
   if (group === undefined) return unchanged()
 
   const candidates = groupCandidates(group)
   const choices: SummaryChoiceCandidate[] = candidates.map((candidate) => ({
     index: candidate.index,
-    description: `merge first ${candidate.index.toString()} block(s): ${candidate.blocks.map((block) => block.id).join(" + ")}`,
     sourceChars: candidate.sourceChars,
     tier: candidate.tier,
   }))
@@ -249,7 +251,6 @@ export async function distillOnce(input: DistillOnceInput): Promise<DistillOnceR
     ...(input.signal === undefined ? {} : { signal: input.signal }),
     ...(input.generateTimeoutMs === undefined ? {} : { timeoutMs: input.generateTimeoutMs }),
   })
-  let failure = "distill summary failed"
   const promptOptions = {
     ...(input.summaryBlockChars === undefined ? {} : { maxChars: input.summaryBlockChars }),
     ...(input.summaryTotalChars === undefined ? {} : { totalChars: input.summaryTotalChars }),
@@ -266,27 +267,11 @@ export async function distillOnce(input: DistillOnceInput): Promise<DistillOnceR
     generate: generator,
     ...(input.summaryBlockChars === undefined ? {} : { maxChars: input.summaryBlockChars }),
     format: input.summaryFormat ?? "json",
-    onFailure: (reason) => {
-      failure = `distill summary failed: ${reason}`
-    },
   })
-  if (picked === undefined) {
-    return unchanged(failure)
-  }
 
   const chosen = candidates[picked.candidate.index - 1]
   if (chosen === undefined) {
     return unchanged("model picked an unknown candidate")
-  }
-
-  const validation = validateSummary(
-    picked.summary,
-    chosen.sourceChars,
-    minSummaryChars(chosen.tier),
-    input.summaryBlockChars,
-  )
-  if (!validation.ok) {
-    return unchanged(validation.message)
   }
 
   const first = chosen.blocks[0]
@@ -318,7 +303,7 @@ export async function distillOnce(input: DistillOnceInput): Promise<DistillOnceR
   }
   const summary = renderAll(working, merged, renderOptions)
   // 预算只按 token 判断：窗口百分比是 token 口径，字符长度不能拿来和它比。
-  const stillOver = summaryTokens(summary) > input.budgetTokens
+  const stillOver = priceText(summary) > input.budgetTokens
   const distillRounds = (input.distillRounds ?? 0) + 1
   // 连环合并要能收敛：还超预算、还有块、且没到本次 T1 的轮数上限才继续。
   const nextPhase: CompactionPhase | undefined =

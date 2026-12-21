@@ -6,11 +6,11 @@ import { formatTokens } from "../../shared/format.ts"
 import { effectiveWindow } from "../../shared/model-summary.ts"
 import { localeArgument, resolveForModel, type Settings } from "../../shared/settings.ts"
 import { scaleCategories } from "../../shared/stats.ts"
-import { FALLBACK_ERROR, FALLBACK_SUCCESS, FALLBACK_WARNING, mix, toHex, toRgb } from "../chart/color.ts"
+import { hitRateColor } from "../chart/cache-chart.ts"
+import { SectionHeader } from "../settings/ui-kit-primitives.tsx"
 import type { UpdateSettings } from "../types.ts"
 import { CacheSection } from "./cache.tsx"
 import { usePanelData } from "./data-scoped.ts"
-import { ModelPanel as ModelSection } from "./model.tsx"
 import { SummarySection } from "./summaries.tsx"
 
 /**
@@ -19,12 +19,11 @@ import { SummarySection } from "./summaries.tsx"
  * 预期：每个百分比都有独立颜色；主题色不可解析时回退到内置色。
  */
 function occupancyColor(pct: number, theme: Context["theme"]): string {
-  const green = toRgb(theme.text.feedback.success.base) ?? FALLBACK_SUCCESS
-  const yellow = toRgb(theme.text.feedback.warning.base) ?? FALLBACK_WARNING
-  const red = toRgb(theme.text.feedback.error.base) ?? FALLBACK_ERROR
-  const ratio = Math.min(1, Math.max(0, pct / 100))
-  if (ratio <= 0.5) return toHex(mix(green, yellow, ratio * 2))
-  return toHex(mix(yellow, red, (ratio - 0.5) * 2))
+  return hitRateColor(100 - pct, {
+    error: theme.text.feedback.error.base,
+    warning: theme.text.feedback.warning.base,
+    success: theme.text.feedback.success.base,
+  })
 }
 
 /**
@@ -139,19 +138,19 @@ export function Panel(props: {
   return (
     <Show when={props.settings.enabled}>
       <box width="100%" flexDirection="column">
-        <box flexDirection="row" height={1} onMouseDown={toggleExpanded}>
-          <box flexDirection="row" gap={1}>
-            <text fg={theme.text.base}>{props.settings.expanded ? "▼" : "▶"}</text>
-            <text fg={theme.text.base}>
-              <b>{copy().title}</b>
-            </text>
+        <SectionHeader
+          theme={theme}
+          title={copy().title}
+          expanded={props.settings.expanded}
+          onToggle={toggleExpanded}
+          suffix={
             <Show when={scoped().contextLimit !== "auto" && percent() !== undefined}>
               <text fg={occupancyColor(percent() ?? 0, theme)}>
                 {`(${(percent() ?? 0).toString()}%)`}
               </text>
             </Show>
-          </box>
-        </box>
+          }
+        />
         <Show when={props.settings.expanded}>
           <box flexDirection="column" width="100%" paddingLeft={2}>
             <For each={rows()}>
@@ -204,15 +203,6 @@ function usePanelSection(
     scope,
   })
   return { theme, copy, data }
-}
-
-/** 输入：TUI 上下文 + 设置；输出：当前模型设置分区。预期：独立 slot，常驻两行，不折叠。 */
-export function ModelPanel(props: PanelSectionProps) {
-  return (
-    <Show when={props.settings.enabled}>
-      <ModelSection {...props} />
-    </Show>
-  )
 }
 
 /** 输入：TUI 上下文 + 设置；输出：缓存记录分区。预期：独立 slot，空行交给宿主 gap。 */

@@ -97,7 +97,7 @@ export function shouldPublish(previous: ContextStats | undefined, next: ContextS
   return CATEGORY_KEYS.some((key) => Math.abs(next[key] - previous[key]) >= PUBLISH_MIN_DELTA)
 }
 
-export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue }
+type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue }
 
 /**
  * 输入：已有 metadata + 本次统计。
@@ -168,32 +168,18 @@ export function scaleTokenCategories(
     sum += value
     remainders.push({ key, rem: Number.isFinite(exact) ? exact - value : 0, index })
   })
-  let diff = goal - sum
+  const diff = goal - sum
   if (diff > 0) {
     remainders.sort((a, b) => b.rem - a.rem || a.index - b.index)
     for (let i = 0; i < diff; i += 1) {
       const target = remainders[i % remainders.length]
       if (target !== undefined) rounded[target.key] += 1
     }
-  } else if (diff < 0) {
-    remainders.sort((a, b) => a.rem - b.rem || a.index - b.index)
-    while (diff < 0) {
-      let reduced = false
-      for (const entry of remainders) {
-        if (rounded[entry.key] > 0) {
-          rounded[entry.key] -= 1
-          diff += 1
-          reduced = true
-          if (diff === 0) break
-        }
-      }
-      if (!reduced) break
-    }
   }
   return rounded
 }
 
-export interface ScaledCategory {
+interface ScaledCategory {
   readonly key: CategoryKey
   readonly value: number
   readonly pct: number

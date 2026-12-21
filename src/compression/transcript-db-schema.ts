@@ -4,8 +4,15 @@
 
 import { existsSync, renameSync } from "node:fs"
 
-import { sqliteErrorText } from "../shared/error-text.ts"
 import { openSqlite, type SqliteDatabase } from "./sqlite-adapter.ts"
+
+function sqliteErrorText(error: unknown): string {
+  if (error instanceof Error) {
+    const code = (error as { code?: unknown }).code
+    return `${typeof code === "string" ? code : ""} ${error.message}`.toUpperCase()
+  }
+  return String(error).toUpperCase()
+}
 
 export function isCorruptSqliteError(error: unknown): boolean {
   const text = sqliteErrorText(error)
@@ -156,7 +163,8 @@ function initSchema(db: SqliteDatabase): void {
         INSERT INTO transcript_fts(transcript_fts, rowid, plain_text) VALUES ('delete', old.id, old.plain_text);
       END;
 
-      CREATE TRIGGER IF NOT EXISTS transcript_messages_au AFTER UPDATE ON transcript_messages BEGIN
+      DROP TRIGGER IF EXISTS transcript_messages_au;
+      CREATE TRIGGER transcript_messages_au AFTER UPDATE OF plain_text ON transcript_messages BEGIN
         INSERT INTO transcript_fts(transcript_fts, rowid, plain_text) VALUES ('delete', old.id, old.plain_text);
         INSERT INTO transcript_fts(rowid, plain_text) VALUES (new.id, new.plain_text);
       END;
@@ -261,10 +269,11 @@ export function prepareStatements(db: SqliteDatabase) {
     "UPDATE transcript_messages SET search_tokens = ? WHERE id = ?",
   )
 
-  // 向量存取与增量补建
+  // 向量存取与增量补建（仅当目标消息仍存在时才写入，防止会话在回填期间被删后产生孤儿向量）
   const upsertVector = db.prepare(`
     INSERT INTO transcript_vectors (msg_id, session_id, model_id, vec_1bit, vec_int8)
-    VALUES (?, ?, ?, ?, ?)
+    SELECT ?, ?, ?, ?, ?
+    WHERE EXISTS (SELECT 1 FROM transcript_messages WHERE id = ?)
     ON CONFLICT(msg_id) DO UPDATE SET
       session_id = excluded.session_id,
       model_id = excluded.model_id,
@@ -281,7 +290,7 @@ export function prepareStatements(db: SqliteDatabase) {
     SELECT m.id, m.session_id, m.plain_text
     FROM transcript_messages m
     LEFT JOIN transcript_vectors v ON v.msg_id = m.id AND v.model_id = ?
-    WHERE v.msg_id IS NULL AND m.plain_text != ''
+    WHERE v.msg_id IS NULL AND m.plain_text != '' AND (? IS NULL OR m.id < ?)
     ORDER BY m.id DESC
     LIMIT ?
   `)
@@ -301,86 +310,60 @@ export function prepareStatements(db: SqliteDatabase) {
   `)
 
   // 先用 MATERIALIZED CTE 截取目标页 rowid，仅对最终返回的 LIMIT 条记录计算 snippet()（避免全命中集高亮）。
-  const prepareFtsSearch = (byBlock: boolean, byRelevance: boolean) => {
-    if (!db.supportsFts5Trigram) return undefined
-    const blockFilter = byBlock ? " AND m.block_id = ?" : ""
-    if (byRelevance) {
-      return db.prepare(`
+  const prepareIfTrigram = (sql: () => string) => (db.supportsFts5Trigram ? db.prepare(sql()) : undefined)
+
+  const prepareFtsSearch = (byBlock: boolean, byRelevance: boolean) =>
+    prepareIfTrigram(() => {
+      const blockFilter = byBlock ? " AND m.block_id = ?" : ""
+      const cteScore = byRelevance ? ", bm25(transcript_fts) AS score" : ""
+      const order = byRelevance ? "score ASC, m.id DESC" : "m.id DESC"
+      const outScore = byRelevance ? "top.score" : "bm25(transcript_fts)"
+      return `
         WITH top AS MATERIALIZED (
-          SELECT m.id AS rid, bm25(transcript_fts) AS score
+          SELECT m.id AS rid${cteScore}
           FROM transcript_fts
           JOIN transcript_messages m ON m.id = transcript_fts.rowid
           WHERE transcript_fts MATCH ? AND m.session_id = ?${blockFilter}
-          ORDER BY score ASC, m.id DESC
+          ORDER BY ${order}
           LIMIT ? OFFSET ?
         )
         SELECT m.id, m.session_id, m.block_id, m.msg_index, m.msg_id, m.role,
                snippet(transcript_fts, 0, '[', ']', '…', 24) AS snippet,
-               top.score AS score
+               ${outScore} AS score
         FROM top
         JOIN transcript_messages m ON m.id = top.rid
         JOIN transcript_fts ON transcript_fts.rowid = top.rid
         WHERE transcript_fts MATCH ?
-        ORDER BY top.score ASC, m.id DESC
-      `)
-    }
-    return db.prepare(`
-      WITH top AS MATERIALIZED (
-        SELECT m.id AS rid
-        FROM transcript_fts
-        JOIN transcript_messages m ON m.id = transcript_fts.rowid
-        WHERE transcript_fts MATCH ? AND m.session_id = ?${blockFilter}
-        ORDER BY m.id DESC
-        LIMIT ? OFFSET ?
-      )
-      SELECT m.id, m.session_id, m.block_id, m.msg_index, m.msg_id, m.role,
-             snippet(transcript_fts, 0, '[', ']', '…', 24) AS snippet,
-             bm25(transcript_fts) AS score
-      FROM top
-      JOIN transcript_messages m ON m.id = top.rid
-      JOIN transcript_fts ON transcript_fts.rowid = top.rid
-      WHERE transcript_fts MATCH ?
-      ORDER BY m.id DESC
-    `)
-  }
-
-  const prepareFtsCount = (byBlock: boolean) => {
-    if (!db.supportsFts5Trigram) return undefined
-    const blockFilter = byBlock ? " AND m.block_id = ?" : ""
-    return db.prepare(`
-      SELECT COUNT(*) AS cnt
-      FROM transcript_fts
-      JOIN transcript_messages m ON m.id = transcript_fts.rowid
-      WHERE transcript_fts MATCH ? AND m.session_id = ?${blockFilter}
-    `)
-  }
+        ORDER BY ${order}
+      `
+    })
 
   // 分词 FTS5（支持 2 字中文与 camelCase/snake_case 代码子词 BM25）
-  const prepareTokensSearch = (byBlock: boolean, byRelevance: boolean) => {
-    if (!db.supportsFts5Trigram) return undefined
-    const blockFilter = byBlock ? " AND m.block_id = ?" : ""
-    const orderClause = byRelevance ? "ORDER BY score ASC, m.id DESC" : "ORDER BY m.id DESC"
-    return db.prepare(`
-      SELECT m.id, m.session_id, m.block_id, m.msg_index, m.msg_id, m.role, m.plain_text, m.search_tokens,
-             bm25(transcript_tokens_fts) AS score
-      FROM transcript_tokens_fts
-      JOIN transcript_messages m ON m.id = transcript_tokens_fts.rowid
-      WHERE transcript_tokens_fts MATCH ? AND m.session_id = ?${blockFilter}
-      ${orderClause}
-      LIMIT ? OFFSET ?
-    `)
-  }
+  const prepareTokensSearch = (byBlock: boolean, byRelevance: boolean) =>
+    prepareIfTrigram(() => {
+      const blockFilter = byBlock ? " AND m.block_id = ?" : ""
+      const orderClause = byRelevance ? "ORDER BY score ASC, m.id DESC" : "ORDER BY m.id DESC"
+      return `
+        SELECT m.id, m.session_id, m.block_id, m.msg_index, m.msg_id, m.role, m.plain_text, m.search_tokens,
+               bm25(transcript_tokens_fts) AS score
+        FROM transcript_tokens_fts
+        JOIN transcript_messages m ON m.id = transcript_tokens_fts.rowid
+        WHERE transcript_tokens_fts MATCH ? AND m.session_id = ?${blockFilter}
+        ${orderClause}
+        LIMIT ? OFFSET ?
+      `
+    })
 
-  const prepareTokensCount = (byBlock: boolean) => {
-    if (!db.supportsFts5Trigram) return undefined
-    const blockFilter = byBlock ? " AND m.block_id = ?" : ""
-    return db.prepare(`
+  const prepareMatchCount = (table: "transcript_fts" | "transcript_tokens_fts", byBlock: boolean) =>
+    prepareIfTrigram(() => `
       SELECT COUNT(*) AS cnt
-      FROM transcript_tokens_fts
-      JOIN transcript_messages m ON m.id = transcript_tokens_fts.rowid
-      WHERE transcript_tokens_fts MATCH ? AND m.session_id = ?${blockFilter}
+      FROM ${table}
+      JOIN transcript_messages m ON m.id = ${table}.rowid
+      WHERE ${table} MATCH ? AND m.session_id = ?${byBlock ? " AND m.block_id = ?" : ""}
     `)
-  }
+
+  const prepareFtsCount = (byBlock: boolean) => prepareMatchCount("transcript_fts", byBlock)
+  const prepareTokensCount = (byBlock: boolean) => prepareMatchCount("transcript_tokens_fts", byBlock)
 
   return {
     upsertBlock,

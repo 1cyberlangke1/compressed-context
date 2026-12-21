@@ -3,8 +3,6 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import {
   forgetSessionSnapshot,
-  ownedSession,
-  peekSessionSnapshot,
   readSessionSnapshot,
   rememberSessionSnapshot,
 } from "../src/compression/session-ownership.ts"
@@ -44,54 +42,6 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-describe("ownedSession", () => {
-  it("同一实例重复判断只查询一次宿主", async () => {
-    const { ctx, gets } = harness("/repo/a")
-
-    expect(await ownedSession(ctx, "ses_a")).toBe(true)
-    expect(await ownedSession(ctx, "ses_a")).toBe(true)
-
-    expect(gets()).toBe(1)
-  })
-
-  it("location 不同的会话判为不属于，并且不会被反复查询", async () => {
-    const { ctx, gets } = harness("/repo/a", { location: { directory: "/repo/b" } })
-
-    expect(await ownedSession(ctx, "ses_a")).toBe(false)
-    expect(await ownedSession(ctx, "ses_a")).toBe(false)
-
-    expect(gets()).toBe(1)
-  })
-
-  it("查不到会话时 fail-closed", async () => {
-    const { ctx, setSession } = harness("/repo/a")
-    setSession(undefined)
-    expect(await ownedSession(ctx, "ses_a")).toBe(false)
-  })
-
-  it("forgetSessionSnapshot 后重新查询宿主", async () => {
-    const { ctx, gets, setSession } = harness("/repo/a")
-    expect(await ownedSession(ctx, "ses_a")).toBe(true)
-
-    setSession({ location: { directory: "/repo/b" } })
-    forgetSessionSnapshot(ctx, "ses_a")
-
-    expect(await ownedSession(ctx, "ses_a")).toBe(false)
-    expect(gets()).toBe(2)
-  })
-
-  it("快照只对所属实例生效，另一个实例各自查询", async () => {
-    const first = harness("/repo/a")
-    const second = harness("/repo/a")
-
-    expect(await ownedSession(first.ctx, "ses_a")).toBe(true)
-    expect(await ownedSession(second.ctx, "ses_a")).toBe(true)
-
-    expect(first.gets()).toBe(1)
-    expect(second.gets()).toBe(1)
-  })
-})
-
 describe("readSessionSnapshot", () => {
   it("TTL 内复用快照，过期后重新查询", async () => {
     vi.useFakeTimers()
@@ -125,20 +75,21 @@ describe("readSessionSnapshot", () => {
 
     forgetSessionSnapshot(failing, "ses_a")
     expect(await readSessionSnapshot(failing, "ses_a", 0)).toBeUndefined()
-    expect(peekSessionSnapshot(failing, "ses_a")).toBeUndefined()
   })
 })
 
-describe("rememberSessionSnapshot / peekSessionSnapshot", () => {
-  it("写入后可直接读取，forget 后消失", () => {
-    const { ctx } = harness("/repo/a")
+describe("rememberSessionSnapshot", () => {
+  it("写入后在 TTL 内命中缓存，forget 后重新查询宿主", async () => {
+    const { ctx, gets } = harness("/repo/a")
     const session = { location: { directory: "/repo/a" } } as unknown as Parameters<
       typeof rememberSessionSnapshot
     >[2]
     rememberSessionSnapshot(ctx, "ses_a", session)
 
-    expect(peekSessionSnapshot(ctx, "ses_a")).toBe(session)
+    expect(await readSessionSnapshot(ctx, "ses_a", Number.POSITIVE_INFINITY)).toBe(session)
+    expect(gets()).toBe(0)
     forgetSessionSnapshot(ctx, "ses_a")
-    expect(peekSessionSnapshot(ctx, "ses_a")).toBeUndefined()
+    expect(await readSessionSnapshot(ctx, "ses_a", Number.POSITIVE_INFINITY)).toBeDefined()
+    expect(gets()).toBe(1)
   })
 })

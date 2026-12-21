@@ -7,12 +7,13 @@
  */
 
 import type { Context } from "@opencode/plugin/tui/context"
-import type { JSX } from "solid-js"
+import { Show, type JSX } from "solid-js"
 
 import type { Settings } from "../shared/settings.ts"
 import { DropsCommand } from "./drops-command.tsx"
 import { DropsSection } from "./panel/drops.tsx"
-import { CachePanel, ModelPanel, Panel, SummaryPanel } from "./panel/panels.tsx"
+import { ModelPanel } from "./panel/model.tsx"
+import { CachePanel, Panel, SummaryPanel } from "./panel/panels.tsx"
 import { CompactionProgressPanel, GroupedProgressPanel, MigrationProgressPanel } from "./panel/progress-panels.tsx"
 import { SettingsCommand } from "./settings.tsx"
 import { registerSidebarItem, SIDEBAR_PRIORITY } from "./sidebar-hub.tsx"
@@ -111,13 +112,14 @@ const TUI_SLOTS: readonly TuiSlotDefinition[] = [
     name: "model-panel",
     append: "sidebar.content",
     priority: SIDEBAR_PRIORITY.MODEL,
-    render: ({ context, sessionID, settings, updateSettings }: SidebarSlotInput) => (
-      <ModelPanel
-        context={context}
-        sessionID={sessionID}
-        settings={settings}
-        updateSettings={updateSettings}
-      />
+    render: ({ context, sessionID, settings }: SidebarSlotInput) => (
+      <Show when={settings.enabled}>
+        <ModelPanel
+          context={context}
+          sessionID={sessionID}
+          settings={settings}
+        />
+      </Show>
     ),
   }),
   defineTuiSlot({

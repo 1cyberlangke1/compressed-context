@@ -106,11 +106,6 @@ export async function recordCacheHistoryUsage(
           const bodiesMap = new Map<string, CacheDropBodies>([[drop.messageID, dropBodies]])
           await writeSplitDrops(ctx.storage, sessionID, nextDrops, previousIDs, bodiesMap)
         }
-        if (samplesChanged) {
-          stashSamples(ctx.storage, sessionID, samples)
-        }
-        scheduleLegacyMigration(ctx.storage, sessionID, maxDrops)
-        return
       }
 
       if (samplesChanged) {

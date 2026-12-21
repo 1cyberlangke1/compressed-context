@@ -202,10 +202,6 @@ export interface Messages {
     readonly modelScopeTitle: string
     readonly modelScopeExact: (label: string) => string
     readonly modelScopeAll: (id: string, providers: number) => string
-    readonly overrideInherited: (value: string) => string
-    readonly overrideSet: (value: string) => string
-    readonly overrideResetAll: string
-    readonly overrideDelete: string
     readonly modelConfigured: string
     readonly decompressInlineMax: string
     readonly decompressTempCap: string

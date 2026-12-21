@@ -38,8 +38,6 @@ export interface MergeBlockSummary {
 export interface SummaryChoiceCandidate {
   /** 1 开始的选择编号。 */
   readonly index: number
-  /** 候选描述，例如 `b1 T2 "title" — goal + b2 ... → T3`。 */
-  readonly description: string
   /** 这对块的完整 transcript 字符数，用于校验摘要确实更小。 */
   readonly sourceChars: number
   readonly tier: Tier

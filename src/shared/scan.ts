@@ -26,7 +26,7 @@ export async function forEachScannedEntry(
       ...(after === undefined ? {} : { after }),
     })
     for (const entry of page.entries) await visit(entry)
-    if (page.next === undefined) return
+    if (page.next === undefined || page.next === after) return
     after = page.next
   }
 }

@@ -8,23 +8,7 @@ import type { SummaryBlock } from "../src/shared/blocks.ts"
 import type { CacheSample } from "../src/shared/cache.ts"
 import { DEFAULT_SETTINGS, type Settings } from "../src/shared/settings.ts"
 import { CachePanel, Panel, SummaryPanel } from "../src/tui/panel/panels.tsx"
-
-/** 输入：无；输出：Panel 需要的最小主题。 */
-function fakeTheme(): Context["theme"] {
-  return {
-    text: {
-      base: "#ffffff",
-      muted: "#888888",
-      feedback: {
-        success: { base: "#00ff00" },
-        warning: { base: "#ffff00" },
-        error: { base: "#ff0000" },
-        info: { base: "#00aaff" },
-      },
-    },
-    background: { raised: { high: "#222222" } },
-  } as unknown as Context["theme"]
-}
+import { fakeTheme } from "./helpers.ts"
 
 /** 输入：最后一条输入的 token；输出：10 条带 usage 的 assistant 消息。 */
 function fakeMessages(input = 100) {
@@ -363,9 +347,7 @@ describe("Panel", () => {
     app.renderer.start()
     try {
       await app.waitForFrame((value) => value.includes("缓存记录"))
-      for (let attempt = 0; attempt < 100 && rpcCalls.length < 2; attempt += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 10))
-      }
+      await app.waitFor(() => rpcCalls.length >= 2)
       expect(rpcCalls.map((call) => call.method).sort()).toContain("blocksGet")
       expect(rpcCalls.map((call) => call.method).sort()).toContain("cacheHistoryGet")
       for (const call of rpcCalls) {

@@ -19,7 +19,6 @@ import type { StepTokens } from "./cache.ts"
 interface UsageAcc {
   totalInput?: number
   plainInput?: number
-  hasCacheHint: boolean
   output: number
   read: number
   write: number
@@ -90,7 +89,6 @@ function classifyInto(record: Record<string, unknown>, acc: UsageAcc): void {
     const input = totalInput ?? plainInput
     if (input !== undefined) acc.totalInput = Math.max(acc.totalInput ?? 0, input)
   }
-  acc.hasCacheHint = acc.hasCacheHint || hasCacheHint
   acc.output = Math.max(acc.output, output)
   acc.read = Math.max(acc.read, read)
   acc.write = Math.max(acc.write, write)
@@ -161,7 +159,7 @@ function rootsOf(text: string): readonly unknown[] {
 
 /** 输入：原始响应文本；输出：这次请求的 usage；解析不到返回 undefined。 */
 export function usageFromWireBody(text: string): StepTokens | undefined {
-  const acc: UsageAcc = { hasCacheHint: false, output: 0, read: 0, write: 0 }
+  const acc: UsageAcc = { output: 0, read: 0, write: 0 }
   walkRoots(rootsOf(text), acc)
   const fromTotal = Math.max(0, (acc.totalInput ?? 0) - acc.read - acc.write)
   const input = Math.max(fromTotal, acc.plainInput ?? 0)

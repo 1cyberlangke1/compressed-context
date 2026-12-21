@@ -11,9 +11,6 @@
  *   - 删除会话时级联清理消息、索引、向量与增量 vacuum，防止磁盘无限增长。
  */
 
-import { homedir, tmpdir } from "node:os"
-import { join } from "node:path"
-
 import { getBounded, setBounded } from "../shared/bounded.ts"
 import { isSessionDeleted } from "./deleted-sessions.ts"
 import { withGroupProgress } from "./progress.ts"
@@ -25,6 +22,7 @@ import {
   type RankedCandidate,
 } from "./search-tokenize.ts"
 import type { BlinkStaticModel } from "./semantic-engine.ts"
+import { resolveDataPath } from "./semantic-model-download.ts"
 import type { SqliteDatabase } from "./sqlite-adapter.ts"
 import type { Block } from "./state.ts"
 import type { MessageLike } from "./select.ts"
@@ -51,9 +49,14 @@ import {
 } from "./transcript-db-schema.ts"
 import { toStoredMessage, type StoredMessage } from "./transcript-format.ts"
 
-export { extractMessagePlainText, type TranscriptSearchHit }
+export { extractMessagePlainText }
 
-export interface VectorUpsertRow {
+/** 将 TypedArray 零拷贝视作 Uint8Array BLOB 视图，供 SQLite 读写复用。 */
+export function toByteView(arr: ArrayBufferView): Uint8Array {
+  return new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength)
+}
+
+interface VectorUpsertRow {
   readonly msgId: number
   readonly sessionID: string
   readonly modelId: string
@@ -61,10 +64,25 @@ export interface VectorUpsertRow {
   readonly vecInt8: Uint8Array
 }
 
-export interface UnindexedMessageRow {
+interface UnindexedMessageRow {
   readonly id: number
   readonly sessionID: string
   readonly plainText: string
+}
+
+interface TranscriptMessageRow {
+  readonly id: number
+  readonly session_id: string
+  readonly block_id: string
+  readonly msg_index: number
+  readonly msg_id: string | null
+  readonly role: string
+  readonly plain_text: string
+}
+
+interface TokenFtsRow extends TranscriptMessageRow {
+  readonly search_tokens: string
+  readonly score: number
 }
 
 /** 独立搜索库接口。 */
@@ -122,7 +140,7 @@ export interface TranscriptSearchDb {
   /** 统计指定模型尚未建立向量的消息条数。 */
   countUnindexedVectors(modelId: string): number
   /** 按最新优先读取一批尚未建立向量的消息。 */
-  listUnindexedVectors(modelId: string, limit: number): readonly UnindexedMessageRow[]
+  listUnindexedVectors(modelId: string, limit: number, beforeId?: number): readonly UnindexedMessageRow[]
   /** 批量写入或更新消息的 1-bit + int8 向量。 */
   upsertVectors(rows: readonly VectorUpsertRow[]): void
   /** 清空进程内 1-bit 向量粗排缓存（关闭语义开关时同步释放内存）。 */
@@ -208,20 +226,11 @@ export async function openTranscriptSearchDb(dbPath: string): Promise<Transcript
     throw error
   }
   const onFatalError = (error: unknown): void => {
-    if (isFatalSqliteError(error)) {
-      void resetSharedTranscriptDbIfMatches(dbPath)
+    if (isFatalSqliteError(error) && sharedDbPath === dbPath) {
+      void closeSharedTranscriptDb()
     }
   }
 
-  return buildTranscriptDbFacade(db, dbPath, statements, onFatalError)
-}
-
-function buildTranscriptDbFacade(
-  db: SqliteDatabase,
-  _dbPath: string,
-  stmts: ReturnType<typeof prepareStatements>,
-  onFatalError: (error: unknown) => void,
-): TranscriptSearchDb {
   const {
     upsertBlock,
     deleteBlockMessages,
@@ -252,7 +261,7 @@ function buildTranscriptDbFacade(
     searchTokensBlockRel,
     countTokensSession,
     countTokensBlock,
-  } = stmts
+  } = statements
 
   interface Packed1BitCache {
     readonly ids: Int32Array
@@ -334,6 +343,15 @@ function buildTranscriptDbFacade(
     }
   }
 
+  const prepareTokenFts = (
+    query: string,
+    stmt: ReturnType<SqliteDatabase["prepare"]> | undefined,
+  ): { readonly expr: string; readonly stmt: ReturnType<SqliteDatabase["prepare"]> } | undefined => {
+    const tokenQuery = buildUniqueTokenFtsQuery(query)
+    if (tokenQuery === undefined || stmt === undefined) return undefined
+    return { expr: tokenQuery.expr, stmt }
+  }
+
   const queryTokenFts = (
     sessionID: string,
     query: string,
@@ -341,18 +359,7 @@ function buildTranscriptDbFacade(
     limit: number,
     offset: number,
     sort: "newest" | "relevance",
-  ): readonly {
-    readonly id: number
-    readonly session_id: string
-    readonly block_id: string
-    readonly msg_index: number
-    readonly msg_id: string | null
-    readonly role: string
-    readonly plain_text: string
-    readonly search_tokens: string
-    readonly score: number
-  }[] => {
-    const tokenQuery = buildUniqueTokenFtsQuery(query)
+  ): readonly TokenFtsRow[] => {
     const stmt =
       blockKey !== undefined
         ? sort === "relevance"
@@ -361,48 +368,29 @@ function buildTranscriptDbFacade(
         : sort === "relevance"
           ? searchTokensSessionRel
           : searchTokensSessionNewest
-    if (tokenQuery === undefined || stmt === undefined) return []
+    const tokenReq = prepareTokenFts(query, stmt)
+    if (tokenReq === undefined) return []
     try {
-      const rows = (
+      return (
         blockKey !== undefined
-          ? stmt.all(tokenQuery.expr, sessionID, blockKey, limit, offset)
-          : stmt.all(tokenQuery.expr, sessionID, limit, offset)
-      ) as unknown as readonly {
-        readonly id: number
-        readonly session_id: string
-        readonly block_id: string
-        readonly msg_index: number
-        readonly msg_id: string | null
-        readonly role: string
-        readonly plain_text: string
-        readonly search_tokens: string
-        readonly score: number
-      }[]
-      return rows
+          ? tokenReq.stmt.all(tokenReq.expr, sessionID, blockKey, limit, offset)
+          : tokenReq.stmt.all(tokenReq.expr, sessionID, limit, offset)
+      ) as unknown as readonly TokenFtsRow[]
     } catch (error) {
       onFatalError(error)
       return []
     }
   }
 
-  const countTokenFts = (
+  const prepareLikeQuery = (
     sessionID: string,
-    query: string,
+    terms: readonly string[],
     blockKey: string | undefined,
-  ): number => {
-    const tokenQuery = buildUniqueTokenFtsQuery(query)
-    const stmt = blockKey !== undefined ? countTokensBlock : countTokensSession
-    if (tokenQuery === undefined || stmt === undefined) return 0
-    try {
-      const row =
-        blockKey !== undefined
-          ? stmt.get(tokenQuery.expr, sessionID, blockKey)
-          : stmt.get(tokenQuery.expr, sessionID)
-      const cnt = row?.["cnt"]
-      return typeof cnt === "number" ? cnt : 0
-    } catch (error) {
-      onFatalError(error)
-      return 0
+  ): { readonly where: string; readonly params: unknown[] } => {
+    const patterns = terms.map((term) => escapeLikePattern(term))
+    return {
+      where: buildLikeClauses(terms, blockKey).join(" AND "),
+      params: blockKey !== undefined ? [sessionID, blockKey, ...patterns] : [sessionID, ...patterns],
     }
   }
 
@@ -448,6 +436,13 @@ function buildTranscriptDbFacade(
             ),
           )
         }
+        if (offset > 0) {
+          const countRow =
+            blockKey !== undefined
+              ? countFtsBlock?.get(matchExpr, sessionID, blockKey)
+              : countFtsSession?.get(matchExpr, sessionID)
+          if (typeof countRow?.["cnt"] === "number" && countRow["cnt"] > 0) return []
+        }
       } catch (error) {
         onFatalError(error)
       }
@@ -460,30 +455,32 @@ function buildTranscriptDbFacade(
         toSearchHit(row, buildSnippet(row.plain_text, terms), typeof row.score === "number" ? row.score : 0),
       )
     }
+    if (offset > 0) {
+      const tokenCountReq = prepareTokenFts(query, blockKey !== undefined ? countTokensBlock : countTokensSession)
+      if (tokenCountReq !== undefined) {
+        try {
+          const countRow =
+            blockKey !== undefined
+              ? tokenCountReq.stmt.get(tokenCountReq.expr, sessionID, blockKey)
+              : tokenCountReq.stmt.get(tokenCountReq.expr, sessionID)
+          if (typeof countRow?.["cnt"] === "number" && countRow["cnt"] > 0) return []
+        } catch (error) {
+          onFatalError(error)
+        }
+      }
+    }
 
     // 3. 最终回退 LIKE（兼容纯符号片段或极端短串）
     try {
-      const clauses = buildLikeClauses(terms, blockKey)
+      const like = prepareLikeQuery(sessionID, terms, blockKey)
       const stmt = getCachedStmt(`
         SELECT session_id, block_id, msg_index, msg_id, role, plain_text
         FROM transcript_messages
-        WHERE ${clauses.join(" AND ")}
+        WHERE ${like.where}
         ORDER BY id DESC
         LIMIT ? OFFSET ?
       `)
-      const patterns = terms.map((term) => escapeLikePattern(term))
-      const params: unknown[] =
-        blockKey !== undefined
-          ? [sessionID, blockKey, ...patterns, limit, offset]
-          : [sessionID, ...patterns, limit, offset]
-      const rows = stmt.all(...params) as unknown as readonly {
-        readonly session_id: string
-        readonly block_id: string
-        readonly msg_index: number
-        readonly msg_id: string | null
-        readonly role: string
-        readonly plain_text: string
-      }[]
+      const rows = stmt.all(...like.params, limit, offset) as unknown as readonly Omit<TranscriptMessageRow, "id">[]
       return rows.map((row) => toSearchHit(row, buildSnippet(row.plain_text, terms), 0))
     } catch (error) {
       onFatalError(error)
@@ -513,18 +510,27 @@ function buildTranscriptDbFacade(
         onFatalError(error)
       }
     }
-    const tokenCnt = countTokenFts(sessionID, query, blockKey)
-    if (tokenCnt > 0) return tokenCnt
+    const tokenReq = prepareTokenFts(query, blockKey !== undefined ? countTokensBlock : countTokensSession)
+    if (tokenReq !== undefined) {
+      try {
+        const row =
+          blockKey !== undefined
+            ? tokenReq.stmt.get(tokenReq.expr, sessionID, blockKey)
+            : tokenReq.stmt.get(tokenReq.expr, sessionID)
+        const cnt = row?.["cnt"]
+        if (typeof cnt === "number" && cnt > 0) return cnt
+      } catch (error) {
+        onFatalError(error)
+      }
+    }
     try {
-      const clauses = buildLikeClauses(terms, blockKey)
+      const like = prepareLikeQuery(sessionID, terms, blockKey)
       const stmt = getCachedStmt(`
         SELECT COUNT(*) AS cnt
         FROM transcript_messages
-        WHERE ${clauses.join(" AND ")}
+        WHERE ${like.where}
       `)
-      const patterns = terms.map((term) => escapeLikePattern(term))
-      const params: unknown[] = blockKey !== undefined ? [sessionID, blockKey, ...patterns] : [sessionID, ...patterns]
-      const row = stmt.get(...params)
+      const row = stmt.get(...like.params)
       const cnt = row?.["cnt"]
       return typeof cnt === "number" ? cnt : 0
     } catch (error) {
@@ -538,37 +544,69 @@ function buildTranscriptDbFacade(
     supportsFts5Trigram: db.supportsFts5Trigram,
     saveBlock(sessionID, block, messages, semanticModel) {
       if (isSessionDeleted(sessionID)) return
+      const prepared: {
+        readonly index: number
+        readonly msgId: string | null
+        readonly role: string
+        readonly contentJson: string
+        readonly plain: string
+        readonly tokens: string
+        readonly vec1Bit?: Uint8Array
+        readonly vecInt8?: Uint8Array
+      }[] = []
+      for (let index = 0; index < messages.length; index += 1) {
+        const msg = messages[index]
+        if (msg === undefined) continue
+        const stored = toStoredMessage(msg as MessageLike)
+        const plain = extractMessagePlainText(stored)
+        const tokens = tokenizeForSearch(plain).join(" ")
+        let vec1Bit: Uint8Array | undefined
+        let vecInt8: Uint8Array | undefined
+        if (semanticModel !== undefined && plain.length > 0) {
+          const encoded = semanticModel.encode(plain)
+          if (encoded !== undefined) {
+            vec1Bit = toByteView(encoded.vec1Bit)
+            vecInt8 = toByteView(encoded.vecInt8)
+          }
+        }
+        prepared.push({
+          index,
+          msgId: stored.id ?? null,
+          role: stored.role,
+          contentJson: JSON.stringify(stored),
+          plain,
+          tokens,
+          ...(vec1Bit === undefined ? {} : { vec1Bit }),
+          ...(vecInt8 === undefined ? {} : { vecInt8 }),
+        })
+      }
+      if (isSessionDeleted(sessionID)) return
       runImmediateTx(() => {
         upsertBlock.run(sessionID, block.id, block.fromId, block.toId, messages.length, Date.now())
-        invalidateSessionVecCache(sessionID)
         deleteBlockMessages.run(sessionID, block.id)
-        for (let index = 0; index < messages.length; index += 1) {
-          const msg = messages[index]
-          if (msg === undefined) continue
-          const stored = toStoredMessage(msg as MessageLike)
-          const plain = extractMessagePlainText(stored)
-          const tokens = tokenizeForSearch(plain).join(" ")
+        for (const item of prepared) {
           const inserted = insertMessage.get(
             sessionID,
             block.id,
-            index,
-            stored.id ?? null,
-            stored.role,
-            JSON.stringify(stored),
-            plain,
-            tokens,
+            item.index,
+            item.msgId,
+            item.role,
+            item.contentJson,
+            item.plain,
+            item.tokens,
           )
           const rowId = inserted?.["id"]
-          if (semanticModel !== undefined && typeof rowId === "number" && plain.length > 0) {
-            const encoded = semanticModel.encode(plain)
-            if (encoded !== undefined) {
-              const b1 = new Uint8Array(encoded.vec1Bit.buffer, encoded.vec1Bit.byteOffset, encoded.vec1Bit.byteLength)
-              const b8 = new Uint8Array(encoded.vecInt8.buffer, encoded.vecInt8.byteOffset, encoded.vecInt8.byteLength)
-              upsertVector.run(rowId, sessionID, semanticModel.modelId, b1, b8)
-            }
+          if (
+            semanticModel !== undefined &&
+            typeof rowId === "number" &&
+            item.vec1Bit !== undefined &&
+            item.vecInt8 !== undefined
+          ) {
+            upsertVector.run(rowId, sessionID, semanticModel.modelId, item.vec1Bit, item.vecInt8, rowId)
           }
         }
       })
+      invalidateSessionVecCache(sessionID)
     },
     hasBlock(sessionID, blockID) {
       try {
@@ -634,13 +672,15 @@ function buildTranscriptDbFacade(
       const offset = clampFiniteInt(options?.offset, 0, 0, Number.MAX_SAFE_INTEGER)
       const sort = options?.sort === "relevance" ? "relevance" : "newest"
 
-      const qVec = model.encode(query)
-      if (qVec === undefined) {
-        const hits = searchInternal(sessionID, query, options)
-        const total = countSearchInternal(sessionID, query, blockKey === undefined ? {} : { blockID: blockKey })
-        return { hits, total }
-      }
+      const fallbackSearch = () => ({
+        hits: searchInternal(sessionID, query, options),
+        total: countSearchInternal(sessionID, query, blockKey === undefined ? {} : { blockID: blockKey }),
+      })
 
+      const qVec = model.encode(query)
+      if (qVec === undefined) return fallbackSearch()
+
+      try {
       // 1. 召回 BM25 候选（使用分词 FTS5 按相关度取 Top 100，并计算 Top-1 覆盖率）
       const bm25Rows = queryTokenFts(sessionID, query, blockKey, 100, 0, "relevance")
       const queryToks = buildUniqueTokenFtsQuery(query)?.uniqueTokens ?? []
@@ -683,11 +723,7 @@ function buildTranscriptDbFacade(
       // 2. 1-bit XOR + popcount 紧凑内存数组大范围粗排 Top 200（32 B/条，10 万条仅 3.2 MB）
       const wordsPerVec = qVec.vec1Bit.length
       const packed = getPacked1Bit(sessionID, blockKey, model.modelId, wordsPerVec)
-      if (packed.ids.length === 0) {
-        const hits = searchInternal(sessionID, query, options)
-        const total = countSearchInternal(sessionID, query, blockKey === undefined ? {} : { blockID: blockKey })
-        return { hits, total }
-      }
+      if (packed.ids.length === 0) return fallbackSearch()
 
       const coarse: { readonly id: number; readonly ham: number }[] = []
       for (let i = 0; i < packed.ids.length; i += 1) {
@@ -745,27 +781,23 @@ function buildTranscriptDbFacade(
       const pageIds = page.map((item) => item.id)
       const { placeholders: msgPlaceholders, params: msgIdParams } = bucketInIds(pageIds)
       const msgStmt = getCachedStmt(
-        `SELECT id, session_id, block_id, msg_index, msg_id, role, plain_text FROM transcript_messages WHERE id IN (${msgPlaceholders})`,
-      )
-      const msgRows = msgStmt.all(...msgIdParams) as unknown as readonly {
-        readonly id: number
-        readonly session_id: string
-        readonly block_id: string
-        readonly msg_index: number
-        readonly msg_id: string | null
-        readonly role: string
-        readonly plain_text: string
-      }[]
-      const byId = new Map<number, (typeof msgRows)[number]>()
-      for (const row of msgRows) byId.set(row.id, row)
+          `SELECT id, session_id, block_id, msg_index, msg_id, role, plain_text FROM transcript_messages WHERE id IN (${msgPlaceholders})`,
+        )
+        const msgRows = msgStmt.all(...msgIdParams) as unknown as readonly TranscriptMessageRow[]
+        const byId = new Map<number, TranscriptMessageRow>()
+        for (const row of msgRows) byId.set(row.id, row)
 
-      const hits: TranscriptSearchHit[] = []
-      for (const item of page) {
-        const row = byId.get(item.id)
-        if (row === undefined) continue
-        hits.push(toSearchHit(row, buildSnippet(row.plain_text, terms), item.score))
+        const hits: TranscriptSearchHit[] = []
+        for (const item of page) {
+          const row = byId.get(item.id)
+          if (row === undefined) continue
+          hits.push(toSearchHit(row, buildSnippet(row.plain_text, terms), item.score))
+        }
+        return { hits, total: ordered.length }
+      } catch (error) {
+        onFatalError(error)
+        throw error
       }
-      return { hits, total: ordered.length }
     },
     async backfillSearchTokens(signal) {
       const cntRow = countMissingTokens.get()
@@ -778,7 +810,7 @@ function buildTranscriptDbFacade(
           report(0, `0/${total.toString()}`)
           for (;;) {
             if (signal?.aborted === true) break
-            const rows = listMissingTokens.all(128) as unknown as readonly {
+            const rows = listMissingTokens.all(512) as unknown as readonly {
               readonly id: number
               readonly plain_text: string
             }[]
@@ -804,8 +836,9 @@ function buildTranscriptDbFacade(
       const cnt = row?.["cnt"]
       return typeof cnt === "number" ? cnt : 0
     },
-    listUnindexedVectors(modelId, limit) {
-      const rows = listUnindexedVecStmt.all(modelId, clampFiniteInt(limit, 64, 1, 500)) as unknown as readonly {
+    listUnindexedVectors(modelId, limit, beforeId) {
+      const cursor = beforeId ?? null
+      const rows = listUnindexedVecStmt.all(modelId, cursor, cursor, clampFiniteInt(limit, 64, 1, 500)) as unknown as readonly {
         readonly id: number
         readonly session_id: string
         readonly plain_text: string
@@ -818,7 +851,7 @@ function buildTranscriptDbFacade(
       runImmediateTx(() => {
         for (const r of rows) {
           touched.add(r.sessionID)
-          upsertVector.run(r.msgId, r.sessionID, r.modelId, r.vec1Bit, r.vecInt8)
+          upsertVector.run(r.msgId, r.sessionID, r.modelId, r.vec1Bit, r.vecInt8, r.msgId)
         }
       })
       for (const sid of touched) invalidateSessionVecCache(sid)
@@ -840,6 +873,7 @@ function buildTranscriptDbFacade(
     },
     close() {
       vec1BitCache.clear()
+      dynamicStmtCache.clear()
       db.close()
     },
   }
@@ -849,24 +883,7 @@ function buildTranscriptDbFacade(
 export function defaultSearchDbPath(): string {
   const env = process.env["OPENCODE_COMPRESSED_CONTEXT_DB"]?.trim()
   if (env !== undefined && env.length > 0) return env
-  const xdg = process.env["XDG_DATA_HOME"]?.trim()
-  if (xdg !== undefined && xdg.length > 0) {
-    return join(xdg, "opencode", "compressed-context", "search-index.sqlite")
-  }
-  try {
-    const home = homedir().trim()
-    if (home.length > 0 && home !== "/") {
-      return join(home, ".local", "share", "opencode", "compressed-context", "search-index.sqlite")
-    }
-  } catch {
-    // Termux/容器无 HOME 时自动退回临时目录
-  }
-  return join(tmpdir(), "opencode", "compressed-context", "search-index.sqlite")
-}
-
-async function resetSharedTranscriptDbIfMatches(dbPath: string): Promise<void> {
-  if (sharedDbPath !== dbPath) return
-  await closeSharedTranscriptDb()
+  return resolveDataPath("search-index.sqlite")
 }
 
 let sharedDbPromise: Promise<TranscriptSearchDb> | undefined
@@ -877,13 +894,20 @@ export function getSharedTranscriptDb(dbPath = defaultSearchDbPath()): Promise<T
   if (sharedDbPromise !== undefined && sharedDbPath === dbPath) {
     return sharedDbPromise
   }
+  const previous = sharedDbPromise
+  if (previous !== undefined) {
+    void previous.then((oldDb) => { oldDb.close() }).catch(() => undefined)
+  }
   sharedDbPath = dbPath
-  sharedDbPromise = openTranscriptSearchDb(dbPath).catch((error: unknown) => {
-    sharedDbPromise = undefined
-    sharedDbPath = undefined
+  const next = openTranscriptSearchDb(dbPath).catch((error: unknown) => {
+    if (sharedDbPromise === next) {
+      sharedDbPromise = undefined
+      sharedDbPath = undefined
+    }
     throw error
   })
-  return sharedDbPromise
+  sharedDbPromise = next
+  return next
 }
 
 /** 关闭共享搜索库连接（插件卸载或测试清理时调用）。 */

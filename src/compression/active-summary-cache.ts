@@ -1,3 +1,4 @@
+import { setBounded } from "../shared/bounded.ts"
 import { renderAll, type RenderOptions } from "./render.ts"
 import { sourceIdsOf, type Block, type State } from "./state.ts"
 import { summaryBody, summaryTitle } from "./summary.ts"
@@ -46,13 +47,7 @@ export function renderActiveSummary(
   const hit = cache.get(sessionID)
   if (hit?.revision === revision) return hit.text
   const text = renderAll(state.blocks, state.pending, options)
-  cache.delete(sessionID)
-  cache.set(sessionID, { revision, text })
-  while (cache.size > LIMIT) {
-    const oldest = cache.keys().next().value
-    if (oldest === undefined) break
-    cache.delete(oldest)
-  }
+  setBounded(cache, sessionID, { revision, text }, LIMIT)
   return text
 }
 

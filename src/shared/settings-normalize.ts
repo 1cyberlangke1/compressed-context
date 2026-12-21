@@ -29,7 +29,7 @@ export function normalizeModelOverrides(value: unknown): Record<string, ModelOve
   const result: Record<string, ModelOverride> = {}
   for (const [rawKey, rawValue] of Object.entries(value as Record<string, unknown>)) {
     const key = rawKey.trim()
-    if (key.length === 0 || /\s/.test(key)) continue
+    if (key.length === 0 || /\s/.test(key) || key === "__proto__" || key === "constructor" || key === "prototype") continue
     const override = normalizeModelOverride(rawValue)
     if (override !== undefined) result[key] = override
   }

@@ -1,6 +1,6 @@
 import type { Schema } from "effect"
 
-import { setBounded } from "../../shared/bounded.ts"
+import { setBounded, weakMapEntry } from "../../shared/bounded.ts"
 import { isSessionDeleted } from "../deleted-sessions.ts"
 import { parseState } from "./parse.ts"
 import { stateKey, type State, type StorageLike } from "./types.ts"
@@ -40,12 +40,7 @@ const stateCaches = new WeakMap<StorageLike, Map<string, StateCacheEntry>>()
 
 /** 输入：storage；输出：该 storage 的状态缓存。 */
 function stateCacheOf(storage: StorageLike): Map<string, StateCacheEntry> {
-  let cache = stateCaches.get(storage)
-  if (cache === undefined) {
-    cache = new Map<string, StateCacheEntry>()
-    stateCaches.set(storage, cache)
-  }
-  return cache
+  return weakMapEntry(stateCaches, storage, () => new Map())
 }
 
 /**
@@ -66,6 +61,7 @@ function readStateCache(storage: StorageLike, sessionID: string): State | undefi
 
 /** 输入：storage + sessionID + 状态；输出：无；预期：写穿缓存并刷新 LRU 顺序。 */
 export function rememberStateCache(storage: StorageLike, sessionID: string, state: State): void {
+  if (isSessionDeleted(sessionID)) return
   setBounded(stateCacheOf(storage), sessionID, { at: Date.now(), state }, MAX_STATE_CACHE_ENTRIES)
 }
 

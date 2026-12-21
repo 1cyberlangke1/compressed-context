@@ -4,6 +4,7 @@ import {
   cacheSamplesKey,
   normalizeCacheSamples,
   parseCacheSamples,
+  samplesEqual,
   type CacheSample,
 } from "../shared/cache.ts"
 import { isSessionDeleted } from "./deleted-sessions.ts"
@@ -17,7 +18,7 @@ import {
 import type { StorageLike } from "./state.ts"
 
 /** 样本写合并延迟；毫秒。定时器 unref，不阻止进程退出。 */
-const SAMPLE_FLUSH_DELAY_MS = 1_000
+const SAMPLE_FLUSH_DELAY_MS = 10_000
 
 /** 输入：storage + 会话；输出：尚未落盘的最新样本；没有时 undefined。 */
 export function pendingSamples(storage: StorageLike, sessionID: string): readonly CacheSample[] | undefined {
@@ -37,6 +38,7 @@ function scheduleSampleFlush(storage: StorageLike, pending: PendingSampleWrites)
 
 /** 输入：storage + 会话 + 新样本；输出：无；预期：只更新内存并排一次延迟落盘。 */
 export function stashSamples(storage: StorageLike, sessionID: string, samples: readonly CacheSample[]): void {
+  if (isSessionDeleted(sessionID)) return
   const pending = pendingWritesFor(storage)
   pending.sessions.set(sessionID, samples)
   scheduleSampleFlush(storage, pending)
@@ -60,19 +62,23 @@ export async function writeSamplesOnly(
  * 输入：storage + sessionID。
  * 输出：无。
  * 预期：把该会话内存里的样本与磁盘上的样本合并后落盘；期间新增的样本保留在内存等待下一轮。
+ *       若磁盘内容与合并结果逐条一致则跳过重复写入。
  */
 export async function flushCacheHistorySamples(storage: StorageLike, sessionID: string): Promise<void> {
   const pending = pendingSampleWrites.get(storage)
-  const buffered = pending?.sessions.get(sessionID)
-  if (pending === undefined || buffered === undefined) return
+  if (!pending?.sessions.has(sessionID)) return
   try {
     await withSessionLock(cacheChains, sessionID, async () => {
       if (isSessionDeleted(sessionID)) return
+      const current = pending.sessions.get(sessionID)
+      if (current === undefined) return
       const disk = parseCacheSamples(await storage.get(cacheSamplesKey(sessionID)))
       // 内存在前：同 messageID 去重时保留内存里的较新记录；磁盘上的旧格式迁移结果不丢。
-      const merged = normalizeCacheSamples([...buffered, ...disk])
-      await writeSamplesOnly(storage, sessionID, merged)
-      if (pending.sessions.get(sessionID) === buffered) pending.sessions.delete(sessionID)
+      const merged = normalizeCacheSamples([...current, ...disk])
+      if (!samplesEqual(disk, merged)) {
+        await writeSamplesOnly(storage, sessionID, merged)
+      }
+      if (pending.sessions.get(sessionID) === current) pending.sessions.delete(sessionID)
     })
   } catch {
     // best effort：写失败保留内存值，下次 flush 或 idle 再试

@@ -8,7 +8,7 @@
  */
 
 /** 一组颜色；长度 1 是纯色。 */
-export type Tint = readonly string[]
+type Tint = readonly string[]
 
 interface TintRule {
   readonly keys: readonly string[]

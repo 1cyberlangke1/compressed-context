@@ -1,3 +1,4 @@
+import { weakMapEntry } from "../shared/bounded.ts"
 import type { CacheSample } from "../shared/cache.ts"
 import { sessionChains } from "./session-lock.ts"
 import type { StorageLike } from "./state.ts"
@@ -16,12 +17,10 @@ export const pendingSampleWrites = new WeakMap<StorageLike, PendingSampleWrites>
 
 /** 输入：storage；输出：该实例的待写样本容器（按需创建）。 */
 export function pendingWritesFor(storage: StorageLike): PendingSampleWrites {
-  let pending = pendingSampleWrites.get(storage)
-  if (pending === undefined) {
-    pending = { sessions: new Map<string, readonly CacheSample[]>(), timer: undefined }
-    pendingSampleWrites.set(storage, pending)
-  }
-  return pending
+  return weakMapEntry(pendingSampleWrites, storage, () => ({
+    sessions: new Map<string, readonly CacheSample[]>(),
+    timer: undefined,
+  }))
 }
 
 /** 旧 `cache:history` 迁移状态；按 storage 实例隔离，避免测试之间共享。 */
@@ -35,12 +34,10 @@ export function migrationState(storage: StorageLike): {
   readonly inFlight: Set<string>
   readonly checked: Set<string>
 } {
-  let state = legacyMigrations.get(storage)
-  if (state === undefined) {
-    state = { inFlight: new Set<string>(), checked: new Set<string>() }
-    legacyMigrations.set(storage, state)
-  }
-  return state
+  return weakMapEntry(legacyMigrations, storage, () => ({
+    inFlight: new Set<string>(),
+    checked: new Set<string>(),
+  }))
 }
 
 /**

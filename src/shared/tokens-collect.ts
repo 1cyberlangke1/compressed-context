@@ -15,7 +15,7 @@ import { bucketize, priceBuckets } from "./tokens-pricing.ts"
 import type { ContentPartLike, MessageLike, SystemPartLike, ToolDefinitionLike } from "./tokens-types.ts"
 
 /** 内部累加器：桶计数 + 直接以 token 计的媒体部分 + 原始 UTF-8 字节数（硬顶用）。 */
-export interface Acc {
+interface Acc {
   buckets: Record<BucketName, number>
   extra: number
   bytes: number
@@ -153,8 +153,6 @@ function collectToolResultItem(item: unknown, acc: Acc): void {
       readonly type?: unknown
       readonly text?: unknown
       readonly mime?: string
-      readonly uri?: string
-      readonly name?: string
       readonly media?:
         | {
             readonly mediaType?: string
@@ -189,23 +187,26 @@ function collectToolResultItem(item: unknown, acc: Acc): void {
 }
 
 /** 输入：工具结果；输出：无；预期：v2 的 content 数组和旧 result 都能计数；原始值结果按部件缓存避免重复扫描。 */
-function collectToolResult(result: unknown, acc: Acc, owner?: object): void {
+function collectToolResult(result: unknown, acc: Acc, owner?: object, seen?: WeakSet<object>): void {
   if (Array.isArray(result)) {
     for (const item of result) collectToolResultItem(item, acc)
     return
   }
   if (typeof result === "object" && result !== null) {
+    const visited = seen ?? new WeakSet<object>()
+    if (visited.has(result)) return
+    visited.add(result)
     const typed = result as { readonly content?: unknown; readonly value?: unknown; readonly output?: unknown }
     if (Array.isArray(typed.content)) {
-      collectToolResult(typed.content, acc)
+      collectToolResult(typed.content, acc, undefined, visited)
       return
     }
     if (Array.isArray(typed.value)) {
-      collectToolResult(typed.value, acc)
+      collectToolResult(typed.value, acc, undefined, visited)
       return
     }
     if (typed.output !== undefined) {
-      collectToolResult(typed.output, acc, typed)
+      collectToolResult(typed.output, acc, typed, visited)
       return
     }
   }
@@ -366,7 +367,7 @@ export function collectBuckets(input: {
           addTokens(
             categories.media,
             attachmentTokens({
-              mime: part.media?.source?.mediaType,
+              mime: part.media?.mediaType ?? part.media?.source?.mediaType,
               data: part.media?.source?.data,
               width: part.media?.info?.width,
               height: part.media?.info?.height,

@@ -14,8 +14,8 @@ import {
   MigrationProgressPanel,
   RainbowBarView,
   rainbowColorAt,
-  truncateVisual,
 } from "../src/tui/panel/progress-panels.tsx"
+import { truncateDisplay } from "../src/shared/display-width.ts"
 import {
   getSidebarHub,
   registerSidebarItem,
@@ -336,7 +336,7 @@ describe("炫彩渐近安慰进度条、迁移弹窗与跨插件侧栏交织渲�
     expect(() => offA()).not.toThrow()
     expect(mountedOnC).toBe(true)
 
-    expect(truncateVisual("正在压缩 原文→[T1]", 10)).toContain("…")
+    expect(truncateDisplay("正在压缩 原文→[T1]", 10)).toContain("…")
     const narrow = await testRender(
       () => (
         <RainbowBarView

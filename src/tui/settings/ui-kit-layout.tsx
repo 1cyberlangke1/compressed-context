@@ -139,7 +139,7 @@ export function SettingsRowList(props: {
           const muted = row.dimmed === true
           const prefix = treePrefix(row)
           const labelCols = 2 + displayWidth(prefix) + displayWidth(row.label) + (row.badge ? 2 : 0)
-          const maxValueCols = () => Math.max(12, props.listWidth() - labelCols - 4)
+          const maxValueCols = () => Math.max(8, props.listWidth() - labelCols - 3)
           const arrowFg = () =>
             active()
               ? props.theme.text.feedback.success.base
@@ -151,12 +151,12 @@ export function SettingsRowList(props: {
               justifyContent="space-between"
               width="100%"
               height={1}
-              gap={2}
+              gap={1}
               backgroundColor={active() || hovered() ? props.theme.background.raised.high : props.theme.background.base}
               {...hoverProps(hoveredRowId, setHoveredRowId, row.id)}
               onMouseUp={() => { props.onActivateRow(idx(), row) }}
             >
-              <box flexDirection="row" flexShrink={0}>
+              <box flexDirection="row" flexShrink={1}>
                 <StaticText fg={arrowFg()}>{active() ? "▸ " : "  "}</StaticText>
                 <Show when={prefix.length > 0}>
                   <StaticText fg={props.theme.text.muted}>{prefix}</StaticText>
@@ -173,7 +173,7 @@ export function SettingsRowList(props: {
                   theme={props.theme}
                   row={row}
                   rowHovered={hovered}
-                  maxValueCols={maxValueCols()}
+                  maxValueCols={maxValueCols}
                   hoveredSeg={hoveredSeg}
                   setHoveredSeg={setHoveredSeg}
                   hoveredStep={hoveredStep}

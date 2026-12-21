@@ -6,6 +6,7 @@
  * 预期：删除后到达的 saveState / saveTranscript 直接跳过，避免把状态复活；
  *       进程重启后墓碑消失，由启动 GC 清理孤儿数据。
  */
+import { setBounded } from "../shared/bounded.ts"
 import { processRegistry } from "../core/kernel.ts"
 
 /** 进程级墓碑键；多 location 实例与热重载共用同一份墓碑，避免一处删除挡不住另一处迟到写入。 */
@@ -33,13 +34,7 @@ export function markSessionDeleted(sessionID: string): void {
   for (const [id, at] of deleted) {
     if (now - at > TOMBSTONE_TTL_MS) deleted.delete(id)
   }
-  deleted.delete(sessionID)
-  deleted.set(sessionID, now)
-  while (deleted.size > MAX_DELETED_SESSIONS) {
-    const oldest = deleted.keys().next()
-    if (oldest.done === true) return
-    deleted.delete(oldest.value)
-  }
+  setBounded(deleted, sessionID, now, MAX_DELETED_SESSIONS)
 }
 
 /** 输入：sessionID；输出：是否已删除。预期：过期墓碑自动失效。 */
