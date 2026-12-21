@@ -7,10 +7,10 @@
  */
 
 import type { Context } from "@opencode/plugin/tui/context"
-import { createSignal, Show, type JSX } from "solid-js"
+import { Show, type JSX } from "solid-js"
 
 import { resolveMessages } from "../../i18n/index.ts"
-import { fitSingleLine, StaticText } from "./ui-kit-primitives.tsx"
+import { CloseButton, fitSingleLine, StaticText } from "./ui-kit-primitives.tsx"
 
 export function resolveDialogWidth(context: Context): number {
   return Math.max(44, Math.min(84, context.renderer.width - 4))
@@ -22,7 +22,6 @@ function DialogHeader(props: {
   readonly width: number
   readonly onClose: () => void
 }) {
-  const [escHovered, setEscHovered] = createSignal(false)
   const theme = () => props.context.theme
   return (
     <box
@@ -38,13 +37,7 @@ function DialogHeader(props: {
       <StaticText fg={theme().text.base}>
         <b>{fitSingleLine(props.title, Math.max(12, props.width - 10))}</b>
       </StaticText>
-      <StaticText
-        fg={escHovered() ? theme().text.feedback.error.base : theme().text.muted}
-        onHover={setEscHovered}
-        onClick={props.onClose}
-      >
-        esc
-      </StaticText>
+      <CloseButton theme={theme()} onClose={props.onClose} />
     </box>
   )
 }

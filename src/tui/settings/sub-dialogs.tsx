@@ -20,9 +20,10 @@ import {
 import {
   displayWidth,
   fitSingleLine,
-  FocusTextarea,
   keyedHover,
+  SearchBar,
   StaticText,
+  wheelScrollHandler,
 } from "./ui-kit-primitives.tsx"
 
 export interface UnifiedSelectOption<V extends string = string> {
@@ -148,36 +149,31 @@ export function showUnifiedSelect<V extends string>(
             </box>
           </Show>
           <Show when={searchable}>
-            <box
-              flexDirection="row"
-              alignItems="center"
-              width="100%"
-              height={1}
-              paddingRight={1}
-              gap={1}
-              backgroundColor={theme().background.raised.high}
-            >
-              <StaticText fg={query().length > 0 ? theme().text.feedback.info.base : theme().text.muted}>
-                {"▍ ⌕"}
-              </StaticText>
-              <box flexGrow={1} height={1}>
-                <FocusTextarea
-                  theme={theme()}
-                  flexGrow={1}
-                  initialValue={query()}
-                  placeholder={options.placeholder ?? ""}
-                  onChange={(text) => {
-                    setQuery(text)
-                    setCursor(0)
-                  }}
-                />
-              </box>
-              <StaticText fg={filtered().length === 0 ? theme().text.feedback.warning.base : theme().text.muted}>
-                {`${String(filtered().length)}/${String(options.options.length)}`}
-              </StaticText>
-            </box>
+            <SearchBar
+              theme={theme()}
+              value={query()}
+              placeholder={options.placeholder ?? ""}
+              onChange={(text) => {
+                setQuery(text)
+                setCursor(0)
+              }}
+              countText={`${String(filtered().length)}/${String(options.options.length)}`}
+              countEmpty={filtered().length === 0}
+            />
           </Show>
-          <scrollbox height={listHeight()} width="100%" flexShrink={1}>
+          <scrollbox
+            height={listHeight()}
+            width="100%"
+            flexShrink={1}
+            onMouseScroll={wheelScrollHandler(
+              (delta) => {
+                setCursor((idx) =>
+                  Math.max(0, Math.min(Math.max(0, filtered().length - 1), idx + delta)),
+                )
+              },
+              1,
+            )}
+          >
             <Show
               when={filtered().length > 0}
               fallback={

@@ -12,7 +12,7 @@ import { createSignal, For, Show } from "solid-js"
 
 import type { HeaderUpdateBadge, SettingsRow, SettingsTab, StepperRow, TextRow } from "./kit-types.ts"
 import { SettingsRowControl, treePrefix } from "./ui-kit-controls.tsx"
-import { displayWidth, hoverProps, StaticText } from "./ui-kit-primitives.tsx"
+import { CloseButton, displayWidth, hoverProps, StaticText } from "./ui-kit-primitives.tsx"
 
 function badgeColor(
   theme: Context["theme"],
@@ -35,7 +35,6 @@ export function SettingsHeader(props: {
   readonly onTriggerBadge: (badge: HeaderUpdateBadge) => void
   readonly onClose: () => void
 }) {
-  const [escHovered, setEscHovered] = createSignal<boolean>(false)
   const [badgeHovered, setBadgeHovered] = createSignal<boolean>(false)
   return (
     <box flexDirection="row" justifyContent="space-between" width="100%" gap={2}>
@@ -55,13 +54,7 @@ export function SettingsHeader(props: {
             </box>
           )}
         </Show>
-        <StaticText
-          fg={escHovered() ? props.theme.text.feedback.error.base : props.theme.text.muted}
-          onHover={setEscHovered}
-          onClick={props.onClose}
-        >
-          esc
-        </StaticText>
+        <CloseButton theme={props.theme} onClose={props.onClose} />
       </box>
     </box>
   )

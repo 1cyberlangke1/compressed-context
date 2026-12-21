@@ -14,8 +14,10 @@ import type { ScopeChip, SelectOption, SettingsRow, StepperRow, TextRow } from "
 import {
   fitSingleLine,
   FocusTextarea,
+  HoverButton,
   hoverProps,
   keyedHover,
+  SearchBar,
   StaticText,
   StepperButton,
 } from "./ui-kit-primitives.tsx"
@@ -45,7 +47,6 @@ export function SettingsScopeBar(props: {
   readonly deferSubDialog: (task: () => void | Promise<void>) => void
 }) {
   const [hoveredScopeId, setHoveredScopeId] = createSignal<string | undefined>(undefined)
-  const [addScopeHovered, setAddScopeHovered] = createSignal<boolean>(false)
   return (
     <box flexDirection="row" flexWrap="wrap" gap={1} width="100%">
       <For each={props.scopes}>
@@ -67,21 +68,16 @@ export function SettingsScopeBar(props: {
         }}
       </For>
       <Show when={props.onAddScope !== undefined}>
-        <box
-          backgroundColor={addScopeHovered() ? props.theme.background.raised.high : props.theme.background.base}
-          paddingLeft={1}
-          paddingRight={1}
-          onMouseOver={() => { setAddScopeHovered(true) }}
-          onMouseOut={() => { setAddScopeHovered(false) }}
-          onMouseUp={() => {
+        <HoverButton
+          theme={props.theme}
+          label="+"
+          accent="success"
+          boldOnHover
+          onPress={() => {
             const add = props.onAddScope
             if (add !== undefined) props.deferSubDialog(() => add())
           }}
-        >
-          <StaticText fg={addScopeHovered() ? props.theme.text.feedback.success.base : props.theme.text.muted}>
-            {addScopeHovered() ? <b>+</b> : "+"}
-          </StaticText>
-        </box>
+        />
       </Show>
     </box>
   )
@@ -99,16 +95,22 @@ export function SettingsPickerOverlay(props: {
   readonly onPick: (option: SelectOption) => void
 }) {
   const [hoveredPickerIdx, setHoveredPickerIdx] = createSignal<number | undefined>(undefined)
+  const [query, setQuery] = createSignal("")
   return (
     <box flexDirection="column" gap={1} height={props.height} width="100%">
       <text fg={props.theme.text.base} wrapMode="none">
         <b>{props.picker.title}</b>
       </text>
-      <FocusTextarea
+      <SearchBar
         theme={props.theme}
-        initialValue=""
+        value={query()}
         placeholder={props.searchPlaceholder}
-        onChange={props.onQueryChange}
+        onChange={(text) => {
+          setQuery(text)
+          props.onQueryChange(text)
+        }}
+        countText={`${String(props.options.length)}/${String(props.picker.options.length)}`}
+        countEmpty={props.options.length === 0}
       />
       <scrollbox scrollY={true} flexGrow={1} width="100%">
         <For each={props.options}>

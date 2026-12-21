@@ -8,7 +8,7 @@
 
 import type { Context } from "@opencode/plugin/tui/context"
 import type { MouseEvent, TextareaRenderable } from "@opentui/core"
-import type { JSX } from "solid-js"
+import { createSignal, Show, type JSX } from "solid-js"
 
 import { charDisplayWidth, displayWidth, truncateDisplay } from "../../shared/display-width.ts"
 
@@ -152,5 +152,140 @@ export function StepperButton(props: {
     >
       {props.label}
     </StaticText>
+  )
+}
+
+/** 统一鼠标滚轮事件转换：把 OpenTUI `onMouseScroll` 转成离散行增量（上负下正）。 */
+export function wheelScrollHandler(
+  onStep: (delta: number) => void,
+  linesPerTick = 3,
+): (event: MouseEvent) => void {
+  return (event) => {
+    const direction = event.scroll?.direction
+    if (direction !== "up" && direction !== "down") return
+    event.stopPropagation()
+    const ticks = Math.max(1, event.scroll?.delta ?? 1)
+    onStep((direction === "up" ? -1 : 1) * ticks * linesPerTick)
+  }
+}
+
+/** 统一悬浮变红关闭按钮（`esc` / `×`）。 */
+export function CloseButton(props: {
+  readonly theme: Context["theme"]
+  readonly label?: string
+  readonly onClose: () => void
+}) {
+  const [hovered, setHovered] = createSignal(false)
+  return (
+    <StaticText
+      fg={hovered() ? props.theme.text.feedback.error.base : props.theme.text.muted}
+      onHover={setHovered}
+      onClick={(event) => {
+        event.stopPropagation()
+        props.onClose()
+      }}
+    >
+      {props.label ?? "esc"}
+    </StaticText>
+  )
+}
+
+export type HoverButtonAccent = "info" | "success" | "warning" | "danger"
+
+/** 统一悬浮变色交互按钮：默认背景可选、悬浮/激活自动高亮并带颜色语义。 */
+export function HoverButton(props: {
+  readonly theme: Context["theme"]
+  readonly label: string
+  readonly active?: boolean
+  readonly accent?: HoverButtonAccent
+  readonly bold?: boolean
+  readonly boldOnHover?: boolean
+  readonly paddingX?: number
+  readonly idleBg?: Context["theme"]["background"]["base"] | string
+  readonly onPress: () => void
+}) {
+  const [hovered, setHovered] = createSignal(false)
+  const accentFg = () => {
+    const fb = props.theme.text.feedback
+    if (props.accent === "success") return fb.success.base
+    if (props.accent === "warning") return fb.warning.base
+    if (props.accent === "danger") return fb.error.base
+    return fb.info.base
+  }
+  const fg = () => {
+    if (hovered()) return accentFg()
+    if (props.active === true) return props.theme.text.base
+    return props.theme.text.muted
+  }
+  const bg = () =>
+    hovered() || props.active === true
+      ? props.theme.background.raised.high
+      : (props.idleBg ?? props.theme.background.base)
+  const isBold = () =>
+    props.bold === true || (props.boldOnHover === true && hovered())
+  const px = () => props.paddingX ?? 1
+  return (
+    <box
+      flexShrink={0}
+      paddingLeft={px()}
+      paddingRight={px()}
+      backgroundColor={bg()}
+      onMouseOver={() => { setHovered(true) }}
+      onMouseOut={() => { setHovered(false) }}
+      onMouseUp={(event) => {
+        event.stopPropagation()
+        props.onPress()
+      }}
+    >
+      <StaticText fg={fg()}>{isBold() ? <b>{props.label}</b> : props.label}</StaticText>
+    </box>
+  )
+}
+
+/**
+ * 统一风格搜索栏（`▍ ⌕` 图标 + 自动聚焦单行输入框 + 可选计数/附属控件）。
+ * 供 `showUnifiedSelect`、`SettingsPickerOverlay` 与后续弹窗复用，保证全插件搜索框外观与交互一致。
+ */
+export function SearchBar(props: {
+  readonly theme: Context["theme"]
+  readonly value: string
+  readonly placeholder: string
+  readonly onChange: (text: string) => void
+  readonly countText?: string
+  readonly countEmpty?: boolean
+  readonly rightExtra?: JSX.Element
+  readonly width?: number | `${number}%` | "auto"
+}) {
+  return (
+    <box
+      flexDirection="row"
+      alignItems="center"
+      width={props.width ?? "100%"}
+      height={1}
+      paddingRight={1}
+      gap={1}
+      backgroundColor={props.theme.background.raised.high}
+    >
+      <StaticText fg={props.value.length > 0 ? props.theme.text.feedback.info.base : props.theme.text.muted}>
+        {"▍ ⌕"}
+      </StaticText>
+      <box flexGrow={1} height={1}>
+        <FocusTextarea
+          theme={props.theme}
+          flexGrow={1}
+          initialValue={props.value}
+          placeholder={props.placeholder}
+          onChange={props.onChange}
+        />
+      </box>
+      <Show when={props.rightExtra !== undefined}>{props.rightExtra}</Show>
+      <Show when={props.countText !== undefined}>
+        <StaticText
+          fg={props.countEmpty === true ? props.theme.text.feedback.warning.base : props.theme.text.muted}
+        >
+          {props.countText ?? ""}
+        </StaticText>
+      </Show>
+    </box>
   )
 }
