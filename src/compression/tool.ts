@@ -89,7 +89,7 @@ function fieldRules(format: SummaryFormat): string {
 }
 
 /** 输入：摘要格式；输出：compress 工具描述；写法部分与压缩提示词共用同一份文案。 */
-export function descriptionFor(format: SummaryFormat): string {
+function descriptionFor(format: SummaryFormat): string {
   return [COMMON, summaryShape(format), fieldRules(format), contentGuidelines(format)].join("\n\n")
 }
 

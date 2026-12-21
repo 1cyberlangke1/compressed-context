@@ -8,7 +8,7 @@ function bullets(items: readonly string[]): string {
 }
 
 /** 输入：JSON 摘要字段；输出：Markdown 正文。 */
-export function renderFields(fields: SummaryFields): string {
+function renderFields(fields: SummaryFields): string {
   return [
     "## Goal",
     fields.goal,

@@ -19,7 +19,7 @@ export function globalConfigDirectory(): string {
 }
 
 /** 输入：配置目录；输出：该目录下的插件配置文件绝对路径。 */
-export function configFile(directory: string): string {
+function configFile(directory: string): string {
   return join(directory, CONFIG_FILE)
 }
 
@@ -28,7 +28,7 @@ export function configFile(directory: string): string {
  * 输出：从文件系统根到起始目录的 `.opencode` 配置路径，顺序即优先级（远→近）。
  * 预期：只拼路径，不检查存在；读取时缺失文件自然跳过。
  */
-export function projectConfigFiles(directory: string): string[] {
+function projectConfigFiles(directory: string): string[] {
   const files: string[] = []
   let current = resolve(directory)
   for (;;) {

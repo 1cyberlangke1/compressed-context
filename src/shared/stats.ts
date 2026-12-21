@@ -122,11 +122,11 @@ export function mergeMetadata(
 }
 
 /** 缩放倍率允许范围：与社区 TokenScope 一致，超出后不采用该倍率。 */
-export const SCALE_MIN = 0.5
-export const SCALE_MAX = 2
+const SCALE_MIN = 0.5
+const SCALE_MAX = 2
 
 /** 输入：真实总量 + 本地估算总量；输出：缩放倍率；不在 0.5x~2x 内时返回 undefined。 */
-export function scaleFactorOf(realTotal: number, localTotal: number): number | undefined {
+function scaleFactorOf(realTotal: number, localTotal: number): number | undefined {
   if (!Number.isFinite(realTotal) || !Number.isFinite(localTotal) || realTotal <= 0 || localTotal <= 0) {
     return undefined
   }

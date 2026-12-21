@@ -7,21 +7,21 @@
  */
 
 /** 图片拿不到尺寸时的固定估算。 */
-export const IMAGE_FALLBACK_TOKENS = 1_500
+const IMAGE_FALLBACK_TOKENS = 1_500
 /** PDF 拿不到页数时的固定估算。 */
-export const PDF_FALLBACK_TOKENS = 2_000
+const PDF_FALLBACK_TOKENS = 2_000
 /** PDF 每页按一张图估算。 */
-export const PDF_PAGE_TOKENS = 1_500
+const PDF_PAGE_TOKENS = 1_500
 /** 音频每秒估算。 */
-export const AUDIO_TOKENS_PER_SECOND = 32
+const AUDIO_TOKENS_PER_SECOND = 32
 /** 音频拿不到时长时的固定估算。 */
-export const AUDIO_FALLBACK_TOKENS = 1_000
+const AUDIO_FALLBACK_TOKENS = 1_000
 /** 视频每秒估算。 */
-export const VIDEO_TOKENS_PER_SECOND = 263
+const VIDEO_TOKENS_PER_SECOND = 263
 /** 视频拿不到时长时的固定估算。 */
-export const VIDEO_FALLBACK_TOKENS = 10_000
+const VIDEO_FALLBACK_TOKENS = 10_000
 /** 未知二进制文件固定估算。 */
-export const FILE_FALLBACK_TOKENS = 2_000
+const FILE_FALLBACK_TOKENS = 2_000
 
 export interface AttachmentInput {
   readonly mime?: string | undefined
@@ -126,20 +126,20 @@ function webpSize(bytes: Uint8Array): ImageSize | undefined {
 }
 
 /** 输入：附件数据；输出：图片尺寸；不是图片或解析失败返回 undefined。 */
-export function imageSize(data: string | Uint8Array | undefined): ImageSize | undefined {
+function imageSize(data: string | Uint8Array | undefined): ImageSize | undefined {
   const bytes = toBytes(data)
   if (bytes === undefined) return undefined
   return pngSize(bytes) ?? gifSize(bytes) ?? jpegSize(bytes) ?? webpSize(bytes)
 }
 
 /** 输入：图片宽高；输出：通用经验公式估算。 */
-export function imageTokens(width: number, height: number): number {
+function imageTokens(width: number, height: number): number {
   if (width <= 0 || height <= 0) return IMAGE_FALLBACK_TOKENS
   return Math.max(258, Math.ceil((width * height) / 750))
 }
 
 /** 输入：PDF 字节；输出：页数；解析失败返回 undefined。 */
-export function pdfPages(data: string | Uint8Array | undefined): number | undefined {
+function pdfPages(data: string | Uint8Array | undefined): number | undefined {
   const bytes = toBytes(data)
   if (bytes === undefined) return undefined
   const text = Buffer.from(bytes).toString("latin1")

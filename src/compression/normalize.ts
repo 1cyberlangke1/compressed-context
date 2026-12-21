@@ -6,7 +6,7 @@ import { toMarkdownSummary } from "./markdown.ts"
 import { SummaryFields, type Summary } from "./schema.ts"
 
 /** 输入：任意模型字段；输出：字符串数组；预期：字符串包成单元素数组，其他丢弃。 */
-export function stringArray(value: unknown): string[] {
+function stringArray(value: unknown): string[] {
   if (Array.isArray(value)) {
     return value.filter((item): item is string => typeof item === "string" && item.trim().length > 0)
   }

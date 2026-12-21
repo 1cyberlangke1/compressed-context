@@ -4,7 +4,7 @@ import { endCompactionRequest, isCompactionInFlight, tryBeginCompactionRequest }
 import { loadState } from "../state.ts"
 
 /** 入队后等待压缩完成的最大时长；OpenCode 原生压缩在 step 循环里同步等，这里对齐该语义。 */
-export const COMPACTION_WAIT_MS = 5 * 60_000
+const COMPACTION_WAIT_MS = 5 * 60_000
 /** pending 已生成后，等事件转正的额外窗口；事件丢失时不至于卡满 5 分钟。 */
 const COMPACTION_COMMIT_WAIT_MS = 10_000
 /** 等待轮询初始间隔与上限；早期快检，长等待轻度退避以减少无效存储读取。 */

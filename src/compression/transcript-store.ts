@@ -23,7 +23,7 @@ export interface TranscriptManifest {
 const PREFIX = "compression:transcript:"
 
 /** 输入：sessionID；输出：该会话全部 transcript key 的公共前缀。 */
-export function transcriptSessionPrefix(sessionID: string): string {
+function transcriptSessionPrefix(sessionID: string): string {
   return `${PREFIX}${sessionID}:`
 }
 

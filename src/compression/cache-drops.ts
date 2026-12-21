@@ -22,7 +22,7 @@ import {
   type RequestDiff,
 } from "../shared/cache-drops.ts"
 /** 追踪器最多在内存中保留的会话数；防止长期运行保留上百份超大请求体导致内存膨胀。 */
-export const MAX_TRACKED_SESSIONS = 32
+const MAX_TRACKED_SESSIONS = 32
 
 /** 追踪器持有的请求体总字节上限（16MB）；超过时按最旧优先淘汰，直到回到上限内。 */
 export const MAX_TRACKER_BYTES = 16 * 1024 * 1024

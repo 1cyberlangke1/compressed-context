@@ -131,7 +131,7 @@ export function deriveHandledEventTypes<S = Readonly<Record<string, unknown>>>(
  * 输出：`工具名 → 控制该工具的特征` 表（无工具的特征不进表）。
  * 预期：重复工具名以先声明者为准并在构造特征时可被契约测试发现。
  */
-export function deriveToolFeatures<S = Readonly<Record<string, unknown>>>(
+function deriveToolFeatures<S = Readonly<Record<string, unknown>>>(
   features: readonly Feature<S>[],
 ): ReadonlyMap<string, Feature<S>> {
   const tools = new Map<string, Feature<S>>()
@@ -149,7 +149,7 @@ export function deriveToolFeatures<S = Readonly<Record<string, unknown>>>(
  * 预期：子代理一律隐藏全部受控工具；否则看特征的 `settingKey` 布尔值，
  *       未声明设置键的工具恒可见；设置里没有该键时按不可见处理（安全侧）。
  */
-export function deriveToolVisibility<S extends Readonly<Record<string, unknown>>>(
+function deriveToolVisibility<S extends Readonly<Record<string, unknown>>>(
   features: readonly Feature<S>[],
   settings: S,
   roleHidden: boolean,
@@ -172,7 +172,7 @@ export function deriveToolVisibility<S extends Readonly<Record<string, unknown>>
  * 输出：需要从工具表中删除的工具名列表。
  * 预期：等价于可见性表的 false 项，供广告策略直接消费。
  */
-export function deriveHiddenTools<S extends Readonly<Record<string, unknown>>>(
+function deriveHiddenTools<S extends Readonly<Record<string, unknown>>>(
   features: readonly Feature<S>[],
   settings: S,
   roleHidden: boolean,

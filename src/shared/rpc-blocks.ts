@@ -1,5 +1,5 @@
 /** 摘要块：服务端返回 active 链，body 是渲染好的 markdown。 */
-export const BlockJson = {
+const BlockJson = {
   type: "object",
   properties: {
     id: { type: "string" },

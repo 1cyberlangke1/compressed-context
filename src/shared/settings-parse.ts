@@ -39,7 +39,7 @@ export function readSummaryPercent(value: unknown, fallback: number): number {
 }
 
 /** 输入：任意值；输出：配置里的保留压缩块数；不是数字时返回 undefined。预期：不设上下限，填多少用多少。 */
-export function readOptionalRecentT1Blocks(value: unknown): number | undefined {
+function readOptionalRecentT1Blocks(value: unknown): number | undefined {
   return SETTINGS_SPEC.recentT1Blocks.normalizeOptional(value)
 }
 

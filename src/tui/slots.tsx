@@ -74,7 +74,7 @@ export function defineTuiSlot<D extends TuiSlotDefinition>(definition: D): D {
 /**
  * 全部内置槽位（侧栏分区通过 `priority` 与其他插件交织排序）。
  */
-export const TUI_SLOTS: readonly TuiSlotDefinition[] = [
+const TUI_SLOTS: readonly TuiSlotDefinition[] = [
   defineTuiSlot({
     name: "context-panel",
     append: "sidebar.content",

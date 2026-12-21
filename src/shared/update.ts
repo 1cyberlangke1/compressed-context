@@ -57,7 +57,7 @@ export type SpawnLike = (
  * 预期：显式地址优先；否则环境变量非空时用它，空值/未设置回退官方地址；
  *       只接受 http/https 的绝对地址，避免把任意字符串拼进请求。
  */
-export function registryBaseUrl(
+function registryBaseUrl(
   explicit?: string,
   env: Readonly<Record<string, string | undefined>> = process.env,
 ): string {

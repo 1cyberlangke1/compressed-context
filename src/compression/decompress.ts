@@ -32,9 +32,9 @@ import {
 } from "./transcript-store.ts"
 
 /** 内联返回的默认字符上限；运行时由设置覆盖。 */
-export const INLINE_MAX = 10_000
+const INLINE_MAX = 10_000
 /** 临时文件数量默认上限；运行时由设置覆盖。 */
-export const TEMP_CAP = DEFAULT_TEMP_FILE_CAP
+const TEMP_CAP = DEFAULT_TEMP_FILE_CAP
 
 /** decompress 的运行时限制。 */
 export interface DecompressLimits {

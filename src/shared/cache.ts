@@ -9,10 +9,10 @@
 import { cacheDropsEqual, parseCacheDrops, type CacheDrop } from "./cache-drops.ts"
 
 /** 每个会话一份，key 里带 sessionID，父/子会话互不影响。 */
-export const CACHE_HISTORY_PREFIX = "cache:history:"
+const CACHE_HISTORY_PREFIX = "cache:history:"
 
 /** 轻量样本键：只存最近 10 条命中率，不夹带任何突变报文。 */
-export const CACHE_SAMPLES_PREFIX = "cache:samples:"
+const CACHE_SAMPLES_PREFIX = "cache:samples:"
 
 /** 只保留最近 10 次请求。 */
 export const CACHE_HISTORY_LIMIT = 10
@@ -37,7 +37,7 @@ export interface CacheHistory {
   readonly drops: readonly CacheDrop[]
 }
 
-export const EMPTY_CACHE_HISTORY: CacheHistory = { v: 2, samples: [], drops: [] }
+const EMPTY_CACHE_HISTORY: CacheHistory = { v: 2, samples: [], drops: [] }
 
 /**
  * 输入：总输入 token + 命中 token。

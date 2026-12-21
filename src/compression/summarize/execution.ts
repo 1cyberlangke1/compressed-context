@@ -11,7 +11,7 @@ import type { GenerateLike, ModelRefLike, SessionGenerateLike, SummaryChoiceCand
 const SUMMARY_ATTEMPTS = 3
 
 /** 单次摘要生成默认超时（3 分钟）：防止底层模型流式卡死把会话锁住 30 分钟。 */
-export const DEFAULT_GENERATE_TIMEOUT_MS = 180_000
+const DEFAULT_GENERATE_TIMEOUT_MS = 180_000
 
 /** 输入：Promise + 超时毫秒数 + 可选 AbortSignal；输出：带超时与取消保护的 Promise。 */
 async function withTimeoutAndAbort<T>(

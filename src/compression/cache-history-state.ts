@@ -25,7 +25,7 @@ export function pendingWritesFor(storage: StorageLike): PendingSampleWrites {
 }
 
 /** 旧 `cache:history` 迁移状态；按 storage 实例隔离，避免测试之间共享。 */
-export const legacyMigrations = new WeakMap<
+const legacyMigrations = new WeakMap<
   StorageLike,
   { readonly inFlight: Set<string>; readonly checked: Set<string> }
 >()

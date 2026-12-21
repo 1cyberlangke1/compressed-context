@@ -8,7 +8,7 @@ import type { ContextMessage } from "./prompt-tokens.ts"
  * 输出：它的正文。
  * 预期：不同版本把正文放在 `text` 或 `content[].text`，两种都要认；都没有就返回空串，绝不抛错。
  */
-export function messageTextOf(message: unknown): string {
+function messageTextOf(message: unknown): string {
   if (typeof message !== "object" || message === null) return ""
   const record = message as Record<string, unknown>
   const direct = record["text"]

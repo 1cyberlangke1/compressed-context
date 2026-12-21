@@ -22,7 +22,7 @@ import { applySettingsMutation, snapshotSettings } from "./settings-draft.ts"
 import type { UpdateSettings } from "./types.ts"
 
 /** 启动读取失败后的重试等待毫秒数；失败一次后依次等待再重试。 */
-export const SETTINGS_LOAD_RETRY_DELAYS_MS = [200, 500, 1000] as const
+const SETTINGS_LOAD_RETRY_DELAYS_MS = [200, 500, 1000] as const
 
 export interface SettingsControllerInput {
   readonly context: Context

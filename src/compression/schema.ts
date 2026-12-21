@@ -90,7 +90,7 @@ export type SummaryInput = Schema.Schema.Type<typeof SummaryInput>
  *
  * 与 SummaryInput 的差别只有 goal：JSON 模式没有 goal 就没有内容可写。
  */
-export const JsonSummaryInput = Schema.Struct({
+const JsonSummaryInput = Schema.Struct({
   goal: Schema.String,
   title: Schema.optional(Schema.String),
   constraints: Schema.optional(Schema.Array(Schema.String)),
@@ -108,13 +108,13 @@ export const JsonSummaryInput = Schema.Struct({
 })
 
 /** Markdown 模式的模型输入：正文必填；title 可选，传了就省掉从首行提取。 */
-export const MarkdownSummaryInput = Schema.Struct({
+const MarkdownSummaryInput = Schema.Struct({
   markdown: Schema.String,
   title: Schema.optional(Schema.String),
 })
 
 /** Babel 模式的模型输入：正文必填；title 可选，目标从首行 `G=` 解析。 */
-export const BabelSummaryInput = Schema.Struct({
+const BabelSummaryInput = Schema.Struct({
   babel: Schema.String,
   title: Schema.optional(Schema.String),
 })

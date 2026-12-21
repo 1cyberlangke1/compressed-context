@@ -2,8 +2,8 @@ import { isBabelSummary, isMarkdownSummary, type Summary } from "./schema.ts"
 import { summaryChars } from "./summary.ts"
 
 export const MIN_SUMMARY_CHARS = 200
-export const MIN_MERGE_SUMMARY_CHARS = 80
-export const MIN_ULTRA_SUMMARY_CHARS = 40
+const MIN_MERGE_SUMMARY_CHARS = 80
+const MIN_ULTRA_SUMMARY_CHARS = 40
 export const MAX_SUMMARY_CHARS = 20_000
 
 /** 输入：层级；输出：该层允许的最短摘要字符数；tier≥3 都按 T3 的下限。 */

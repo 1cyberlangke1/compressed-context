@@ -144,7 +144,7 @@ function buildValue(
  * 输出：该值规范 JSON 的码点数，与 `codePointLength(canonicalJson(v))` 严格一致。
  * 预期：数值累加不物化整棵规范字符串，避免逐层拼接的分配。
  */
-export function canonicalJsonChars(value: unknown): number {
+function canonicalJsonChars(value: unknown): number {
   if (typeof value === "string") return jsonStringCodePointLength(value)
   if (value === null || typeof value !== "object") {
     return codePointLength(value === undefined ? "null" : JSON.stringify(value))

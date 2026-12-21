@@ -139,7 +139,7 @@ export interface HeaderUpdateBadge {
 }
 
 /** 单个 `segment` 选项总标签字符宽度上限，超宽说明应换用 `select`。 */
-export const MAX_SEGMENT_LABEL_CHARS = 24
+const MAX_SEGMENT_LABEL_CHARS = 24
 
 /** 仅 `header` 与 `note` 不可聚焦，其余 6 种控件行均可聚焦。 */
 export function isFocusableRow(row: SettingsRow): boolean {

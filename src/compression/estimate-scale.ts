@@ -8,10 +8,10 @@ export const SCALE_FACTOR_MAX = 3
 /** 安全观测时倍率向 1 回落的保留系数。 */
 export const SCALE_DECAY = 0.95
 /** 真实/估算超过这个比值视为脏观测，整条忽略（旧事故是 4.55x）。 */
-export const MAX_OBSERVATION_RATIO = 3
+const MAX_OBSERVATION_RATIO = 3
 
-export const SCALE_MODEL_PREFIX = "estimate:scale:model:"
-export const SCALE_EXACT_PREFIX = "estimate:scale:"
+const SCALE_MODEL_PREFIX = "estimate:scale:model:"
+const SCALE_EXACT_PREFIX = "estimate:scale:"
 
 export interface ScaleState {
   readonly version: 1
@@ -32,7 +32,7 @@ export interface ModelIdentityLike {
 }
 
 /** 输入：模型名；输出：共享层归一化名字（去首尾空白 + 小写）。 */
-export function normalizeScaleModelName(id: string): string {
+function normalizeScaleModelName(id: string): string {
   return id.trim().toLowerCase()
 }
 
@@ -47,7 +47,7 @@ export function exactScaleKey(model: ModelIdentityLike): string {
 }
 
 /** 输入：任意值；输出：合法状态或 undefined。预期：越界倍率（如旧 4.55x 状态）一律拒绝。 */
-export function parseScaleState(value: unknown): ScaleState | undefined {
+function parseScaleState(value: unknown): ScaleState | undefined {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined
   const record = value as Record<string, unknown>
   if (record["version"] !== 1) return undefined

@@ -90,8 +90,8 @@ export function formatCompactionTransition(
 }
 
 /** 客户端进度条过期兜底时长：若后端崩溃/断连未发 active=false，自动隐藏并停止定时器。 */
-export const COMPACTION_STALE_TTL_MS = 180_000
-export const MIGRATION_STALE_TTL_MS = 120_000
+const COMPACTION_STALE_TTL_MS = 180_000
+const MIGRATION_STALE_TTL_MS = 120_000
 
 const visualWidth = displayWidth
 export const truncateVisual = truncateDisplay

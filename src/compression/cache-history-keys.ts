@@ -1,8 +1,8 @@
 /** 突变元数据列表键前缀（不含大报文 bodies，仅在发生突变时读写）。 */
-export const CACHE_DROPS_PREFIX = "cache:drops:"
+const CACHE_DROPS_PREFIX = "cache:drops:"
 
 /** 单条突变完整报文键前缀（按 messageID 独立落盘，只在创建与淘汰时触碰）。 */
-export const CACHE_DROP_BODIES_PREFIX = "cache:drop-bodies:"
+const CACHE_DROP_BODIES_PREFIX = "cache:drop-bodies:"
 
 /** 并行读写/删除单条报文键的批次上限。 */
 export const BODIES_BATCH_SIZE = 8

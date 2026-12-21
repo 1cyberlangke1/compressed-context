@@ -1,5 +1,5 @@
 /** 一条缓存命中样本。 */
-export const CacheSampleJson = {
+const CacheSampleJson = {
   type: "object",
   properties: {
     messageID: { type: "string" },
@@ -29,10 +29,10 @@ function dropNodeJson(depth: number): Record<string, unknown> {
   }
 }
 
-export const CacheDropTreeJson = { type: "array", items: dropNodeJson(3) } as const
+const CacheDropTreeJson = { type: "array", items: dropNodeJson(3) } as const
 
 /** 一条缓存突变记录。 */
-export const CacheDropJson = {
+const CacheDropJson = {
   type: "object",
   properties: {
     messageID: { type: "string" },

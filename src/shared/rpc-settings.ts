@@ -45,7 +45,7 @@ export const ModelOverrideJson: SettingsObjectJson = {
 }
 
 /** 键是 `provider/model` 或单独的模型名。 */
-export const ModelsJson = {
+const ModelsJson = {
   type: "object",
   additionalProperties: ModelOverrideJson,
 } as const

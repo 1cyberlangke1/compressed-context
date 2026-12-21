@@ -186,7 +186,7 @@ function firstNonEmpty(...values: readonly (string | undefined)[]): string {
 }
 
 /** 输入：模型原始文本；输出：去掉代码围栏和首尾空白的文本。 */
-export function cleanBabel(text: string): string {
+function cleanBabel(text: string): string {
   return text
     .trim()
     .replace(/^```(?:babel|babeltele|text|md|markdown)?\s*/i, "")

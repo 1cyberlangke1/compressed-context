@@ -6,7 +6,7 @@ const TOOL_RESULT_MAX = 2_000
 /** 工具调用参数最多保留的字符数。 */
 const TOOL_INPUT_MAX = 500
 /** 整份 transcript 的字符上限，防止侧调用自身溢出。 */
-export const TRANSCRIPT_MAX = 200_000
+const TRANSCRIPT_MAX = 200_000
 
 function truncate(value: string, max: number): string {
   return value.length <= max ? value : `${value.slice(0, max)}…[truncated]`

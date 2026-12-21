@@ -89,7 +89,7 @@ export function getSidebarHub(): SidebarHubState {
 }
 
 /** 输入：调度中心状态；输出：按 priority 升序、同优先级按注册顺序排列的只读数组。 */
-export function sortedSidebarItems(hub: SidebarHubState): readonly SidebarHubItem[] {
+function sortedSidebarItems(hub: SidebarHubState): readonly SidebarHubItem[] {
   return [...hub.items.values()].sort((a, b) => (a.priority !== b.priority ? a.priority - b.priority : a.order - b.order))
 }
 

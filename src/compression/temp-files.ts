@@ -6,7 +6,7 @@ import { join } from "node:path"
 /** 临时文件名统一前缀；启动清理只碰这个前缀。 */
 export const TEMP_FILE_PREFIX = "compressed-context-"
 /** 默认保留 24 小时；设置可以覆盖。 */
-export const DEFAULT_TEMP_FILE_MAX_AGE_MS = 24 * 60 * 60 * 1000
+const DEFAULT_TEMP_FILE_MAX_AGE_MS = 24 * 60 * 60 * 1000
 /** 单次解压默认最多保留多少个文件。 */
 export const DEFAULT_TEMP_FILE_CAP = 50
 
@@ -43,7 +43,7 @@ export interface TempFileStore {
 }
 
 /** 输入：会话；输出：短且稳定的文件名标记；预期：不把原始 sessionID 写进磁盘。 */
-export function sessionToken(sessionID: string): string {
+function sessionToken(sessionID: string): string {
   return createHash("sha256").update(sessionID).digest("hex").slice(0, 12)
 }
 

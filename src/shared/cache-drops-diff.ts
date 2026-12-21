@@ -101,8 +101,10 @@ function isWindowShift(
   if (!Object.prototype.hasOwnProperty.call(prev, firstKey)) return false
   const before = prev[firstKey]
   if (!Array.isArray(before)) return false
-  const first = canonicalJson(firstValue)
-  return before.findIndex((item) => canonicalJson(item) === first) > 0
+  for (let i = 0; i < before.length; i += 1) {
+    if (jsonDeepEqual(before[i], firstValue)) return i > 0
+  }
+  return false
 }
 
 /** 输入：段标识 + 两侧原文；输出：新增/删除段的断点（偏移固定为 0）。 */
@@ -130,10 +132,6 @@ export function diffRequests(prevBody: string, nextBody: string): RequestDiff {
   const prevObj = parseJsonObject(prevBody)
   const nextObj = parseJsonObject(nextBody)
   if (prevObj === undefined || nextObj === undefined) return { cause: "none", outline: [], tree: [] }
-  // 语义相等（仅键序/空白不同）：栈比较不序列化整棵报文，直接走 none。
-  if (jsonDeepEqual(prevObj, nextObj)) {
-    return { cause: "none", outline: segmentsOfObject(nextObj), tree: treeFromObject(nextObj) }
-  }
   const outline = segmentsOfObject(nextObj)
   const tree = treeFromObject(nextObj)
   // 窗口后移只在真正归类时求值一次并缓存；逐段对比全部懒序列化（只序列化走到差异的那一段）。

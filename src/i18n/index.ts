@@ -19,7 +19,7 @@ export function resolveMessages(locale: string | undefined): Messages {
  * 输出：系统 locale。
  * 预期：运行时拿不到时回退 `en`，保证始终有文案。
  */
-export function detectLocale(): string {
+function detectLocale(): string {
   try {
     return Intl.DateTimeFormat().resolvedOptions().locale
   } catch {
