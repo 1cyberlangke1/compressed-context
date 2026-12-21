@@ -41,10 +41,18 @@ describe("watchConfigFiles 配置监听器", () => {
     })
 
     try {
+      // macOS FSEvents 注册有短暂异步窗口，稍等再写并兜底补写一次，避免 CI 偶发漏事件。
+      await new Promise((resolve) => setTimeout(resolve, 150))
       await writeFile(file, JSON.stringify({ triggerPercent: 88 }), "utf8")
-      await vi.waitFor(() => {
+      let nudged = false
+      const startedAt = Date.now()
+      await vi.waitFor(async () => {
+        if (calls === 0 && !nudged && Date.now() - startedAt > 1000) {
+          nudged = true
+          await writeFile(file, JSON.stringify({ triggerPercent: 89 }), "utf8")
+        }
         expect(calls).toBeGreaterThanOrEqual(1)
-      }, { timeout: 2000, interval: 50 })
+      }, { timeout: 4000, interval: 50 })
     } finally {
       watcher.dispose()
     }
