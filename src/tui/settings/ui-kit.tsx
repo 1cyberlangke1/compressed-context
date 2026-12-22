@@ -97,9 +97,11 @@ export function SettingsPanel(props: SettingsPanelProps) {
         subDialogPending = false
         return
       }
-      void Promise.resolve(task()).finally(() => {
-        subDialogPending = false
-      })
+      void Promise.resolve(task())
+        .catch(() => undefined)
+        .finally(() => {
+          subDialogPending = false
+        })
     }, 0)
   }
 

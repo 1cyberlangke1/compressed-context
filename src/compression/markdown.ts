@@ -55,17 +55,32 @@ export function markdownGoal(text: string): string {
   return clamp(cleaned, 160)
 }
 
-/** 输入：文本；输出：去掉外层 markdown 代码围栏后的正文（保留非 markdown 围栏与内层围栏）。 */
+/** 输入：文本；输出：去掉外层 markdown 代码围栏后的正文（仅当首行围栏一直闭合到末行时才剥离）。 */
 function cleanMarkdown(text: string): string {
   const normalized = text.replaceAll("\r\n", "\n").trim()
-  const opening = /^```(?:markdown|md)?[ \t]*\n/i.exec(normalized)
+  const opening = /^(`{3,})(?:markdown|md)?[ \t]*\n/i.exec(normalized)
   if (opening === null) return normalized
-  const rest = normalized.slice(opening[0].length)
-  if (!rest.endsWith("\n```")) return normalized
-  const inner = rest.slice(0, -4)
-  const innerFenceLines = inner.split("\n").filter((line) => line.trimStart().startsWith("```")).length
-  if (innerFenceLines % 2 !== 0) return normalized
-  return inner.trim()
+  const fenceLen = opening[1]?.length ?? 3
+  const lines = normalized.split("\n")
+  if (lines.length < 2) return normalized
+  const closingRe = new RegExp(`^[ \\t]*\`{${String(fenceLen)},}[ \\t]*$`)
+  if (!closingRe.test(lines[lines.length - 1] ?? "")) return normalized
+  let innerOpenLen = 0
+  for (let i = 1; i < lines.length - 1; i += 1) {
+    const line = (lines[i] ?? "").trimStart()
+    const match = /^(`{3,})(.*)$/.exec(line)
+    if (match === null) continue
+    const len = match[1]?.length ?? 3
+    const info = (match[2] ?? "").trim()
+    if (innerOpenLen === 0) {
+      if (info.length === 0 && len >= fenceLen) return normalized
+      innerOpenLen = len
+    } else if (info.length === 0 && len >= innerOpenLen) {
+      innerOpenLen = 0
+    }
+  }
+  if (innerOpenLen !== 0) return normalized
+  return lines.slice(1, -1).join("\n").trim()
 }
 
 /** 输入：Markdown 正文 + 可选标题；输出：规范 Markdown 摘要。 */

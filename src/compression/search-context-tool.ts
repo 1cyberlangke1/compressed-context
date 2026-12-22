@@ -201,7 +201,7 @@ export async function executeSearchContext(
       lines.push(...summaryPage)
     }
 
-    const nextOffset = offset + returned < total ? offset + returned : undefined
+    const nextOffset = returned > 0 && offset + returned < total ? offset + returned : undefined
     if (nextOffset !== undefined) {
       lines.push(`next: offset=${nextOffset.toString()} (${nextOffset.toString()}/${total.toString()})`)
     }

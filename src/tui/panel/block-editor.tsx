@@ -59,7 +59,9 @@ export function BlockEditorDialog(props: {
   onCleanup(() => {
     disposed = true
   })
-  const height = Math.max(10, Math.min(28, props.context.renderer.height - 8))
+  const rawHeight = props.context.renderer.height
+  const safeHeight = Number.isFinite(rawHeight) && rawHeight > 0 ? rawHeight : 40
+  const height = Math.max(10, Math.min(28, safeHeight - 8))
 
   /** 输入：无；输出：无。预期：只有用户明确触发才写盘；文本没变且不是把待合入纠错原地落盘就直接关掉，不碰状态。 */
   const save = async (): Promise<void> => {

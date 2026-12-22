@@ -100,7 +100,11 @@ export function SummaryDialog(props: {
   readonly sessionID: string
   readonly onSaved: () => void
 }) {
-  const viewportHeight = createMemo(() => Math.max(8, Math.min(30, props.context.renderer.height - 8)))
+  const viewportHeight = createMemo(() => {
+    const raw = props.context.renderer.height
+    const safe = Number.isFinite(raw) && raw > 0 ? raw : 40
+    return Math.max(8, Math.min(30, safe - 8))
+  })
   const [editHovered, setEditHovered] = createSignal(false)
   const editColor = () =>
     editHovered() ? props.theme.text.feedback.info.base : props.theme.text.muted

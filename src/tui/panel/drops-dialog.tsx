@@ -179,12 +179,16 @@ export function DropsDialog(props: {
       cancelled = true
     })
   })
+  const safeHeight = () => {
+    const raw = props.context.renderer.height
+    return Number.isFinite(raw) && raw > 0 ? raw : 40
+  }
   const listHeight = createMemo(() =>
-    Math.max(MIN_LIST_ROWS, Math.min(MAX_LIST_ROWS, Math.floor(props.context.renderer.height / 8))),
+    Math.max(MIN_LIST_ROWS, Math.min(MAX_LIST_ROWS, Math.floor(safeHeight() / 8))),
   )
   /** 详情区吃掉剩余高度；给标题、火花线、列表和底部提示留出固定行数。 */
   const detailHeight = createMemo(() =>
-    Math.max(6, Math.min(30, props.context.renderer.height - listHeight() - 14)),
+    Math.max(6, Math.min(30, safeHeight() - listHeight() - 14)),
   )
 
   return (

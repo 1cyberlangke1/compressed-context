@@ -54,6 +54,20 @@ export function extractMessagePlainText(message: StoredMessage): string {
   return parts.join("\n")
 }
 
+function snapSurrogateStart(text: string, index: number): number {
+  if (index <= 0 || index >= text.length) return index
+  const code = text.charCodeAt(index)
+  const prev = text.charCodeAt(index - 1)
+  return code >= 0xdc00 && code <= 0xdfff && prev >= 0xd800 && prev <= 0xdbff ? index - 1 : index
+}
+
+function snapSurrogateEnd(text: string, index: number): number {
+  if (index <= 0 || index >= text.length) return index
+  const prev = text.charCodeAt(index - 1)
+  const next = text.charCodeAt(index)
+  return prev >= 0xd800 && prev <= 0xdbff && next >= 0xdc00 && next <= 0xdfff ? index - 1 : index
+}
+
 /** 输入：纯文本 + 查询词列表；输出：带最早命中上下文的紧凑片段。 */
 export function buildSnippet(text: string, terms: readonly string[], maxChars = 220): string {
   const clean = text.replace(/\s+/g, " ").trim()
@@ -66,9 +80,12 @@ export function buildSnippet(text: string, terms: readonly string[], maxChars = 
     const hit = lower.indexOf(needle)
     if (hit >= 0 && (idx < 0 || hit < idx)) idx = hit
   }
-  if (idx < 0) return `${clean.slice(0, maxChars)}…`
-  const start = Math.max(0, idx - 60)
-  const end = Math.min(clean.length, start + maxChars)
+  if (idx < 0) {
+    const headEnd = snapSurrogateEnd(clean, maxChars)
+    return `${clean.slice(0, headEnd)}…`
+  }
+  const start = snapSurrogateStart(clean, Math.max(0, idx - 60))
+  const end = snapSurrogateEnd(clean, Math.min(clean.length, start + maxChars))
   const prefix = start > 0 ? "…" : ""
   const suffix = end < clean.length ? "…" : ""
   return `${prefix}${clean.slice(start, end)}${suffix}`

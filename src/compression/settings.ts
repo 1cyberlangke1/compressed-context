@@ -39,7 +39,7 @@ export function clearConfigCache(): void {
 
 /** 输入：配置路径列表；输出：稳定的缓存键。 */
 function configCacheKey(paths: readonly string[]): string {
-  return paths.join("\n")
+  return JSON.stringify(paths)
 }
 
 /**
@@ -107,7 +107,7 @@ export async function readStoredWindow(
 ): Promise<number | undefined> {
   const read = async (key: string): Promise<number | undefined> => {
     const value = await ctx.storage.get(key).catch(() => undefined)
-    return typeof value === "number" && value > 0 ? value : undefined
+    return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined
   }
   if (sessionID !== undefined) {
     const model = await ctx.session

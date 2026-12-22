@@ -7,7 +7,7 @@
  */
 
 import type { Context } from "@opencode/plugin/tui/context"
-import { createSignal, Show, type JSX } from "solid-js"
+import { createSignal, onCleanup, Show, type JSX } from "solid-js"
 
 import { resolveMessages } from "../../i18n/index.ts"
 import { CloseButton, fitSingleLine, StaticText } from "./ui-kit-primitives.tsx"
@@ -99,25 +99,33 @@ export function runUnifiedDialog<T>(
 ): Promise<T> {
   return new Promise((resolve) => {
     const [settled, setSettled] = createSignal(false)
+    let active = true
     const finish = (value: T): void => {
       if (settled()) return
       setSettled(true)
       setTimeout(() => {
-        if (clearOn(value)) context.ui.dialog.clear()
+        if (active && clearOn(value)) context.ui.dialog.clear()
         resolve(value)
       }, 0)
     }
     const dialogCopy = resolveMessages(locale).dialog
-    context.ui.dialog.show(() =>
-      render({
+    context.ui.dialog.show(() => {
+      onCleanup(() => {
+        active = false
+        if (!settled()) {
+          setSettled(true)
+          resolve(undefined as T)
+        }
+      })
+      return render({
         finish,
         isSettled: settled,
         theme: () => context.theme,
         width: () => resolveDialogWidth(context),
         dialogCopy,
         km: dialogCopy.keymap,
-      }),
-    )
+      })
+    })
     applyCompactCentered(context)
   })
 }

@@ -107,6 +107,7 @@ export async function registerSettingsRpc(
     },
     settingsSet: async (input) => {
       const layers = readLayers(input)
+      clearConfigCache()
       const current = await loadSettings(ctx, layers)
       const rawInput = input as Record<string, unknown>
       const sanitizedInput =

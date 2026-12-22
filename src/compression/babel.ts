@@ -168,12 +168,32 @@ function firstNonEmpty(...values: readonly (string | undefined)[]): string {
   return ""
 }
 
-/** 输入：模型原始文本；输出：去掉代码围栏和首尾空白的文本。 */
+/** 输入：模型原始文本；输出：去掉配对的外层代码围栏和首尾空白的文本。 */
 function cleanBabel(text: string): string {
-  const trimmed = text.trim()
-  const opening = /^```(?:babel|babeltele|text|md|markdown)?\s*/i.exec(trimmed)
-  if (opening === null) return trimmed
-  return trimmed.slice(opening[0].length).replace(/\s*```$/, "").trim()
+  const normalized = text.replaceAll("\r\n", "\n").trim()
+  const opening = /^(`{3,})(?:babel|babeltele|text|md|markdown)?[ \t]*\n/i.exec(normalized)
+  if (opening === null) return normalized
+  const fenceLen = opening[1]?.length ?? 3
+  const lines = normalized.split("\n")
+  if (lines.length < 2) return normalized
+  const closingRe = new RegExp(`^[ \\t]*\`{${String(fenceLen)},}[ \\t]*$`)
+  if (!closingRe.test(lines[lines.length - 1] ?? "")) return normalized
+  let innerOpenLen = 0
+  for (let i = 1; i < lines.length - 1; i += 1) {
+    const line = (lines[i] ?? "").trimStart()
+    const match = /^(`{3,})(.*)$/.exec(line)
+    if (match === null) continue
+    const len = match[1]?.length ?? 3
+    const info = (match[2] ?? "").trim()
+    if (innerOpenLen === 0) {
+      if (info.length === 0 && len >= fenceLen) return normalized
+      innerOpenLen = len
+    } else if (info.length === 0 && len >= innerOpenLen) {
+      innerOpenLen = 0
+    }
+  }
+  if (innerOpenLen !== 0) return normalized
+  return lines.slice(1, -1).join("\n").trim()
 }
 
 function lineEndAt(text: string, from: number): readonly [number, number] {

@@ -7,7 +7,7 @@
  */
 
 import type { Context } from "@opencode/plugin/tui/context"
-import { createMemo, createSignal, For, Show } from "solid-js"
+import { createMemo, createSignal, For, onCleanup, Show } from "solid-js"
 
 import { bindCommands } from "../keymap.ts"
 import {
@@ -377,25 +377,31 @@ export function showUnifiedProgress(
 ): UnifiedProgressHandle {
   const [message, setMessage] = createSignal(initial)
   let closed = false
+  let active = true
   const close = (): void => {
     if (closed) return
     closed = true
-    context.ui.dialog.clear()
+    if (active) context.ui.dialog.clear()
   }
-  context.ui.dialog.show(() => (
-    <DialogShell
-      context={context}
-      title={title}
-      width={resolveDialogWidth(context)}
-      onClose={close}
-    >
-      <box paddingLeft={1} paddingRight={1}>
-        <text fg={context.theme.text.muted} wrapMode="word" selectable={false}>
-          {message()}
-        </text>
-      </box>
-    </DialogShell>
-  ))
+  context.ui.dialog.show(() => {
+    onCleanup(() => {
+      active = false
+    })
+    return (
+      <DialogShell
+        context={context}
+        title={title}
+        width={resolveDialogWidth(context)}
+        onClose={close}
+      >
+        <box paddingLeft={1} paddingRight={1}>
+          <text fg={context.theme.text.muted} wrapMode="word" selectable={false}>
+            {message()}
+          </text>
+        </box>
+      </DialogShell>
+    )
+  })
   applyCompactCentered(context)
   return {
     update: (line: string) => {

@@ -2,7 +2,8 @@ import { createEffect, createSignal, onCleanup, type Accessor } from "solid-js"
 
 /** 与摘要块 / 缓存突变列表一致的侧栏滚动高度上限：跟随终端高度并夹在 5..12 行。 */
 export function sidebarListHeight(rendererHeight: number): number {
-  return Math.max(5, Math.min(12, Math.floor(rendererHeight / 5)))
+  const safeHeight = Number.isFinite(rendererHeight) && rendererHeight > 0 ? rendererHeight : 40
+  return Math.max(5, Math.min(12, Math.floor(safeHeight / 5)))
 }
 
 /**

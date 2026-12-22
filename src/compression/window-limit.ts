@@ -76,9 +76,9 @@ export async function effectiveLimit(
     if (typeof owner === "string" && owner !== `${model.providerID}/${model.id}`) return undefined
   }
   const scoped = await storage.get(effectiveWindowKey(sessionID))
-  if (typeof scoped === "number" && scoped > 0) return scoped
+  if (typeof scoped === "number" && Number.isFinite(scoped) && scoped > 0) return scoped
   const stored = await storage.get(EFFECTIVE_WINDOW_KEY)
-  return typeof stored === "number" && stored > 0 ? stored : undefined
+  return typeof stored === "number" && Number.isFinite(stored) && stored > 0 ? stored : undefined
 }
 
 /** 输入：插件上下文 + 模型标识 + 窗口；输出：无；预期：变化时写进 storage 供 TUI 读取，失败不影响压缩。 */

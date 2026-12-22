@@ -78,8 +78,35 @@ export function splitCandidate(value: unknown): { readonly candidate: unknown; r
  * 预期：接受 `candidate: N`（可带标题/加粗/中文冒号），也接受模型直接返回 JSON；
  *       两种形状都解析失败才返回 undefined。
  */
+function stripPairedOuterFence(text: string): string {
+  const normalized = text.replaceAll("\r\n", "\n").trim()
+  const opening = /^(`{3,})(?:markdown|md)?[ \t]*\n/i.exec(normalized)
+  if (opening === null) return normalized
+  const fenceLen = opening[1]?.length ?? 3
+  const lines = normalized.split("\n")
+  if (lines.length < 2) return normalized
+  const closingRe = new RegExp(`^[ \\t]*\`{${String(fenceLen)},}[ \\t]*$`)
+  if (!closingRe.test(lines[lines.length - 1] ?? "")) return normalized
+  let innerOpenLen = 0
+  for (let i = 1; i < lines.length - 1; i += 1) {
+    const line = (lines[i] ?? "").trimStart()
+    const match = /^(`{3,})(.*)$/.exec(line)
+    if (match === null) continue
+    const len = match[1]?.length ?? 3
+    const info = (match[2] ?? "").trim()
+    if (innerOpenLen === 0) {
+      if (info.length === 0 && len >= fenceLen) return normalized
+      innerOpenLen = len
+    } else if (info.length === 0 && len >= innerOpenLen) {
+      innerOpenLen = 0
+    }
+  }
+  if (innerOpenLen !== 0) return normalized
+  return lines.slice(1, -1).join("\n").trim()
+}
+
 export function splitMarkdownCandidate(text: string): { readonly candidate: unknown; readonly summary: unknown } | undefined {
-  const cleaned = stripOuterFence(text, /^```(?:markdown|md)?\s*\r?\n/i, /\r?\n```$/)
+  const cleaned = stripPairedOuterFence(text)
   const match = /^\s*(?:#{1,6}\s*)?(?:\*\*)?candidate(?:\*\*)?\s*[:：]\s*(\d+)[ \t]*(?:\r?\n|$)/i.exec(cleaned)
   if (match !== null) {
     return { candidate: Number(match[1]), summary: cleaned.slice(match[0].length).trim() }

@@ -202,7 +202,7 @@ export function usePanelData(input: {
         invalidate(historyCache, key)
         void refreshCache()
       }, MIGRATION_RETRY_DELAY_MS)
-    } else if (got.migrating !== true) {
+    } else {
       cacheRetryCount = 0
       clearRetryTimer()
     }
@@ -210,6 +210,7 @@ export function usePanelData(input: {
 
   /** 输入：突变 messageID；输出：该条完整报文；预期：按需请求，失败时返回 undefined。 */
   const loadDropBodies = async (messageID: string): Promise<CacheDropBodies | undefined> => {
+    if (isDisposed()) return undefined
     try {
       return await rpc().cacheDropBodiesGet({ sessionID: key, messageID }, rpcLocation(input.context))
     } catch {
@@ -219,7 +220,7 @@ export function usePanelData(input: {
 
   /** 输入：无；输出：无；预期：从服务端拉取 active 摘要链。 */
   const refreshBlocks = async (): Promise<void> => {
-    if (!needBlocks || !input.settings().showSummaries) return
+    if (isDisposed() || !needBlocks || !input.settings().showSummaries) return
     const seq = ++blocksSeq
     invalidate(blocksCache, key)
     const next = await loadCached(blocksCache, async () =>
@@ -230,7 +231,7 @@ export function usePanelData(input: {
 
   /** 输入：无；输出：无；预期：优先通过服务端 RPC 重算最新统计，不可用时退回 session metadata。 */
   const refresh = async (): Promise<void> => {
-    if (!needStats) return
+    if (isDisposed() || !needStats) return
     const seq = ++statsSeq
     const got = await loadCached(statsCache, async () =>
       (await rpc().statsGet({ sessionID: key }, rpcLocation(input.context))).stats,
@@ -297,7 +298,11 @@ export function usePanelData(input: {
     input.context.data.on("session.metadata.updated", (event) => {
       if (event.data.sessionID !== key || !needStats) return
       const next = parseStats(event.data.metadata[STATS_KEY])
-      if (next !== undefined) setStats(next)
+      if (next !== undefined) {
+        statsSeq += 1
+        invalidate(statsCache, key)
+        setStats(next)
+      }
     }),
   )
   onCleanup(() => {

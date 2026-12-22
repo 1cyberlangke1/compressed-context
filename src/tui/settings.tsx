@@ -1,5 +1,5 @@
 import type { Context } from "@opencode/plugin/tui/context"
-import { createMemo, createSignal, onMount } from "solid-js"
+import { createMemo, createSignal, onCleanup, onMount } from "solid-js"
 
 import { resolveMessages } from "../i18n/index.ts"
 import { contextRpc, rpcLocation } from "../shared/rpc.ts"
@@ -58,13 +58,22 @@ export function SettingsCommand(props: {
     return route.type === "session" ? route.sessionID : undefined
   }
 
+  let disposed = false
+  const isDisposed = (): boolean => disposed
+  let fetchSeq = 0
+  onCleanup(() => {
+    disposed = true
+  })
+
   const fetchWindow = async (sessionID: string | undefined): Promise<void> => {
+    const seq = ++fetchSeq
     try {
       const got = await contextRpc(props.context.client).settingsGet(
         sessionID === undefined ? {} : { sessionID },
         rpcLocation(props.context),
       )
-      if (typeof got.resolvedWindow === "number" && got.resolvedWindow > 0) {
+      if (isDisposed() || seq !== fetchSeq) return
+      if (typeof got.resolvedWindow === "number" && Number.isFinite(got.resolvedWindow) && got.resolvedWindow > 0) {
         setResolvedWindow(got.resolvedWindow)
       }
     } catch {
@@ -157,6 +166,7 @@ export function SettingsCommand(props: {
         }
       }),
     })
+    if (isDisposed()) return
     if (pickedKey !== undefined) {
       let chosenKey = pickedKey
       if (!isExactKey(chosenKey) && providerCount(entries, chosenKey) > 1) {
@@ -176,6 +186,7 @@ export function SettingsCommand(props: {
               })),
           ],
         })
+        if (isDisposed()) return
         if (scope === undefined) {
           openSettings()
           return
@@ -188,7 +199,8 @@ export function SettingsCommand(props: {
   }
 
   const triggerUpdate = async (): Promise<void> => {
-    if (!(await openUpdate())) openSettings()
+    const updated = await openUpdate()
+    if (!isDisposed() && !updated) openSettings()
   }
 
   const updateBadge = createMemo<HeaderUpdateBadge>(() => {

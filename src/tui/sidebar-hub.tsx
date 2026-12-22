@@ -11,7 +11,7 @@
  */
 
 import type { Context } from "@opencode/plugin/tui/context"
-import { createSignal, ErrorBoundary, For, onCleanup, type JSX } from "solid-js"
+import { createSignal, ErrorBoundary, For, onCleanup, Show, type JSX } from "solid-js"
 
 /** 跨插件共享的进程级注册表键。 */
 export const SIDEBAR_HUB_SYMBOL = Symbol.for("my-opencode-sidebar-hub:v1")
@@ -118,19 +118,23 @@ export function SidebarHubHost(props: { readonly hub: SidebarHubState; readonly 
 
   return (
     <box width="100%" flexDirection="column" gap={1}>
-      <For each={items()}>
-        {(item) => (
-          <ErrorBoundary fallback={() => null}>
-            {(() => {
-              try {
-                return item.render({ sessionID: props.sessionID })
-              } catch {
-                return null
-              }
-            })()}
-          </ErrorBoundary>
+      <Show when={props.sessionID} keyed>
+        {(sessionID) => (
+          <For each={items()}>
+            {(item) => (
+              <ErrorBoundary fallback={() => null}>
+                {(() => {
+                  try {
+                    return item.render({ sessionID })
+                  } catch {
+                    return null
+                  }
+                })()}
+              </ErrorBoundary>
+            )}
+          </For>
         )}
-      </For>
+      </Show>
     </box>
   )
 }

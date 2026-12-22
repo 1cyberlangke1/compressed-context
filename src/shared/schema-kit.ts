@@ -36,7 +36,7 @@ export function normalizeSemanticEndpointUrl(raw: string): string | undefined {
     const parsed = new URL(trimmed)
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined
     if (parsed.username.length > 0 || parsed.password.length > 0) return undefined
-    if (parsed.search.length > 0 || parsed.hash.length > 0) return undefined
+    if (parsed.search.length > 0 || parsed.hash.length > 0 || trimmed.includes("?") || trimmed.includes("#")) return undefined
     return trimmed.replace(/\/+$/, "")
   } catch {
     return undefined
@@ -87,7 +87,8 @@ export const SETTINGS_SPEC = {
     defaultValue: 10, min: 1, max: 90, server: true, modelOverride: true, action: "totalPercent", group: "summary",
   }),
   recentT1Blocks: defineNumberSetting("recentT1Blocks", {
-    defaultValue: 2, server: true, modelOverride: true, action: "recentT1Blocks", group: "compression",
+    defaultValue: 2, server: true, modelOverride: true,
+    action: "recentT1Blocks", group: "compression",
   }),
   summaryLanguage: defineEnumSetting("summaryLanguage", ["auto", "zh", "en"] as const, {
     defaultValue: "auto", server: true, action: "summaryLanguage", group: "summary",

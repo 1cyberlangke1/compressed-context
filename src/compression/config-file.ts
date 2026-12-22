@@ -184,6 +184,7 @@ export function diffRemovedPaths(
 ): string[][] {
   const removed: string[][] = []
   for (const [key, value] of Object.entries(current)) {
+    if (UNSAFE_CONFIG_KEYS.has(key)) continue
     const path = [...prefix, key]
     if (!Object.hasOwn(next, key)) {
       removed.push(path)
