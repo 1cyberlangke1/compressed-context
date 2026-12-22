@@ -15,6 +15,7 @@ import {
   recordScaleFeedback,
 } from "./compression/estimate-scale.ts"
 import { adoptNativeCheckpoint } from "./compression/adopt.ts"
+import { injectPendingCorrections } from "./compression/block-correction.ts"
 import { handleCompaction } from "./compression/compaction.ts"
 import { cleanupStaleTempFiles } from "./compression/decompress.ts"
 import { reconcileAll, startSessionEvents } from "./compression/events.ts"
@@ -419,6 +420,15 @@ export default Plugin.define({
 
         // 单次上下文遍历同时算出 13 桶本地 categories 与 buckets，供 nudge / stats / auto 复用。
         let local = estimateContext({ system: event.system, tools: event.tools, messages: event.messages })
+        const preCorrectionCategories = scaledCategories(local.categories, factor)
+        // 尾部纠错只 append 在消息流末尾，不改写旧 checkpoint 前缀（保 KV-Cache）；增量计入估算。
+        const correctionNotice = await injectPendingCorrections({
+          ctx,
+          sessionID: event.sessionID,
+          messages: event.messages,
+          isSubagent,
+        })
+        if (correctionNotice !== undefined) local = addAppendedText(local, correctionNotice)
         const notice = await maybeNudge({
           ctx,
           sessionID: event.sessionID,
@@ -426,7 +436,7 @@ export default Plugin.define({
           system: event.system,
           tools: event.tools,
           model: event.model,
-          categories: scaledCategories(local.categories, factor),
+          categories: preCorrectionCategories,
           settings,
           isSubagent,
         })

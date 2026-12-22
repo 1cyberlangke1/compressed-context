@@ -2,7 +2,7 @@ import type { Plugin } from "@opencode/plugin"
 
 import { isCompactionLockOwner } from "./inflight.ts"
 import { MAX_DISTILL_ROUNDS, type Block, type CompactionPhase, type State } from "./state.ts"
-import { carryCounters, MAX_RETRY_ATTEMPTS } from "./state/transitions.ts"
+import { carryCounters, carryPendingCorrections, MAX_RETRY_ATTEMPTS } from "./state/transitions.ts"
 import { stateStore } from "./state-store.ts"
 
 /** 摘要链的一次推进：已落盘块、未提交块、已合并轮数。 */
@@ -56,6 +56,9 @@ export async function saveCompactionState(input: {
     throw new Error("compaction lock lost")
   }
   return stateStore(input.storage).transact(input.sessionID, (current) => {
+    if (!isCompactionLockOwner(input.sessionID, input.lockToken)) {
+      throw new Error("compaction lock lost")
+    }
     const pending = input.chain.pending
     const attempts =
       input.attemptsMode === "increment"
@@ -66,6 +69,7 @@ export async function saveCompactionState(input: {
       blocks: input.chain.blocks,
       attempts,
       ...(pending === undefined ? {} : { pending, pendingAt: Date.now() }),
+      ...carryPendingCorrections(current),
       ...(resolvedPhase === undefined ? {} : { phase: resolvedPhase }),
       ...(input.error === undefined
         ? { distillRounds: input.chain.rounds, nudgeCount: 0 }
@@ -85,6 +89,7 @@ export async function recordCompactionFailure(
   if (!isCompactionLockOwner(sessionID, lockToken)) return
   try {
     await stateStore(storage).transact(sessionID, (current) => {
+      if (!isCompactionLockOwner(sessionID, lockToken)) return { result: undefined }
       const nextAttempts = current.attempts + 1
       const nextPhase = nextAttempts >= MAX_RETRY_ATTEMPTS ? undefined : current.phase
       const next: State = {
@@ -92,6 +97,7 @@ export async function recordCompactionFailure(
         attempts: nextAttempts,
         ...(current.pending === undefined ? {} : { pending: current.pending }),
         ...(current.pendingAt === undefined ? {} : { pendingAt: current.pendingAt }),
+        ...carryPendingCorrections(current),
         ...(nextPhase === undefined ? {} : { phase: nextPhase }),
         ...carryCounters(current),
         lastError: error instanceof Error ? (error.stack ?? error.message) : String(error),

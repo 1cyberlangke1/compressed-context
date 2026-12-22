@@ -1,6 +1,6 @@
 import { toBabelSummary } from "../babel.ts"
 import type { Summary, SummaryFields } from "../schema.ts"
-import { EMPTY_STATE, MAX_TIER, sourceIdsOf, type Block, type CompactionPhase, type State } from "./types.ts"
+import { EMPTY_STATE, MAX_TIER, sourceIdsOf, type Block, type BlockCorrection, type CompactionPhase, type State } from "./types.ts"
 
 function isStringArray(value: unknown): value is readonly string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string")
@@ -175,6 +175,53 @@ function normalizeSourceTokens(
   }
 }
 
+/** 输入：存储里的待合入纠错项；输出：合法纠错记录；形状不合法时 undefined。 */
+function parseCorrection(value: unknown): BlockCorrection | undefined {
+  if (typeof value !== "object" || value === null) return undefined
+  const record = value as Record<string, unknown>
+  if (typeof record["blockID"] !== "string" || record["blockID"].length === 0) return undefined
+  const baseAt = nonNegFinite(record["baseAt"])
+  const summaryTokens = nonNegFinite(record["summaryTokens"])
+  const at = nonNegFinite(record["at"])
+  if (baseAt === undefined || summaryTokens === undefined || summaryTokens < 1 || at === undefined) {
+    return undefined
+  }
+  const summary = parseSummary(record["summary"])
+  if (summary === undefined) return undefined
+  return {
+    blockID: record["blockID"],
+    baseAt,
+    summary,
+    summaryTokens,
+    at,
+  }
+}
+
+/**
+ * 输入：原始待合入纠错数组 + 已落盘块列表。
+ * 输出：去重且仅保留指向未合并活跃块的纠错列表。
+ * 预期：只校验已落盘 blocks 的合并关系，不校验 uncommitted pending，防止 pending 失败回滚时误丢纠错。
+ */
+function parsePendingCorrections(raw: unknown, blocks: readonly Block[]): readonly BlockCorrection[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined
+  const byId = new Map<string, Block>()
+  const consumed = new Set<string>()
+  for (const block of blocks) {
+    byId.set(block.id, block)
+    for (const sourceId of sourceIdsOf(block)) consumed.add(sourceId)
+  }
+  const deduped = new Map<string, BlockCorrection>()
+  for (const item of raw) {
+    const parsed = parseCorrection(item)
+    if (parsed === undefined) continue
+    const target = byId.get(parsed.blockID)
+    if (target === undefined || consumed.has(target.id) || target.at !== parsed.baseAt) continue
+    deduped.set(parsed.blockID, parsed)
+  }
+  const list = [...deduped.values()]
+  return list.length === 0 ? undefined : list
+}
+
 /**
  * 输入：storage 里的原始值。
  * 输出：合法状态；损坏时返回空状态。
@@ -188,6 +235,7 @@ export function parseState(value: unknown): State {
     : []
   const parsedPending = parseBlock(record["pending"])
   const { blocks, pending } = normalizeSourceTokens(parsedBlocks, parsedPending)
+  const pendingCorrections = parsePendingCorrections(record["pendingCorrections"], blocks)
   const attemptsRaw = nonNegFinite(record["attempts"])
   const attempts = attemptsRaw === undefined ? 0 : Math.floor(attemptsRaw)
   const lastError = typeof record["lastError"] === "string" ? record["lastError"] : undefined
@@ -219,6 +267,7 @@ export function parseState(value: unknown): State {
     blocks,
     attempts,
     ...(pending === undefined ? {} : { pending }),
+    ...(pendingCorrections === undefined ? {} : { pendingCorrections }),
     ...(pendingAt === undefined || pending === undefined ? {} : { pendingAt }),
     ...(lastError === undefined ? {} : { lastError }),
     ...(lastErrorAt === undefined ? {} : { lastErrorAt }),

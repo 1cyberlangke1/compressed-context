@@ -6,8 +6,10 @@
 export { loadState, forgetStateCache, rememberStateCache, saveState } from "./state/cache.ts"
 export { parseState } from "./state/parse.ts"
 export {
+  carryPendingCorrections,
   clearPhase,
   commitPending,
+  commitPendingCorrections,
   dropPending,
   expireStalePending,
   retryPending,
@@ -24,6 +26,7 @@ export {
   sourceIdsOf,
   stateKey,
   type Block,
+  type BlockCorrection,
   type CompactionPhase,
   type State,
   type StorageLike,

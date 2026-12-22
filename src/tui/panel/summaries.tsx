@@ -220,6 +220,9 @@ export function SummarySection(props: {
                     if (sources.length > 0) {
                       parts.push(props.copy.mergedJoined(formatSourceSegments(sources)))
                     }
+                    if (block.pendingCorrection === true) {
+                      parts.push(props.copy.blockEditor.pendingBadge)
+                    }
                     return parts.join("  ")
                   })
                   const color = createMemo(() => heightColor(block.height, maxHeight(), props.theme))

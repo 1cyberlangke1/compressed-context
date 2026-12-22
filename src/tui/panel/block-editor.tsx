@@ -4,7 +4,7 @@ import { createSignal, onCleanup, Show } from "solid-js"
 
 import type { Messages } from "../../i18n/types.ts"
 import type { SummaryBlock } from "../../shared/blocks.ts"
-import { contextRpc, rpcLocation, type BlockUpdateResult } from "../../shared/rpc.ts"
+import { contextRpc, rpcLocation, type BlockUpdateResult, type EditBlockMode } from "../../shared/rpc.ts"
 
 /** 输入：服务端回执；输出：当前语言下的错误文案。预期：未知码也给出兜底文案而不是空白。 */
 function errorText(copy: Messages["blockEditor"], result: BlockUpdateResult): string {
@@ -43,11 +43,17 @@ export function BlockEditorDialog(props: {
   const theme = props.context.theme
   const [error, setError] = createSignal<string | undefined>(undefined)
   const [busy, setBusy] = createSignal(false)
-  const [hovered, setHovered] = createSignal<"cancel" | "save" | undefined>(undefined)
+  const [mode, setMode] = createSignal<EditBlockMode>("tail")
+  const [hovered, setHovered] = createSignal<"cancel" | "save" | "mode" | undefined>(undefined)
   const cancelColor = () =>
     hovered() === "cancel" ? theme.text.feedback.error.base : theme.text.muted
   const saveColor = () =>
     hovered() === "save" ? theme.text.feedback.success.base : theme.text.muted
+  const modeColor = () =>
+    hovered() === "mode" || mode() === "tail" ? theme.text.feedback.info.base : theme.text.muted
+  const toggleMode = (): void => {
+    setMode((current) => (current === "tail" ? "inplace" : "tail"))
+  }
   let textarea: TextareaRenderable | undefined
   let disposed = false
   onCleanup(() => {
@@ -55,11 +61,11 @@ export function BlockEditorDialog(props: {
   })
   const height = Math.max(10, Math.min(28, props.context.renderer.height - 8))
 
-  /** 输入：无；输出：无。预期：只有用户明确触发才写盘；文本没变就直接关掉，不碰状态。 */
+  /** 输入：无；输出：无。预期：只有用户明确触发才写盘；文本没变且不是把待合入纠错原地落盘就直接关掉，不碰状态。 */
   const save = async (): Promise<void> => {
     if (busy()) return
     const text = textarea?.plainText ?? props.block.body
-    if (text === props.block.body) {
+    if (text === props.block.body && !(props.block.pendingCorrection === true && mode() === "inplace")) {
       props.context.ui.dialog.clear()
       return
     }
@@ -72,6 +78,7 @@ export function BlockEditorDialog(props: {
           blockID: props.block.id,
           expectedAt: props.block.at,
           text,
+          mode: mode(),
         },
         rpcLocation(props.context),
       )
@@ -179,14 +186,34 @@ export function BlockEditorDialog(props: {
           void save()
         }}
       />
-      <Show
-        when={error() !== undefined}
-        fallback={<text fg={theme.text.muted}>{busy() ? "…" : props.copy.hint}</text>}
-      >
-        <text fg={theme.text.feedback.error.base} wrapMode="word">
-          {error() ?? ""}
+      <box flexDirection="row" justifyContent="space-between" flexWrap="wrap" gap={1}>
+        <Show
+          when={error() !== undefined}
+          fallback={
+            <text fg={theme.text.muted} wrapMode="word">
+              {busy() ? "…" : props.copy.hint}
+            </text>
+          }
+        >
+          <text fg={theme.text.feedback.error.base} wrapMode="word">
+            {error() ?? ""}
+          </text>
+        </Show>
+        <text
+          fg={modeColor()}
+          onMouseOver={() => {
+            setHovered("mode")
+          }}
+          onMouseOut={() => {
+            setHovered((current) => (current === "mode" ? undefined : current))
+          }}
+          onMouseUp={() => {
+            toggleMode()
+          }}
+        >
+          {`[${mode() === "tail" ? props.copy.modeTail : props.copy.modeInplace}]`}
         </text>
-      </Show>
+      </box>
     </box>
   )
 }

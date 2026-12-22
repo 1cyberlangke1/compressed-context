@@ -1,10 +1,11 @@
 import { countText, priceText } from "../shared/tokens.ts"
-import type { EditBlockErrorCode } from "../shared/rpc.ts"
+import type { EditBlockErrorCode, EditBlockMode } from "../shared/rpc.ts"
 import { toBabelSummary } from "./babel.ts"
+import { applyPendingCorrections, withPendingCorrections } from "./block-correction.ts"
 import { toMarkdownSummary } from "./markdown.ts"
 import { renderAll, type RenderOptions } from "./render.ts"
 import { isBabelSummary, isMarkdownSummary, type Summary } from "./schema.ts"
-import { sourceIdsOf, type Block, type State } from "./state.ts"
+import { sourceIdsOf, type Block, type BlockCorrection, type State } from "./state.ts"
 import { summaryBody, summaryChars } from "./summary.ts"
 import { validateSummary } from "./validate.ts"
 
@@ -27,6 +28,10 @@ export interface EditBlockRequest {
   /** 整条 active 链的 token 预算，来自 resolveSummaryLimits(...).budgetTokens。 */
   readonly totalChars: number
   readonly render: RenderOptions
+  /** 编辑模式：inplace 直接覆写 blocks（默认，兼容旧调用）；tail 记入 pendingCorrections 保护前缀缓存，下次压缩时合入。 */
+  readonly mode?: EditBlockMode
+  /** 可选时间戳注入，便于确定性测试。 */
+  readonly now?: number
 }
 
 /** 输入：编辑请求；输出：新状态或拒绝原因码。 */
@@ -80,14 +85,43 @@ export function editBlock(request: EditBlockRequest): EditBlockOutcome {
     }
   }
 
+  const mode: EditBlockMode = request.mode ?? "inplace"
+  const remainingCorrections = (request.state.pendingCorrections ?? []).filter(
+    (item) => item.blockID !== block.id,
+  )
+
+  if (mode === "tail") {
+    // 改回与已落盘块完全一致的正文时，直接撤销该块的待合入纠错，不留无意义尾部消息。
+    const nextCorrections: readonly BlockCorrection[] =
+      summaryBody(summary) === summaryBody(block.summary)
+        ? remainingCorrections
+        : [
+            ...remainingCorrections,
+            {
+              blockID: block.id,
+              baseAt: block.at,
+              summary,
+              summaryTokens,
+              at: request.now ?? Date.now(),
+            },
+          ]
+    const effectiveBlocks = applyPendingCorrections(request.state.blocks, nextCorrections).blocks
+    const chainTokens = countText(renderAll(effectiveBlocks, request.state.pending, request.render))
+    if (chainTokens > request.totalChars) {
+      return { ok: false, code: "chainBudget", a: String(chainTokens), b: String(request.totalChars) }
+    }
+    return { ok: true, state: withPendingCorrections(request.state, nextCorrections) }
+  }
+
   const nextBlock: Block = { ...block, summary, summaryTokens }
   const blocks = request.state.blocks.map((item, at) => (at === index ? nextBlock : item))
-  const chainTokens = countText(renderAll(blocks, request.state.pending, request.render))
+  const effectiveBlocks = applyPendingCorrections(blocks, remainingCorrections).blocks
+  const chainTokens = countText(renderAll(effectiveBlocks, request.state.pending, request.render))
   if (chainTokens > request.totalChars) {
     return { ok: false, code: "chainBudget", a: String(chainTokens), b: String(request.totalChars) }
   }
 
-  return { ok: true, state: { ...request.state, blocks } }
+  return { ok: true, state: withPendingCorrections({ ...request.state, blocks }, remainingCorrections) }
 }
 
 /** 输入：块列表 + 目标 id；输出：该块是否已被别的块合并。 */

@@ -19,6 +19,8 @@ export interface SummaryBlock {
   /** 连续子块的端点；与 sourceBlockIds 二选一。 */
   readonly sourceRange?: { readonly first: string; readonly last: string }
   readonly body: string
+  /** 是否存在尚未合入下一次压缩的尾部纠错（保护前缀缓存）。 */
+  readonly pendingCorrection?: boolean
 }
 
 /** 输入：块 id；输出：数字部分；不是 `b<数字>` 时 undefined。 */

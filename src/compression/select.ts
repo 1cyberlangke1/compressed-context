@@ -1,4 +1,4 @@
-import { CHECKPOINT_PREFIX } from "../shared/parts.ts"
+import { CHECKPOINT_PREFIX, CORRECTION_HEADER } from "../shared/parts.ts"
 import type {
   ContentPartLike,
   MediaSourceLike,
@@ -30,15 +30,24 @@ export function isCheckpoint(message: MessageLike): boolean {
   return messageText(message).trimStart().startsWith(CHECKPOINT_PREFIX)
 }
 
+/** 输入：消息；输出：是否是尾部摘要纠错消息（不可重复折入新 T1 原文，也不充当真实 lastUser）。 */
+export function isCorrectionMessage(message: MessageLike): boolean {
+  return message.role === "user" && messageText(message).trimStart().startsWith(CORRECTION_HEADER)
+}
+
 /**
  * 输入：当前请求的消息列表。
- * 输出：可压缩的消息（最后一条 user 之前，排除 checkpoint）。
- * 预期：没有 user 消息时返回空数组。
+ * 输出：可压缩的消息（最后一条真实 user 之前，排除 checkpoint 与尾部纠错消息）。
+ * 预期：没有真实 user 消息时返回空数组。
  */
 export function eligibleMessages(messages: readonly MessageLike[]): readonly MessageLike[] {
-  const lastUser = messages.findLastIndex((message) => message.role === "user")
+  const lastUser = messages.findLastIndex(
+    (message) => message.role === "user" && !isCorrectionMessage(message),
+  )
   if (lastUser <= 0) return []
-  return messages.slice(0, lastUser).filter((message) => !isCheckpoint(message))
+  return messages
+    .slice(0, lastUser)
+    .filter((message) => !isCheckpoint(message) && !isCorrectionMessage(message))
 }
 
 /** 可压缩判定报告：compress 工具失败文案用它说清「为什么没有东西可压」。 */
@@ -62,7 +71,9 @@ export interface EligibilityReport {
  *       eligible=0 且 true → slice 内全是 checkpoint，历史已全部折叠。
  */
 export function eligibilityReport(messages: readonly MessageLike[]): EligibilityReport {
-  const lastUser = messages.findLastIndex((message) => message.role === "user")
+  const lastUser = messages.findLastIndex(
+    (message) => message.role === "user" && !isCorrectionMessage(message),
+  )
   return {
     total: messages.length,
     eligible: eligibleMessages(messages).length,
@@ -78,7 +89,7 @@ export function eligibilityReport(messages: readonly MessageLike[]): Eligibility
  * 预期：older 里没有“当前 user”可排除，不能复用 eligibleMessages。
  */
 export function olderMessages(messages: readonly MessageLike[]): readonly MessageLike[] {
-  return messages.filter((message) => !isCheckpoint(message))
+  return messages.filter((message) => !isCheckpoint(message) && !isCorrectionMessage(message))
 }
 
 /** 输入：消息列表；输出：首尾带 id 的消息 id；没有可用 id 时返回 undefined。 */

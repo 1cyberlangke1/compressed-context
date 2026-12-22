@@ -32,6 +32,8 @@ export interface MergeBlockSummary {
   readonly tier: Tier
   readonly title: string
   readonly goal: string
+  /** 若该块存在尚未写入旧 checkpoint 的尾部纠错，携带权威纠错正文供合并模型读取。 */
+  readonly correctedBody?: string
 }
 
 /** 多候选合并时，模型要额外返回的候选信息。 */

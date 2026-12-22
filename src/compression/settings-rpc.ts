@@ -2,13 +2,14 @@ import type { Plugin } from "@opencode/plugin"
 
 import type { SummaryBlock } from "../shared/blocks.ts"
 import { sameLocation } from "../shared/location.ts"
-import { ContextRpc, type BlockUpdateResult } from "../shared/rpc.ts"
+import { ContextRpc, type BlockUpdateResult, type EditBlockMode } from "../shared/rpc.ts"
 import {
   loadCacheDropBodies,
   loadCacheHistoryLight,
   recordCacheHistory,
   scheduleLegacyMigration,
 } from "./cache-history.ts"
+import { activeCorrections, applyPendingCorrections } from "./block-correction.ts"
 import { editBlock } from "./block-edit.ts"
 import { isSessionDeleted } from "./deleted-sessions.ts"
 import { isCompactionInFlight } from "./inflight.ts"
@@ -140,8 +141,12 @@ export async function registerSettingsRpc(
       // 别的实例的会话一律不返回，避免 TUI 读串到别的目录/会话。
       if (!(await checkSessionOwnership(ctx, sessionID)).owned) return { blocks: [] }
       const state = await loadState(ctx.storage, sessionID)
-      // 只返回模型实际看到的 active 链；被合并掉的源块不展示。
-      const blocks: SummaryBlock[] = activeBlocks(state.blocks, state.pending).map((block) => ({
+      const pendingCorrectionIds = new Set(
+        activeCorrections(state.blocks, state.pendingCorrections).map((item) => item.blockID),
+      )
+      const effectiveBlocks = applyPendingCorrections(state.blocks, state.pendingCorrections).blocks
+      // 只返回模型实际看到的 active 链（叠加待合入尾部纠错）；被合并掉的源块不展示。
+      const blocks: SummaryBlock[] = activeBlocks(effectiveBlocks, state.pending).map((block) => ({
         id: block.id,
         tier: block.tier,
         height: block.height,
@@ -157,6 +162,7 @@ export async function registerSettingsRpc(
         ...(block.sourceBlockIds === undefined ? {} : { sourceBlockIds: [...block.sourceBlockIds] }),
         ...(block.sourceRange === undefined ? {} : { sourceRange: block.sourceRange }),
         body: renderSummary(block.summary),
+        ...(pendingCorrectionIds.has(block.id) ? { pendingCorrection: true } : {}),
       }))
       return { blocks }
     },
@@ -166,6 +172,7 @@ export async function registerSettingsRpc(
         readonly blockID: string
         readonly expectedAt: number
         readonly text: string
+        readonly mode?: EditBlockMode
       }
       // 归属判断：会话必须属于本实例目录，且没在压缩、没被删。
       const ownership = await checkSessionOwnership(ctx, request.sessionID)
@@ -185,6 +192,8 @@ export async function registerSettingsRpc(
       const store = stateStore(ctx.storage)
       let summaryOverride: string | undefined
       const result = await store.transact<BlockUpdateResult>(request.sessionID, (current) => {
+        if (isSessionDeleted(request.sessionID)) return { result: { ok: false, code: "noSession" } }
+        if (isCompactionInFlight(request.sessionID)) return { result: { ok: false, code: "compacting" } }
         const outcome = editBlock({
           state: current,
           blockID: request.blockID,
@@ -193,6 +202,7 @@ export async function registerSettingsRpc(
           blockChars: limits.blockChars,
           totalChars: limits.budgetTokens,
           render,
+          ...(request.mode === undefined ? {} : { mode: request.mode }),
         })
         if (!outcome.ok) {
           return {
@@ -204,7 +214,11 @@ export async function registerSettingsRpc(
             },
           }
         }
-        summaryOverride = renderAll(outcome.state.blocks, outcome.state.pending, render)
+        const effective = applyPendingCorrections(
+          outcome.state.blocks,
+          outcome.state.pendingCorrections,
+        ).blocks
+        summaryOverride = renderAll(effective, outcome.state.pending, render)
         return { next: outcome.state, result: { ok: true } }
       })
       if (result.ok) {

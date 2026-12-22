@@ -1,7 +1,40 @@
-import { PENDING_TIMEOUT_MS, type Block, type State } from "./types.ts"
+import { PENDING_TIMEOUT_MS, sourceIdsOf, type Block, type BlockCorrection, type State } from "./types.ts"
 
 /** 同一合并阶段连续失败允许的最大重试次数；达到上限后自动清掉 phase 刹车，避免无限重试。 */
 export const MAX_RETRY_ATTEMPTS = 3
+
+/** 输入：已落盘块 + 可选待合入纠错；输出：把有效纠错覆写进块链后的新列表（供状态转正复用）。 */
+function overlayCorrections(
+  blocks: readonly Block[],
+  corrections?: readonly BlockCorrection[],
+): readonly Block[] {
+  if (corrections === undefined || corrections.length === 0) return blocks
+  const blockById = new Map<string, Block>()
+  const consumed = new Set<string>()
+  for (const block of blocks) {
+    blockById.set(block.id, block)
+    for (const sourceId of sourceIdsOf(block)) consumed.add(sourceId)
+  }
+  const byId = new Map<string, BlockCorrection>()
+  for (const item of corrections) {
+    const target = blockById.get(item.blockID)
+    if (target === undefined || consumed.has(target.id) || target.at !== item.baseAt) continue
+    byId.set(item.blockID, item)
+  }
+  if (byId.size === 0) return blocks
+  return blocks.map((block) => {
+    const correction = byId.get(block.id)
+    if (correction === undefined) return block
+    return { ...block, summary: correction.summary, summaryTokens: correction.summaryTokens }
+  })
+}
+
+/** 输入：状态；输出：需要跨失败/断点落盘保留的 pendingCorrections 片段。 */
+export function carryPendingCorrections(state: State): Partial<State> {
+  return state.pendingCorrections === undefined || state.pendingCorrections.length === 0
+    ? {}
+    : { pendingCorrections: state.pendingCorrections }
+}
 
 /** 输入：已有块列表 + 新块；输出：按 id 去重后的块列表（同 id 原地替换，避免异常竞态产生重复块）。 */
 export function appendBlockUnique(blocks: readonly Block[], next: Block): readonly Block[] {
@@ -19,18 +52,31 @@ export function carryCounters(state: State): Partial<State> {
   }
 }
 
-/** 输入：状态；输出：pending 转正后的新状态；预期：成功时清 lastError 与 attempts，保留下一层 phase。 */
+/** 输入：状态；输出：pending 转正后的新状态；预期：成功时将 pendingCorrections 真正合入 blocks 并清除，清 lastError 与 attempts，保留下一层 phase。 */
 export function commitPending(state: State): State {
   if (!state.pending) return state
+  const overlaid = overlayCorrections(state.blocks, state.pendingCorrections)
   return {
-    blocks: appendBlockUnique(state.blocks, state.pending),
+    blocks: appendBlockUnique(overlaid, state.pending),
     attempts: 0,
     ...carryCounters(state),
     ...(state.phase === undefined ? {} : { phase: state.phase }),
   }
 }
 
-/** 输入：状态 + 错误；输出：丢弃 pending 后的新状态；预期：失败时清 pending/phase。 */
+/** 输入：状态；输出：仅将 pendingCorrections 正式合入 blocks 并清除后的新状态（用于纯纠错压缩确认落盘）。 */
+export function commitPendingCorrections(state: State): State {
+  if (state.pendingCorrections === undefined || state.pendingCorrections.length === 0) return state
+  const overlaid = overlayCorrections(state.blocks, state.pendingCorrections)
+  return {
+    blocks: overlaid,
+    attempts: 0,
+    ...carryCounters(state),
+    ...(state.phase === undefined ? {} : { phase: state.phase }),
+  }
+}
+
+/** 输入：状态 + 错误；输出：丢弃 pending 后的新状态；预期：失败时清 pending/phase，但完整保留 pendingCorrections。 */
 export function dropPending(state: State, error: string): State {
   return {
     blocks: state.blocks,
@@ -38,6 +84,7 @@ export function dropPending(state: State, error: string): State {
     lastError: error,
     lastErrorAt: Date.now(),
     ...carryCounters(state),
+    ...carryPendingCorrections(state),
   }
 }
 
@@ -72,6 +119,7 @@ export function retryPending(state: State, error: string): State {
     lastError: error,
     lastErrorAt: Date.now(),
     ...carryCounters(state),
+    ...carryPendingCorrections(state),
     ...(attempts < MAX_RETRY_ATTEMPTS && state.phase !== undefined ? { phase: state.phase } : {}),
   }
 }

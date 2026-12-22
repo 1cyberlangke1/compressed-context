@@ -13,6 +13,7 @@ import * as Schema from "effect/Schema"
 
 import { createDiagnosticHelpers } from "../shared/diagnostic.ts"
 import { effectiveDecompressInlineMax, effectiveDecompressTempCap } from "../shared/settings.ts"
+import { applyPendingCorrections } from "./block-correction.ts"
 import { resolveDecompress } from "./decompress.ts"
 import { DIAGNOSTIC_OUTPUT_FIELDS } from "./schema.ts"
 import {
@@ -148,7 +149,8 @@ export async function executeSearchContext(
     const state = await loadState(ctx.storage, sessionID)
     const lower = query.toLowerCase()
     const allSummaryHits: string[] = []
-    const blocksNewestFirst = [...state.blocks].sort((a, b) => b.order - a.order)
+    const effectiveBlocks = applyPendingCorrections(state.blocks, state.pendingCorrections).blocks
+    const blocksNewestFirst = [...effectiveBlocks].sort((a, b) => b.order - a.order)
     for (const item of blocksNewestFirst) {
       if (block !== undefined && block.length > 0 && item.id !== block) continue
       const summary = item.summary

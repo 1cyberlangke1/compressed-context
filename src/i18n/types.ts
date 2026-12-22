@@ -133,6 +133,9 @@ export interface Messages {
     readonly cancel: string
     readonly saved: string
     readonly hint: string
+    readonly modeTail: string
+    readonly modeInplace: string
+    readonly pendingBadge: string
     readonly errors: {
       readonly compacting: string
       readonly nul: string

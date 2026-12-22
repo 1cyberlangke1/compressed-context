@@ -127,6 +127,9 @@ export const en: Messages = {
     cancel: "Cancel",
     saved: "Saved",
     hint: "ctrl+s save   esc cancel",
+    modeTail: "Tail (keep cache)",
+    modeInplace: "In-place",
+    pendingBadge: "pending",
     errors: {
       compacting: "A compression is running. Try again when it finishes.",
       nul: "Text must not contain NUL characters",

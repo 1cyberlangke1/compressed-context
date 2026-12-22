@@ -2,7 +2,8 @@ import type { Plugin } from "@opencode/plugin"
 
 import type { SummaryFormat, SummaryLanguage } from "../shared/settings.ts"
 import { priceText } from "../shared/tokens.ts"
-import { activeBlocks, renderAll, renderBlock } from "./render.ts"
+import { activeCorrections, applyPendingCorrections } from "./block-correction.ts"
+import { activeBlocks, renderAll, renderBlock, renderSummary } from "./render.ts"
 import {
   MAX_DISTILL_ROUNDS,
   MAX_TIER,
@@ -66,6 +67,8 @@ export interface DistillOnceInput {
   readonly showBlockTokens?: boolean
   readonly signal?: AbortSignal
   readonly generateTimeoutMs?: number
+  /** 本次压缩里已被尾部纠错覆写、但旧 checkpoint 仍是旧正文的块 id 集合。 */
+  readonly correctedBlockIds?: ReadonlySet<string>
   /** 可选：调用方已计算的 active / currentSummary / group，避免重复渲染与选组。 */
   readonly precomputed?: {
     readonly active: readonly Block[]
@@ -191,13 +194,20 @@ export function groupCandidates(group: MergeGroup): readonly MergeCandidate[] {
   return candidates
 }
 
-/** 输入：块；输出：提示词里描述该块所需的最小信息。 */
-function describeBlock(block: Block): MergeBlockSummary {
+/** 输入：块 + 已被尾部纠错覆写的块 id 集合；输出：提示词里描述该块所需的最小信息。 */
+function describeBlock(
+  block: Block,
+  correctedIds: ReadonlySet<string>,
+  correctionMap: ReadonlyMap<string, Block["summary"]>,
+): MergeBlockSummary {
+  const effectiveSummary = correctionMap.get(block.id) ?? block.summary
+  const isCorrected = correctedIds.has(block.id) || correctionMap.has(block.id)
   return {
     id: block.id,
     tier: block.tier,
-    title: summaryTitle(block.summary).trim(),
-    goal: summaryGoal(block.summary).replace(/\s+/g, " ").slice(0, 160),
+    title: summaryTitle(effectiveSummary).trim(),
+    goal: summaryGoal(effectiveSummary).replace(/\s+/g, " ").slice(0, 160),
+    ...(isCorrected ? { correctedBody: renderSummary(effectiveSummary) } : {}),
   }
 }
 
@@ -225,8 +235,9 @@ export async function distillOnce(input: DistillOnceInput): Promise<DistillOnceR
     showTimeline: input.showTimeline === true,
     showBlockTokens: input.showBlockTokens === true,
   }
-  const active = input.precomputed?.active ?? activeBlocks(input.state.blocks, input.pending)
-  const currentSummary = input.precomputed?.currentSummary ?? renderAll(input.state.blocks, input.pending, renderOptions)
+  const effectiveBlocks = applyPendingCorrections(input.state.blocks, input.state.pendingCorrections).blocks
+  const active = input.precomputed?.active ?? activeBlocks(effectiveBlocks, input.pending)
+  const currentSummary = input.precomputed?.currentSummary ?? renderAll(effectiveBlocks, input.pending, renderOptions)
   /** 输入：可选错误原因；输出：未合并的结果。预期：所有「状态没变」分支共用同一形状。 */
   const unchanged = (error?: string): DistillOnceResult => ({
     blocks: input.state.blocks,
@@ -257,10 +268,18 @@ export async function distillOnce(input: DistillOnceInput): Promise<DistillOnceR
     ...(input.summaryLanguage === undefined ? {} : { language: input.summaryLanguage }),
     format: input.summaryFormat ?? "json",
   }
+  const correctedIds = input.correctedBlockIds ?? new Set<string>()
+  const validCorrections = activeCorrections(input.state.blocks, input.state.pendingCorrections)
+  const correctionMap = new Map(validCorrections.map((item) => [item.blockID, item.summary]))
+  const groupIds = new Set(group.blocks.map((block) => block.id))
+  const contextCorrections = validCorrections
+    .filter((item) => !groupIds.has(item.blockID))
+    .map((item) => ({ id: item.blockID, correctedBody: renderSummary(item.summary) }))
   const picked = await summarizeChoiceInstruction({
     prompt: buildMergeInstruction({
       targetTier: Math.min(MAX_TIER, group.tier + 1),
-      blocks: group.blocks.map(describeBlock),
+      blocks: group.blocks.map((block) => describeBlock(block, correctedIds, correctionMap)),
+      ...(contextCorrections.length === 0 ? {} : { contextCorrections }),
       options: promptOptions,
     }),
     candidates: choices,
@@ -301,7 +320,8 @@ export async function distillOnce(input: DistillOnceInput): Promise<DistillOnceR
     // 子块编号连续时只存两个端点，带空洞（b3,b6）时退回完整列表。
     ...compactSources(chosen.blocks.map((block) => block.id)),
   }
-  const summary = renderAll(working, merged, renderOptions)
+  const effectiveWorking = applyPendingCorrections(working, input.state.pendingCorrections).blocks
+  const summary = renderAll(effectiveWorking, merged, renderOptions)
   // 预算只按 token 判断：窗口百分比是 token 口径，字符长度不能拿来和它比。
   const stillOver = priceText(summary) > input.budgetTokens
   const distillRounds = (input.distillRounds ?? 0) + 1

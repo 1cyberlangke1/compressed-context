@@ -1,8 +1,9 @@
 import type { Plugin } from "@opencode/plugin"
 
+import { allCorrectionsPresentInSummary } from "../block-correction.ts"
 import { isCompactionInFlight } from "../inflight.ts"
 import { blockMarker } from "../render.ts"
-import { commitPending, dropPending, retryPending, type State } from "../state.ts"
+import { commitPending, commitPendingCorrections, dropPending, retryPending, type State } from "../state.ts"
 import { stateStore } from "../state-store.ts"
 import type { CompactionEventType } from "./constants.ts"
 
@@ -18,6 +19,20 @@ function latestCompletedSummary(messages: readonly unknown[]): string | undefine
   return latest
 }
 
+/** 输入：上下文 + sessionID + 可选已读消息列表；输出：最新 completed compaction 的摘要文本。 */
+async function readLatestCompletedSummary(
+  ctx: Plugin.Context,
+  sessionID: string,
+  messages?: readonly unknown[],
+): Promise<string | undefined> {
+  try {
+    const list = messages ?? (await ctx.session.context({ sessionID }))
+    return latestCompletedSummary(list)
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * 输入：服务端上下文 + sessionID + 块 id + 可选已读取的消息列表。
  * 输出：最新 compaction 是否包含该块。
@@ -29,20 +44,25 @@ export async function hasBlockInLatestCompaction(
   blockId: string,
   messages?: readonly unknown[],
 ): Promise<boolean> {
-  try {
-    const list = messages ?? (await ctx.session.context({ sessionID }))
-    // 必须取「最后一条」completed compaction：历史里可能有多条，pending 的标记只在最新那条里。
-    const latestSummary = latestCompletedSummary(list)
-    if (latestSummary === undefined) return false
-    return latestSummary.includes(blockMarker(blockId))
-  } catch {
-    return false
-  }
+  const latestSummary = await readLatestCompletedSummary(ctx, sessionID, messages)
+  if (latestSummary === undefined) return false
+  return latestSummary.includes(blockMarker(blockId))
 }
 
-/** 输入：状态；输出：pending 对账后的状态。 */
+/** 输入：状态；输出：pending 与纯纠错压缩对账后的状态。 */
 export async function reconcile(ctx: Plugin.Context, sessionID: string, state: State): Promise<State> {
-  if (!state.pending) return state
+  if (!state.pending) {
+    if (state.pendingCorrections !== undefined && state.pendingCorrections.length > 0) {
+      const latestSummary = await readLatestCompletedSummary(ctx, sessionID)
+      if (
+        latestSummary !== undefined &&
+        allCorrectionsPresentInSummary(latestSummary, state.blocks, state.pendingCorrections)
+      ) {
+        return commitPendingCorrections(state)
+      }
+    }
+    return state
+  }
   const found = await hasBlockInLatestCompaction(ctx, sessionID, state.pending.id)
   return found ? commitPending(state) : dropPending(state, "pending compaction not found after restart")
 }
@@ -64,6 +84,21 @@ export async function handleCompactionEvent(
   await stateStore(ctx.storage).transact(sessionID, async (state) => {
     if (type === "ended") {
       if (!state.pending) {
+        if (state.pendingCorrections !== undefined && state.pendingCorrections.length > 0) {
+          // 纯纠错压缩：只有确认最新 checkpoint 真的包含纠错后正文才转正并清除，
+          // 避免编辑前的迟到 compaction.ended 误清较新的尾部纠错。
+          const latestSummary = await readLatestCompletedSummary(ctx, sessionID, messages)
+          if (
+            latestSummary !== undefined &&
+            allCorrectionsPresentInSummary(latestSummary, state.blocks, state.pendingCorrections)
+          ) {
+            return {
+              next: { ...commitPendingCorrections(state), nudgeCount: 0 },
+              result: undefined,
+            }
+          }
+          return { result: undefined }
+        }
         if (state.phase !== undefined || state.attempts === 0) return { result: undefined }
         return { next: { ...state, attempts: 0 }, result: undefined }
       }

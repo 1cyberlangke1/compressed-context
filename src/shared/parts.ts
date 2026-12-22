@@ -50,6 +50,10 @@ export function toolResult(part: ToolPartLike): unknown {
  * 两段正则不带 `\n?`：调用方需要时自己 `trim()`，这样 token 计数的切片保持原样。
  */
 export const CHECKPOINT_PREFIX = "<conversation-checkpoint>"
+/** 尾部纠错消息的固定前缀：不改写旧 checkpoint 前缀，仅在请求尾部宣告摘要块修订。 */
+export const CORRECTION_PREFIX = "[summary-correction]"
+/** 尾部纠错消息的完整确定性头部：用于精准识别插件注入的纠错消息，避免误伤讨论该前缀的普通发言。 */
+export const CORRECTION_HEADER = `${CORRECTION_PREFIX} Authoritative user corrections to earlier compressed summary block(s).`
 export const SUMMARY_TAG = /<summary>([\s\S]*?)<\/summary>/
 export const RECENT_TAG = /<recent-context>([\s\S]*?)<\/recent-context>/
 

@@ -110,6 +110,8 @@ export function buildMergeInstruction(input: {
   readonly targetTier: Tier
   /** 待合并的块组（从老到新）；模型从这个组里取前缀。 */
   readonly blocks: readonly MergeBlockSummary[]
+  /** 可选：合并组之外、但在旧 checkpoint 中已被尾部纠错的上下文块权威正文。 */
+  readonly contextCorrections?: readonly { readonly id: string; readonly correctedBody: string }[]
   readonly options?: SummaryPromptOptions
 }): string {
   const lines = input.blocks.map((block, index) => {
@@ -123,6 +125,23 @@ export function buildMergeInstruction(input: {
       : input.options?.format === "markdown"
         ? MARKDOWN_CHOICE_RULES
         : CHOICE_RULES
+  const corrected = [
+    ...input.blocks
+      .filter(
+        (block): block is MergeBlockSummary & { readonly correctedBody: string } =>
+          block.correctedBody !== undefined && block.correctedBody !== "",
+      )
+      .map((block) => ({ id: block.id, correctedBody: block.correctedBody })),
+    ...(input.contextCorrections ?? []).filter((item) => item.correctedBody !== ""),
+  ]
+  const correctionSection =
+    corrected.length === 0
+      ? []
+      : [
+          "",
+          "Authoritative user corrections for blocks in the checkpoint (these REPLACE the outdated versions at the top of the conversation — ALWAYS use these bodies):",
+          ...corrected.map((block) => `<corrected_block id="${block.id}">\n${block.correctedBody}\n</corrected_block>`),
+        ]
   return [
     "The checkpoint at the top of the conversation contains summary blocks.",
     "Merge a PREFIX of the block group below into ONE checkpoint; every block outside the group is context only.",
@@ -137,6 +156,7 @@ export function buildMergeInstruction(input: {
     "",
     "Block group (oldest first):",
     ...lines,
+    ...correctionSection,
   ].join("\n")
 }
 

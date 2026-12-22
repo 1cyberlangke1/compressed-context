@@ -3,6 +3,7 @@ import type { Plugin } from "@opencode/plugin"
 import { resolveSummaryLimits, type resolveForModel } from "../../shared/settings.ts"
 import { priceText } from "../../shared/tokens.ts"
 import { renderActiveSummary } from "../active-summary-cache.ts"
+import { applyPendingCorrections } from "../block-correction.ts"
 import { pickMergeGroup } from "../distill.ts"
 import { activeBlocks } from "../render.ts"
 import { hasActivePending } from "../nudge.ts"
@@ -56,7 +57,10 @@ export function summaryOverBudget(
   const limits = resolveSummaryLimits(settings, windowTokens)
   // 窗口本身小于预留区时预算没有意义（budget 会退化成 1），继续入队只会每轮白压 8 刀。
   if (windowTokens <= MIN_SUMMARY_WINDOW_TOKENS) return false
-  const summary = renderActiveSummary(sessionID, state, {
+  const effectiveBlocks = applyPendingCorrections(state.blocks, state.pendingCorrections).blocks
+  const effectiveState =
+    state.pending === undefined ? { blocks: effectiveBlocks } : { blocks: effectiveBlocks, pending: state.pending }
+  const summary = renderActiveSummary(sessionID, effectiveState, {
     showTimeline: settings.showTimeline,
     showBlockTokens: settings.showBlockTokens,
   })

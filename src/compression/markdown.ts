@@ -58,6 +58,7 @@ export function markdownGoal(text: string): string {
 /** 输入：文本；输出：去掉 markdown 代码围栏后的正文。 */
 function cleanMarkdown(text: string): string {
   return text
+    .replaceAll("\r\n", "\n")
     .trim()
     .replace(/^```(?:markdown|md)?\s*/i, "")
     .replace(/\s*```$/, "")

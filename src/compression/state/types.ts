@@ -66,10 +66,23 @@ export function contiguousRange(ids: readonly string[]): { first: string; last: 
   return { first: `b${(sorted[0] ?? 0).toString()}`, last: `b${(sorted[sorted.length - 1] ?? 0).toString()}` }
 }
 
+/** 待合入下一次压缩的尾部纠错记录：不改写旧 checkpoint 前缀，下一次压缩时真正覆写进块链。 */
+export interface BlockCorrection {
+  readonly blockID: string
+  /** 纠错所基于的源块 `Block.at`，用于防止旧纠错误覆盖后续被替换的块。 */
+  readonly baseAt: number
+  readonly summary: Summary
+  readonly summaryTokens: number
+  /** 保存该纠错的时间戳（毫秒）。 */
+  readonly at: number
+}
+
 /** 每个会话一份的压缩状态。 */
 export interface State {
   readonly blocks: readonly Block[]
   readonly pending?: Block
+  /** 尚未合入 checkpoint 的尾部摘要块纠错列表；仅在确认新 checkpoint 落盘后清除。 */
+  readonly pendingCorrections?: readonly BlockCorrection[]
   /** pending 挂起的时间戳（毫秒）；转正/丢弃后清除。事件丢失时按它兜底过期。 */
   readonly pendingAt?: number
   /** 下一次 compaction 是二级压缩；T1 时缺省。 */

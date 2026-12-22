@@ -3,7 +3,7 @@ import type { Rpc } from "@opencode/plugin/rpc"
 import type { SummaryBlock } from "./blocks.ts"
 import type { CacheSample } from "./cache.ts"
 import type { CacheDrop, CacheDropBodies } from "./cache-drops.ts"
-import type { BlockUpdateResult, EditBlockErrorCode } from "./rpc-blocks.ts"
+import type { BlockUpdateResult, EditBlockErrorCode, EditBlockMode } from "./rpc-blocks.ts"
 import type { Settings } from "./settings.ts"
 import type { ContextStats } from "./stats.ts"
 import {
@@ -18,7 +18,7 @@ import {
 } from "./rpc-cache.ts"
 import { SettingsGetInputJson, SettingsInputJson, SettingsOutputJson } from "./rpc-settings.ts"
 
-export type { BlockUpdateResult, EditBlockErrorCode }
+export type { BlockUpdateResult, EditBlockErrorCode, EditBlockMode }
 
 const OkJson = {
   type: "object",
@@ -279,6 +279,7 @@ export interface ContextRpcClient {
       readonly blockID: string
       readonly expectedAt: number
       readonly text: string
+      readonly mode?: EditBlockMode
     },
     options?: RpcCallOptions,
   ): Promise<BlockUpdateResult>

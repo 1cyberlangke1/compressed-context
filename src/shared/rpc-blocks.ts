@@ -18,6 +18,7 @@ const BlockJson = {
       additionalProperties: false,
     },
     body: { type: "string" },
+    pendingCorrection: { type: "boolean" },
   },
   required: ["id", "tier", "height", "format", "title", "at", "sourceTokens", "summaryTokens", "body"],
   additionalProperties: false,
@@ -29,6 +30,9 @@ export const BlocksOutputJson = {
   required: ["blocks"],
   additionalProperties: false,
 } as const
+
+/** 摘要块编辑模式：tail 仅在尾部追加纠错（保缓存，下次压缩时真正合入）；inplace 原地覆写块内容。 */
+export type EditBlockMode = "inplace" | "tail"
 
 /**
  * 编辑一个摘要块。
@@ -42,6 +46,7 @@ export const BlockUpdateInputJson = {
     blockID: { type: "string" },
     expectedAt: { type: "number" },
     text: { type: "string" },
+    mode: { type: "string", enum: ["inplace", "tail"] },
   },
   required: ["sessionID", "blockID", "expectedAt", "text"],
   additionalProperties: false,

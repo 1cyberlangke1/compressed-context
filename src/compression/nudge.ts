@@ -3,6 +3,7 @@ import type { Plugin } from "@opencode/plugin"
 import { formatTokens } from "../shared/format.ts"
 import { stringify, toolInput, toolResult, toolResultText } from "../shared/parts.ts"
 import { resolveForModel, type SummaryFormat } from "../shared/settings.ts"
+import { sendSyntheticPrompt } from "../shared/synthetic.ts"
 import {
   contentCategories,
   estimateCategories,
@@ -269,14 +270,11 @@ export async function maybeNudge(input: NudgeInput): Promise<string | undefined>
       role: "user",
       content: [{ type: "text", text: notice }],
     })
-    // 让 TUI 的消息流也能看到这次提醒；description 与发给模型的 text 逐字一致。
+    // 统一经由 sendSyntheticPrompt 注入：description 与发给模型的原始提示词逐字一致。
     try {
-      await input.ctx.session.synthetic({
+      await sendSyntheticPrompt(input.ctx, {
         sessionID: input.sessionID,
         text: notice,
-        description: notice,
-        delivery: "steer",
-        resume: false,
       })
     } catch {
       // best effort

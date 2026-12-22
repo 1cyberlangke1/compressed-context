@@ -4,6 +4,7 @@ import { resolveForModel, resolveSummaryLimits } from "../shared/settings.ts"
 import { priceText } from "../shared/tokens.ts"
 import { renderActiveSummary } from "./active-summary-cache.ts"
 import { resolveLimit } from "./auto.ts"
+import { applyPendingCorrections } from "./block-correction.ts"
 import {
   estimateTotalStages,
   hasSubstantiveTranscriptBody,
@@ -76,12 +77,26 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
       showBlockTokens: settings.showBlockTokens,
     }
 
-    const renderChain = (chain: CompactionChain): string =>
-      renderActiveSummary(
+    // 下一次压缩时，渲染与蒸馏计算全部基于叠加 pendingCorrections 后的有效块链，
+    // 但落盘的 chain.blocks 在 compaction.ended 确认新 checkpoint 前始终保持原始 state.blocks，
+    // 确保即便 Stage 1/2 中途宿主崩溃，state.blocks 也不会与历史 checkpoint 脱节。
+    const appliedCorrections = applyPendingCorrections(state.blocks, state.pendingCorrections)
+    const hasPendingCorrections = appliedCorrections.appliedIds.length > 0
+    const correctedBlockIds = hasPendingCorrections ? new Set(appliedCorrections.appliedIds) : undefined
+
+    const effectiveBlocksOf = (blocks: CompactionChain["blocks"]): CompactionChain["blocks"] =>
+      hasPendingCorrections ? applyPendingCorrections(blocks, state.pendingCorrections).blocks : blocks
+
+    const renderChain = (chain: CompactionChain): string => {
+      const effectiveBlocks = effectiveBlocksOf(chain.blocks)
+      return renderActiveSummary(
         event.sessionID,
-        chain.pending === undefined ? { blocks: chain.blocks } : { blocks: chain.blocks, pending: chain.pending },
+        chain.pending === undefined
+          ? { blocks: effectiveBlocks }
+          : { blocks: effectiveBlocks, pending: chain.pending },
         renderOptions,
       )
+    }
 
     /** 持久化当前链（支持阶段中途断点落盘，也可在收尾写入最终 phase / error / attempts）。 */
     const save = (
@@ -228,7 +243,7 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
       const beforeTokens = priceText(currentSummary)
       if (beforeTokens <= limits.budgetTokens) break
 
-      const active = activeBlocks(chain.blocks, chain.pending)
+      const active = activeBlocks(effectiveBlocksOf(chain.blocks), chain.pending)
       const group = pickMergeGroup(active, settings.recentT1Blocks)
       if (group === undefined) {
         uncompressible = true
@@ -279,6 +294,7 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
           showTimeline: settings.showTimeline,
           showBlockTokens: settings.showBlockTokens,
           precomputed: { active, currentSummary, group },
+          ...(correctedBlockIds === undefined ? {} : { correctedBlockIds }),
           ...(event.signal === undefined ? {} : { signal: event.signal }),
           ...(event.generateTimeoutMs === undefined ? {} : { generateTimeoutMs: event.generateTimeoutMs }),
         })
@@ -354,6 +370,7 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
           metadata: {
             stagesCompleted: completedStages,
             stages: stageLog,
+            ...(hasPendingCorrections ? { appliedCorrections: appliedCorrections.appliedIds } : {}),
             partialError,
           },
         }
@@ -361,17 +378,21 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
       }
 
       // 第 1 阶段就失败且没有任何新进展：走失败路径，原子递增 attempts 并受 MAX_RETRY_ATTEMPTS 约束，
-      // 绝不在抛错前写入 event.result，避免宿主误把旧摘要当成新 checkpoint 落盘。
+      // 绝不在抛错前写入 event.result，避免宿主误把旧摘要当成新 checkpoint 落盘；
+      // 同时保留原始 state.blocks（不提前覆盖），pendingCorrections 由 saveCompactionState 原子保留。
       // 空链（无 blocks 且无 pending）不得持久化 phase: 2。
-      const failPhase = chain.blocks.length === 0 && chain.pending === undefined ? undefined : (2 as const)
-      await save(chain, failPhase, partialError, "increment")
+      const rollbackChain: CompactionChain = { ...chain, blocks: state.blocks }
+      const failPhase = rollbackChain.blocks.length === 0 && rollbackChain.pending === undefined ? undefined : (2 as const)
+      await save(rollbackChain, failPhase, partialError, "increment")
       stateFlags.failureRecorded = true
       throw new Error(partialError)
     }
 
     // 全部阶段正常收敛（预算内 / 达到 MAX_DISTILL_ROUNDS / 已达压缩极限 uncompressible）：
     // 若已达轮数上限或压不下去，清掉 phase 绝不无限重试。
-    const finalChain: CompactionChain = uncompressible ? { ...chain, rounds: MAX_DISTILL_ROUNDS } : chain
+    const finalChain: CompactionChain = uncompressible
+      ? { ...chain, rounds: MAX_DISTILL_ROUNDS }
+      : chain
     const finalPhase =
       uncompressible || finalChain.rounds >= MAX_DISTILL_ROUNDS
         ? undefined
@@ -382,6 +403,7 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
       metadata: {
         stagesCompleted: completedStages,
         stages: stageLog,
+        ...(hasPendingCorrections ? { appliedCorrections: appliedCorrections.appliedIds } : {}),
         ...(uncompressible ? { uncompressible: true } : {}),
       },
     }

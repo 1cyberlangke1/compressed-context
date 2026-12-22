@@ -127,6 +127,9 @@ export const zh: Messages = {
     cancel: "取消",
     saved: "已保存",
     hint: "ctrl+s 保存   esc 取消",
+    modeTail: "尾追保缓存",
+    modeInplace: "原地覆写",
+    pendingBadge: "待合入",
     errors: {
       compacting: "压缩进行中，稍后再试",
       nul: "内容不能包含 NUL 字符",
