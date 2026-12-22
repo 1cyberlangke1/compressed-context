@@ -36,8 +36,15 @@ export function resolveForModel(
   model: ModelIdentity | undefined,
 ): ScopedSettings {
   const { models, ...base } = settings
-  const named = model === undefined ? undefined : models?.[model.id]
-  const exact = model === undefined ? undefined : models?.[`${model.providerID}/${model.id}`]
+  const named =
+    model === undefined || models === undefined || !Object.hasOwn(models, model.id)
+      ? undefined
+      : models[model.id]
+  const exactKey = model === undefined ? undefined : `${model.providerID}/${model.id}`
+  const exact =
+    exactKey === undefined || models === undefined || !Object.hasOwn(models, exactKey)
+      ? undefined
+      : models[exactKey]
   return {
     ...base,
     ...named,

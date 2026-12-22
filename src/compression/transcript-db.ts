@@ -314,11 +314,26 @@ export async function openTranscriptSearchDb(dbPath: string): Promise<Transcript
   }
 
   const dynamicStmtCache = new Map<string, ReturnType<SqliteDatabase["prepare"]>>()
+  const finalizeQuietly = (stmt: ReturnType<SqliteDatabase["prepare"]>): void => {
+    try {
+      const s = stmt as { finalize?: () => void }
+      if (typeof s.finalize === "function") s.finalize()
+    } catch {
+      // best effort
+    }
+  }
   const getCachedStmt = (sql: string): ReturnType<SqliteDatabase["prepare"]> => {
     const cached = getBounded(dynamicStmtCache, sql)
     if (cached !== undefined) return cached
     const prepared = db.prepare(sql)
-    setBounded(dynamicStmtCache, sql, prepared, 64)
+    while (dynamicStmtCache.size >= 64) {
+      const oldestKey = dynamicStmtCache.keys().next().value
+      if (oldestKey === undefined) break
+      const oldest = dynamicStmtCache.get(oldestKey)
+      dynamicStmtCache.delete(oldestKey)
+      if (oldest !== undefined) finalizeQuietly(oldest)
+    }
+    dynamicStmtCache.set(sql, prepared)
     return prepared
   }
 
@@ -909,6 +924,7 @@ export async function openTranscriptSearchDb(dbPath: string): Promise<Transcript
     },
     close() {
       vec1BitCache.clear()
+      for (const stmt of dynamicStmtCache.values()) finalizeQuietly(stmt)
       dynamicStmtCache.clear()
       db.close()
     },

@@ -100,7 +100,8 @@ export function expireStalePending(state: State, now: number): State {
     state.pendingAt !== undefined && Number.isFinite(state.pendingAt) ? state.pendingAt : undefined
   const marked = validMarked ?? now
   const elapsed = now - marked
-  if (elapsed >= 0 && elapsed < PENDING_TIMEOUT_MS) {
+  if (elapsed < 0) return { ...state, pendingAt: now }
+  if (elapsed < PENDING_TIMEOUT_MS) {
     return validMarked === undefined ? { ...state, pendingAt: marked } : state
   }
   return commitPending(state)

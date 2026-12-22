@@ -353,6 +353,10 @@ export async function backfillDatabaseVectors(
           indexed += batch.length
           const total = Math.max(initialRemaining, indexed)
           report(Math.min(1, indexed / total), `${indexed.toString()}/${total.toString()}`)
+          if (!isAborted() && Number.isFinite(minId)) {
+            if (beforeId !== undefined && minId >= beforeId) break
+            beforeId = minId
+          }
         } else if (!isAborted()) {
           // 整批都被跳过（例如均为已删除会话）：若还有更旧的 rowid 则推进游标继续，否则结束。
           if (!Number.isFinite(minId) || minId <= 1 || (beforeId !== undefined && minId >= beforeId)) {
