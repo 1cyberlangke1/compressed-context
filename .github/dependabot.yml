@@ -7,11 +7,26 @@ updates:
       interval: "weekly"
       day: "monday"
     open-pull-requests-limit: 5
+    ignore:
+      # effect 必须与 @opencode/plugin 拉取的版本严格对齐，避免双版本 SchemaAST 名义类型冲突
+      - dependency-name: "effect"
+      # OpenCode 宿主运行 solid-js 1.x，忽略 2.x 破坏性大版本
+      - dependency-name: "solid-js"
+        update-types: ["version-update:semver-major"]
+      # 避免自动合入 TypeScript 大版本升级
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
     groups:
       dev-dependencies:
         dependency-type: "development"
+        update-types:
+          - "minor"
+          - "patch"
       production-dependencies:
         dependency-type: "production"
+        update-types:
+          - "minor"
+          - "patch"
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
