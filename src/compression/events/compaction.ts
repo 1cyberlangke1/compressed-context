@@ -23,18 +23,28 @@ function latestCompletedSummary(messages: readonly unknown[]): string | undefine
   return latest
 }
 
+/** 输入：上下文 + sessionID + 可选已读消息列表；输出：读取状态与最新 completed compaction 的摘要文本。 */
+async function readLatestCompletedSummaryResult(
+  ctx: Plugin.Context,
+  sessionID: string,
+  messages?: readonly unknown[],
+): Promise<{ readonly ok: true; readonly summary: string | undefined } | { readonly ok: false }> {
+  try {
+    const list = messages ?? (await ctx.session.context({ sessionID }))
+    return { ok: true, summary: latestCompletedSummary(list) }
+  } catch {
+    return { ok: false }
+  }
+}
+
 /** 输入：上下文 + sessionID + 可选已读消息列表；输出：最新 completed compaction 的摘要文本。 */
 async function readLatestCompletedSummary(
   ctx: Plugin.Context,
   sessionID: string,
   messages?: readonly unknown[],
 ): Promise<string | undefined> {
-  try {
-    const list = messages ?? (await ctx.session.context({ sessionID }))
-    return latestCompletedSummary(list)
-  } catch {
-    return undefined
-  }
+  const result = await readLatestCompletedSummaryResult(ctx, sessionID, messages)
+  return result.ok ? result.summary : undefined
 }
 
 /**
@@ -67,7 +77,9 @@ export async function reconcile(ctx: Plugin.Context, sessionID: string, state: S
     }
     return state
   }
-  const found = await hasBlockInLatestCompaction(ctx, sessionID, state.pending.id)
+  const result = await readLatestCompletedSummaryResult(ctx, sessionID)
+  if (!result.ok) return state
+  const found = result.summary?.includes(blockMarker(state.pending.id)) ?? false
   return found ? commitPending(state) : dropPending(state, "pending compaction not found after restart")
 }
 

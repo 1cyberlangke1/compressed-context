@@ -206,7 +206,8 @@ async function editConfigFile(
   if (read.error !== undefined) return { ok: false, error: read.error.message }
   if (read.missing === true && !missingAsEmpty) return { ok: true }
 
-  let text = read.missing === true ? "{}" : (read.text ?? "{}")
+  const original = read.missing === true ? "{}" : (read.text ?? "{}")
+  let text = original
   for (const edit of edits) {
     text = applyEdits(
       text,
@@ -215,6 +216,7 @@ async function editConfigFile(
       }),
     )
   }
+  if (read.missing !== true && text === original) return { ok: true }
   const validated = parseConfig(text, path)
   if (validated.error !== undefined) return { ok: false, error: validated.error.message }
   return writeTextAtomic(path, text)

@@ -50,7 +50,7 @@ export interface SettingsUiCopy {
 
 export interface SettingsPanelProps {
   readonly context: Context
-  readonly title: string
+  readonly title: string | (() => string)
   readonly tabs: () => readonly SettingsTab[]
   readonly scopes?: () => readonly ScopeChip[]
   readonly onSelectScope?: (scopeId: string) => void | Promise<void>

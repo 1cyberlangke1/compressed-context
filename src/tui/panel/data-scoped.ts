@@ -257,22 +257,32 @@ export function usePanelData(input: {
   onCleanup(
     input.context.data.on("session.usage.updated", (event) => {
       if (event.data.sessionID !== key) return
-      invalidate(statsCache, key)
-      invalidate(historyCache, key)
-      void refresh()
+      if (needStats) {
+        invalidate(statsCache, key)
+        void refresh()
+      }
       // 缓存历史由服务端在 usage.updated 时补写；这里同步刷新面板。
-      if (wantsCache()) void refreshCache()
+      if (needCache && wantsCache()) {
+        invalidate(historyCache, key)
+        void refreshCache()
+      }
     }),
   )
   // 四个“会话状态落定”事件的刷新动作完全相同，合并为一个处理器循环订阅，避免四份重复闭包。
   const onSessionSettled = (event: { readonly data: { readonly sessionID: string } }): void => {
     if (event.data.sessionID !== key) return
-    invalidate(statsCache, key)
-    invalidate(historyCache, key)
-    invalidate(blocksCache, key)
-    void refresh()
-    if (wantsCache()) void refreshCache()
-    void refreshBlocks()
+    if (needStats) {
+      invalidate(statsCache, key)
+      void refresh()
+    }
+    if (needCache && wantsCache()) {
+      invalidate(historyCache, key)
+      void refreshCache()
+    }
+    if (needBlocks) {
+      invalidate(blocksCache, key)
+      void refreshBlocks()
+    }
   }
   for (const type of [
     "session.compaction.ended",

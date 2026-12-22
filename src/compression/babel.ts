@@ -170,11 +170,10 @@ function firstNonEmpty(...values: readonly (string | undefined)[]): string {
 
 /** 输入：模型原始文本；输出：去掉代码围栏和首尾空白的文本。 */
 function cleanBabel(text: string): string {
-  return text
-    .trim()
-    .replace(/^```(?:babel|babeltele|text|md|markdown)?\s*/i, "")
-    .replace(/\s*```$/, "")
-    .trim()
+  const trimmed = text.trim()
+  const opening = /^```(?:babel|babeltele|text|md|markdown)?\s*/i.exec(trimmed)
+  if (opening === null) return trimmed
+  return trimmed.slice(opening[0].length).replace(/\s*```$/, "").trim()
 }
 
 function lineEndAt(text: string, from: number): readonly [number, number] {

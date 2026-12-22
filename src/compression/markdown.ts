@@ -57,12 +57,10 @@ export function markdownGoal(text: string): string {
 
 /** 输入：文本；输出：去掉 markdown 代码围栏后的正文。 */
 function cleanMarkdown(text: string): string {
-  return text
-    .replaceAll("\r\n", "\n")
-    .trim()
-    .replace(/^```(?:markdown|md)?\s*/i, "")
-    .replace(/\s*```$/, "")
-    .trim()
+  const normalized = text.replaceAll("\r\n", "\n").trim()
+  const opening = /^```(?:markdown|md)?\s*/i.exec(normalized)
+  if (opening === null) return normalized
+  return normalized.slice(opening[0].length).replace(/\s*```$/, "").trim()
 }
 
 /** 输入：Markdown 正文 + 可选标题；输出：规范 Markdown 摘要。 */

@@ -211,7 +211,7 @@ export async function summarizeChoiceInstruction(input: {
       }
     }
     reason =
-      typeof candidateIndex === "number"
+      index === undefined && typeof candidateIndex === "number"
         ? `candidate ${candidateIndex.toString()} is outside 1..${candidates.length.toString()}`
         : format === "babel"
           ? "reply was not valid Babel with a valid candidate"

@@ -22,7 +22,7 @@ import { recomputeSessionStats } from "./session-stats.ts"
 import { parseStats, STATS_KEY } from "../shared/stats.ts"
 import { loadState } from "./state.ts"
 import { stateStore } from "./state-store.ts"
-import { normalizeSettings, resolveSummaryLimits } from "../shared/settings.ts"
+import { normalizeSettings, resolveForModel, resolveSummaryLimits } from "../shared/settings.ts"
 import { resolveConfigFiles } from "../shared/config-paths.ts"
 import { watchConfigFiles } from "./settings-watcher.ts"
 import {
@@ -192,9 +192,18 @@ export async function registerSettingsRpc(
       if (isSessionDeleted(request.sessionID)) return { ok: false, code: "noSession" }
       if (isCompactionInFlight(request.sessionID)) return { ok: false, code: "compacting" }
 
-      const settings = await loadSettings(ctx)
-      // 与压缩时同源：单块上限与整链预算都按当前会话模型窗口折算。
-      const limits = resolveSummaryLimits(settings, await readStoredWindow(ctx, request.sessionID))
+      const settings = resolveForModel(await loadSettings(ctx), ownership.session.model)
+      // 与压缩时同源：单块上限与整链预算都按当前会话模型窗口与 contextLimit 折算。
+      const rawWindow = await readStoredWindow(ctx, request.sessionID)
+      const modelLimit =
+        typeof settings.contextLimit === "number" && Number.isFinite(settings.contextLimit) && settings.contextLimit > 0
+          ? settings.contextLimit
+          : undefined
+      const effectiveWindow =
+        modelLimit !== undefined && rawWindow !== undefined
+          ? Math.min(rawWindow, modelLimit)
+          : (rawWindow ?? modelLimit)
+      const limits = resolveSummaryLimits(settings, effectiveWindow)
       const render = {
         showTimeline: settings.showTimeline,
         showBlockTokens: settings.showBlockTokens,

@@ -17,11 +17,15 @@ function parseRepaired(text: string): unknown {
   }
 }
 
+function stripOuterFence(text: string, pattern: RegExp, closing: RegExp): string {
+  const trimmed = text.trim()
+  const opening = pattern.exec(trimmed)
+  if (opening === null) return trimmed
+  return trimmed.slice(opening[0].length).replace(closing, "")
+}
+
 function parseJson(text: string): unknown {
-  const cleaned = text
-    .trim()
-    .replace(/^```(?:json)?\s*/i, "")
-    .replace(/\s*```$/, "")
+  const cleaned = stripOuterFence(text, /^```(?:json)?\s*/i, /\s*```$/)
   // 真实模型常会在 JSON 前后加一句说明；只取第一个对象范围再修复。
   const start = cleaned.indexOf("{")
   const end = cleaned.lastIndexOf("}")
@@ -45,11 +49,7 @@ export function parseJsonSafe(text: string): unknown {
  * 预期：模型无视格式要求直接回 JSON 时，不把原始 JSON 当成摘要正文。
  */
 function looksLikeJsonObject(text: string): boolean {
-  const cleaned = text
-    .trim()
-    .replace(/^```(?:json)?\s*/i, "")
-    .replace(/\s*```$/, "")
-    .trim()
+  const cleaned = stripOuterFence(text, /^```(?:json)?\s*/i, /\s*```$/).trim()
   return cleaned.startsWith("{") && cleaned.endsWith("}")
 }
 
@@ -79,10 +79,7 @@ export function splitCandidate(value: unknown): { readonly candidate: unknown; r
  *       两种形状都解析失败才返回 undefined。
  */
 export function splitMarkdownCandidate(text: string): { readonly candidate: unknown; readonly summary: unknown } | undefined {
-  const cleaned = text
-    .trim()
-    .replace(/^```(?:markdown|md)?\s*\r?\n/i, "")
-    .replace(/\r?\n```$/, "")
+  const cleaned = stripOuterFence(text, /^```(?:markdown|md)?\s*\r?\n/i, /\r?\n```$/)
   const match = /^\s*(?:#{1,6}\s*)?(?:\*\*)?candidate(?:\*\*)?\s*[:：]\s*(\d+)[ \t]*(?:\r?\n|$)/i.exec(cleaned)
   if (match !== null) {
     return { candidate: Number(match[1]), summary: cleaned.slice(match[0].length).trim() }

@@ -202,8 +202,10 @@ export async function saveSettings(
       ? [["models"]]
       : diffRemovedPaths({ models: currentModels ?? {} }, { models: pruned })
   if (removed.length > 0) {
-    const result = await removeConfigValues(target, removed)
-    if (!result.ok) throw new Error(result.error)
+    for (const layerPath of paths) {
+      const result = await removeConfigValues(layerPath, removed)
+      if (!result.ok) throw new Error(result.error)
+    }
   }
   // 写盘后立刻失效，避免随后的 settingsGet 读到旧缓存。
   clearConfigCache()

@@ -30,16 +30,17 @@ function badgeColor(
 /** 顶栏：标题 + 可选版本/更新徽章 + esc。 */
 export function SettingsHeader(props: {
   readonly theme: Context["theme"]
-  readonly title: string
+  readonly title: string | (() => string)
   readonly updateBadge: () => HeaderUpdateBadge | undefined
   readonly onTriggerBadge: (badge: HeaderUpdateBadge) => void
   readonly onClose: () => void
 }) {
   const [badgeHovered, setBadgeHovered] = createSignal<boolean>(false)
+  const titleText = () => (typeof props.title === "function" ? props.title() : props.title)
   return (
     <box flexDirection="row" justifyContent="space-between" width="100%" gap={2}>
       <text fg={props.theme.text.base} wrapMode="none" flexShrink={1}>
-        <b>{props.title}</b>
+        <b>{titleText()}</b>
       </text>
       <box flexDirection="row" gap={2} flexShrink={0}>
         <Show when={props.updateBadge()}>

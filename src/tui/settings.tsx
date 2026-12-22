@@ -221,7 +221,7 @@ export function SettingsCommand(props: {
     props.context.ui.dialog.show(() => (
       <SettingsPanel
         context={props.context}
-        title={copy().settings.title}
+        title={() => copy().settings.title}
         tabs={tabs}
         scopes={scopes}
         onSelectScope={(id) => {
