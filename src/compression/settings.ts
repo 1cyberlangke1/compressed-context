@@ -50,7 +50,8 @@ function configCacheKey(paths: readonly string[]): string {
 async function readMergedConfigCached(paths: readonly string[]): Promise<CachedConfigEntry> {
   const key = configCacheKey(paths)
   const cached = configCache.get(key)
-  if (cached !== undefined && Date.now() - cached.at < CONFIG_CACHE_MS) return cached
+  const elapsed = cached !== undefined ? Date.now() - cached.at : -1
+  if (cached !== undefined && elapsed >= 0 && elapsed < CONFIG_CACHE_MS) return cached
   const result = await readMergedConfig(paths)
   const settings = normalizeSettings(result.values)
   const serverSettings = parseServerSettings(settings) ?? DEFAULT_SERVER_SETTINGS

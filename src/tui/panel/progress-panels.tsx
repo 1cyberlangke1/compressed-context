@@ -278,7 +278,7 @@ export function CompactionProgressPanel(props: {
       setNow(currentNow)
       if (props.overrideProgress === undefined) {
         const updated = lastReceivedAt()
-        if (updated > 0 && currentNow - updated > COMPACTION_STALE_TTL_MS) setLiveProgress(undefined)
+        if (updated > 0 && (currentNow < updated || currentNow - updated > COMPACTION_STALE_TTL_MS)) setLiveProgress(undefined)
       }
     }, 80)
     onCleanup(() => { clearInterval(timer) })
@@ -437,7 +437,7 @@ export function GroupedProgressPanel(props: {
       const now = Date.now()
       const expired = new Set<string>()
       for (const [id, receivedAt] of lastReceivedAt.entries()) {
-        if (now - receivedAt > MIGRATION_STALE_TTL_MS) {
+        if (now < receivedAt || now - receivedAt > MIGRATION_STALE_TTL_MS) {
           expired.add(id)
           lastReceivedAt.delete(id)
           latestOrder.delete(id)

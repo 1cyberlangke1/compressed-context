@@ -55,7 +55,8 @@ export async function readSessionSnapshot(
   maxAgeMs: number,
 ): Promise<HostSession | undefined> {
   const hit = getBounded(cacheOf(ctx), sessionID)
-  if (hit !== undefined && Date.now() - hit.at <= maxAgeMs) return hit.session
+  const elapsed = hit !== undefined ? Date.now() - hit.at : -1
+  if (hit !== undefined && elapsed >= 0 && elapsed <= maxAgeMs) return hit.session
   const session = await ctx.session.get({ sessionID }).catch(() => undefined)
   if (session === undefined) {
     cacheOf(ctx).delete(sessionID)

@@ -32,7 +32,8 @@ export function markSessionDeleted(sessionID: string): void {
   const deleted = deletedMap()
   const now = Date.now()
   for (const [id, at] of deleted) {
-    if (now - at > TOMBSTONE_TTL_MS) deleted.delete(id)
+    const elapsed = now - at
+    if (elapsed < 0 || elapsed > TOMBSTONE_TTL_MS) deleted.delete(id)
   }
   setBounded(deleted, sessionID, now, MAX_DELETED_SESSIONS)
 }
@@ -42,7 +43,8 @@ export function isSessionDeleted(sessionID: string): boolean {
   const deleted = deletedMap()
   const at = deleted.get(sessionID)
   if (at === undefined) return false
-  if (Date.now() - at > TOMBSTONE_TTL_MS) {
+  const elapsed = Date.now() - at
+  if (elapsed < 0 || elapsed > TOMBSTONE_TTL_MS) {
     deleted.delete(sessionID)
     return false
   }

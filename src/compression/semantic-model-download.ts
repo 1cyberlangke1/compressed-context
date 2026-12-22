@@ -386,10 +386,12 @@ export function acquireDownloadLock(modelDir: string): (() => void) | undefined 
         }
         const pid = typeof raw.pid === "number" ? raw.pid : 0
         const at = typeof raw.at === "number" ? raw.at : 0
-        return Date.now() - at > STALE_LOCK_MS || !isPidAlive(pid) ? "stale" : "fresh"
+        const elapsed = Date.now() - at
+        return elapsed < 0 || elapsed > STALE_LOCK_MS || !isPidAlive(pid) ? "stale" : "fresh"
       } catch {
         try {
-          return Date.now() - statSync(path).mtimeMs >= LOCK_PARSE_GRACE_MS ? "stale" : "fresh"
+          const elapsed = Date.now() - statSync(path).mtimeMs
+          return elapsed < 0 || elapsed >= LOCK_PARSE_GRACE_MS ? "stale" : "fresh"
         } catch (error) {
           return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "fresh"
         }

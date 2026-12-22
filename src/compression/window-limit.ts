@@ -115,7 +115,8 @@ export async function resolveLimit(
 ): Promise<number | undefined> {
   const key = `${model.providerID}/${model.id}`
   const cached = limitCache.get(key)
-  let native = cached !== undefined && Date.now() - cached.at < LIMIT_TTL ? cached.limit : undefined
+  const elapsed = cached !== undefined ? Date.now() - cached.at : -1
+  let native = cached !== undefined && elapsed >= 0 && elapsed < LIMIT_TTL ? cached.limit : undefined
   if (native === undefined) {
     try {
       const result = await ctx.model.list()

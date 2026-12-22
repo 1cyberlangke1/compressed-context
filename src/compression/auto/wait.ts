@@ -26,7 +26,7 @@ export async function waitForCompaction(
   sessionID: string,
   before: { blocks: number; lastError: string | undefined },
 ): Promise<void> {
-  const started = Date.now()
+  const started = performance.now()
   const deadline = started + COMPACTION_WAIT_MS
   let pendingSince: number | undefined
   let sawInFlight = false
@@ -37,13 +37,13 @@ export async function waitForCompaction(
     rememberStateCache(ctx.storage, sessionID, parsed)
     return parsed
   }
-  while (Date.now() < deadline) {
+  while (performance.now() < deadline) {
     const state = await readFreshState()
     const settled = state.blocks.length > before.blocks
     const failed = state.lastError !== undefined && state.lastError !== before.lastError
     if (settled || failed) {
       // 钩子的 finally 可能还没清 in-flight；等它清掉再放行。
-      while (isCompactionInFlight(sessionID) && Date.now() < deadline) {
+      while (isCompactionInFlight(sessionID) && performance.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, COMPACTION_POLL_INITIAL_MS))
       }
       return
@@ -55,14 +55,14 @@ export async function waitForCompaction(
       await new Promise((resolve) => setTimeout(resolve, COMPACTION_SETTLE_GRACE_MS))
       await readFreshState()
       return
-    } else if (Date.now() - started > COMPACTION_HANDOFF_GRACE_MS) {
+    } else if (performance.now() - started > COMPACTION_HANDOFF_GRACE_MS) {
       // 钩子从头到尾没接手（宿主拒绝空压缩、别的实例已处理）：立刻放行，
       // 否则会占着发起权、并把该会话的事件队列串行阻塞 5 分钟。
       return
     }
     if (state.pending !== undefined) {
-      pendingSince ??= Date.now()
-      if (Date.now() - pendingSince > COMPACTION_COMMIT_WAIT_MS) return
+      pendingSince ??= performance.now()
+      if (performance.now() - pendingSince > COMPACTION_COMMIT_WAIT_MS) return
     }
     await new Promise((resolve) => setTimeout(resolve, pollMs))
     if (sawInFlight) pollMs = Math.min(COMPACTION_POLL_MAX_MS, pollMs + 50)

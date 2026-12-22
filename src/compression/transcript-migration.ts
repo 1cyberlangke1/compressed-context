@@ -62,7 +62,8 @@ function acquireCrossProcessLock(lockPath: string | undefined): (() => void) | u
       if (code !== "EEXIST") return () => undefined
       try {
         const st = statSync(lockPath)
-        if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
+        const elapsed = Date.now() - st.mtimeMs
+        if (elapsed < 0 || elapsed > LOCK_STALE_MS) {
           unlinkSync(lockPath)
           continue
         }

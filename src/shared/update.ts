@@ -127,7 +127,8 @@ export async function checkLatestVersion(
 
   if (options.bypassCache !== true) {
     const cached = cache.results.get(cacheKey)
-    if (cached !== undefined && Date.now() - cached.at < UPDATE_CACHE_TTL_MS) {
+    const elapsed = cached !== undefined ? Date.now() - cached.at : -1
+    if (cached !== undefined && elapsed >= 0 && elapsed < UPDATE_CACHE_TTL_MS) {
       return cached.result
     }
     const pending = cache.inflight.get(cacheKey)

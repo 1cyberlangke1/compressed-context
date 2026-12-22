@@ -100,7 +100,7 @@ function cachedRequest<T>(
   const now = Date.now()
   const entry = cache.get(key)
   if (entry?.inflight !== undefined) return entry.inflight
-  if (entry?.value !== undefined && now - entry.at < REQUEST_CACHE_TTL_MS) {
+  if (entry?.value !== undefined && now >= entry.at && now - entry.at < REQUEST_CACHE_TTL_MS) {
     return Promise.resolve(entry.value)
   }
   const gen = ++nextGen

@@ -52,7 +52,8 @@ function stateCacheOf(storage: StorageLike): Map<string, StateCacheEntry> {
 function readStateCache(storage: StorageLike, sessionID: string): State | undefined {
   const hit = stateCacheOf(storage).get(sessionID)
   if (hit === undefined) return undefined
-  if (Date.now() - hit.at > STATE_CACHE_TTL_MS) {
+  const elapsed = Date.now() - hit.at
+  if (elapsed < 0 || elapsed > STATE_CACHE_TTL_MS) {
     stateCacheOf(storage).delete(sessionID)
     return undefined
   }

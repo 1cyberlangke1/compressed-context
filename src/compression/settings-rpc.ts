@@ -298,7 +298,7 @@ export async function registerSettingsRpc(
       const roots = [resolve(directory), resolve(homedir(), ".config", "opencode")]
       const inAllowedRoot = roots.some((root) => {
         const rel = relative(root, target)
-        return rel.length > 0 && !rel.startsWith("..") && !isAbsolute(rel)
+        return rel.length > 0 && rel !== ".." && !rel.startsWith("../") && !rel.startsWith("..\\") && !isAbsolute(rel)
       })
       if (!isAllowedName || !inAllowedRoot) {
         return { ok: false, error: "disallowed config path" }
