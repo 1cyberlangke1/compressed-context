@@ -139,8 +139,10 @@ export function nextBlockId(blocks: readonly Block[], pending?: Block): string {
   let max = 0
   const all = pending === undefined ? blocks : [...blocks, pending]
   for (const block of all) {
-    const numeric = Number(block.id.startsWith("b") ? block.id.slice(1) : "")
-    if (Number.isInteger(numeric) && numeric > max) max = numeric
+    const match = /^b(\d+)$/.exec(block.id)
+    if (match === null) continue
+    const numeric = Number(match[1])
+    if (Number.isSafeInteger(numeric) && numeric > max) max = numeric
   }
   return `b${(max + 1).toString()}`
 }

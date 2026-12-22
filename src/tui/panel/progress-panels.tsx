@@ -182,8 +182,8 @@ export function RainbowBarView(props: {
   readonly phaseOffset?: number
   readonly maxHeaderWidth?: number
 }): JSX.Element {
-  const clamped = createMemo(() => Math.min(1, Math.max(0, props.ratio)))
-  const cellCount = createMemo(() => Math.max(4, props.cells))
+  const clamped = createMemo(() => (Number.isFinite(props.ratio) ? Math.min(1, Math.max(0, props.ratio)) : 0))
+  const cellCount = createMemo(() => (Number.isFinite(props.cells) ? Math.max(4, Math.floor(props.cells)) : 12))
   const exactFilled = createMemo(() => clamped() * cellCount())
   const fullCells = createMemo(() => Math.floor(exactFilled()))
   const partialIndex = createMemo(() => Math.floor((exactFilled() - fullCells()) * 8))
@@ -349,8 +349,12 @@ export function MigrationProgressPanel(props: {
   return (
     <Show when={visible() ? migration() : undefined}>
       {(current) => {
-        const done = () => current().migrated + current().failed
-        const total = () => Math.max(1, current().total)
+        const done = () => {
+          const migrated = Number.isFinite(current().migrated) ? Math.max(0, current().migrated) : 0
+          const failed = Number.isFinite(current().failed) ? Math.max(0, current().failed) : 0
+          return migrated + failed
+        }
+        const total = () => (Number.isFinite(current().total) ? Math.max(1, current().total) : 1)
         return (
           <RainbowBarView
             title={copy().progress.migrating}

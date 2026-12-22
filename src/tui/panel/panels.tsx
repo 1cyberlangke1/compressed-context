@@ -33,7 +33,7 @@ function occupancyColor(pct: number, theme: Context["theme"]): string {
  *       而 OpenTUI 只接受 `${number}%` 这种字面量类型。
  */
 function percentWidth(value: number): `${number}%` {
-  const clamped = Math.min(100, Math.max(0, value))
+  const clamped = Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : 0
   return `${clamped.toString()}%` as `${number}%`
 }
 
@@ -95,7 +95,7 @@ export function Panel(props: {
     const tokens = state.message?.tokens
     if (tokens === undefined) return undefined
     const used = tokens.input + tokens.cache.read + tokens.cache.write
-    return used > 0 ? used : undefined
+    return Number.isFinite(used) && used > 0 ? used : undefined
   })
 
   /** 上下文占用：真实 usage 优先，缺失时才回退到服务端估算。 */
@@ -118,8 +118,10 @@ export function Panel(props: {
   /** 仅当用户自定义上限时展示百分比（auto 时内置区块已经显示了）。 */
   const percent = createMemo(() => {
     const max = limit()
-    if (max === undefined || max <= 0) return undefined
-    return Math.round((contextTokens() / max) * 100)
+    const used = contextTokens()
+    if (max === undefined || !Number.isFinite(max) || max <= 0 || !Number.isFinite(used)) return undefined
+    const pct = Math.round((used / max) * 100)
+    return Number.isFinite(pct) ? pct : undefined
   })
 
   const rows = createMemo(() => {

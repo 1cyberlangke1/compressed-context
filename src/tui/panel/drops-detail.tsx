@@ -94,7 +94,7 @@ export function DropDetail(props: {
         <text fg={props.theme.text.muted}>{props.copy.drops.cur}</text>
         <text fg={props.theme.text.base}>{formatTokens(props.drop.prompt)}</text>
         <text fg={props.theme.text.feedback.error.base}>{`${formatHitRate(props.drop.hitRate)}%`}</text>
-        <text fg={props.theme.text.feedback.error.base}>{`-${props.drop.dropPp.toFixed(1)}pp`}</text>
+        <text fg={props.theme.text.feedback.error.base}>{`-${(Number.isFinite(props.drop.dropPp) ? props.drop.dropPp : 0).toFixed(1)}pp`}</text>
       </box>
 
       <Show when={excerpt()}>

@@ -97,7 +97,9 @@ export async function reconcileAll(ctx: Plugin.Context): Promise<void> {
       // 压缩钩子自己会写 state；启动对账跳过它，避免把正在生成的 pending 丢掉。
       if (isCompactionInFlight(sessionID)) return
       // 对账会改写 pending；必须确认会话属于本实例，否则会替别的 location 丢掉 pending。
-      if (!sameLocation(session.location, ctx.location)) return
+      if (Object.is(session, undefined) || Object.is(session, null) || !sameLocation(session.location, ctx.location)) {
+        return
+      }
       await stateStore(ctx.storage).transact(sessionID, async (state) => {
         // 拿到锁后再确认一次：压缩钩子可能刚好在这两步之间启动。
         if (isCompactionInFlight(sessionID)) return { result: undefined }

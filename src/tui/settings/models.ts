@@ -69,13 +69,16 @@ export function buildPickerOptions(input: {
   readonly copy: Messages
 }): readonly DialogSelectOption<PickerValue>[] {
   const { entries, overrides, currentKey, copy } = input
-  const exact = entries.map((entry) => ({
-    key: modelKey(entry),
-    title: `[${entry.providerID}]${entry.id}`,
-    footer: `${entry.name} · ${formatTokens(entry.limit)}`,
-    configured: overrides[modelKey(entry)] !== undefined,
-    isCurrent: modelKey(entry) === currentKey,
-  }))
+  const exact = entries.map((entry) => {
+    const key = modelKey(entry)
+    return {
+      key,
+      title: `[${entry.providerID}]${entry.id}`,
+      footer: `${entry.name} · ${formatTokens(entry.limit)}`,
+      configured: Object.hasOwn(overrides, key) && overrides[key] !== undefined,
+      isCurrent: key === currentKey,
+    }
+  })
 
   const ids = [...new Set(entries.map((entry) => entry.id))]
   // 每个模型名都出一行「仅模型名」：只有一个提供商时它和精确项等价，但以后加了提供商不用再改配置。
@@ -83,7 +86,7 @@ export function buildPickerOptions(input: {
       key: item.id,
       title: copy.settings.modelPickerNameOnly(item.providers),
       footer: item.id,
-      configured: overrides[item.id] !== undefined,
+      configured: Object.hasOwn(overrides, item.id) && overrides[item.id] !== undefined,
       isCurrent: item.id === currentKey,
     }))
 

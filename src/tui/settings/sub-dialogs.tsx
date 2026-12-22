@@ -127,14 +127,17 @@ export function showUnifiedSelect<V extends string>(
         ),
       }))
 
-      const listHeight = () =>
-        Math.max(
+      const listHeight = () => {
+        const rawHeight = context.renderer.height
+        const safeHeight = Number.isFinite(rawHeight) && rawHeight > 0 ? rawHeight : 40
+        return Math.max(
           1,
           Math.min(
             Math.max(1, filtered().length),
-            Math.max(4, context.renderer.height - (searchable ? 12 : 10)),
+            Math.max(4, safeHeight - (searchable ? 12 : 10)),
           ),
         )
+      }
 
       return (
         <DialogShell
@@ -191,7 +194,7 @@ export function showUnifiedSelect<V extends string>(
                   const hovered = () => hoveredIdx() === idx()
                   const isAdd = item.tone === "add" || item.title.trimStart().startsWith("+")
                   const isDanger = item.tone === "danger"
-                  const maxDetailCols = Math.max(8, width() - 2 - displayWidth(item.title) - 8)
+                  const maxDetailCols = () => Math.max(8, width() - 2 - displayWidth(item.title) - 8)
                   const onHover = keyedHover(hoveredIdx, setHoveredIdx, idx)
                   const arrowFg = () =>
                     active()
@@ -227,7 +230,7 @@ export function showUnifiedSelect<V extends string>(
                         <StaticText fg={titleFg()}>{item.title}</StaticText>
                       </box>
                       <Show when={item.detail !== undefined && item.detail.length > 0}>
-                        <StaticText fg={theme().text.muted}>{fitSingleLine(item.detail ?? "", maxDetailCols)}</StaticText>
+                        <StaticText fg={theme().text.muted}>{fitSingleLine(item.detail ?? "", maxDetailCols())}</StaticText>
                       </Show>
                     </box>
                   )

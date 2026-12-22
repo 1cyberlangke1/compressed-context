@@ -36,7 +36,9 @@ export function readSummaryPercent(value: unknown, fallback: number): number {
 export function parseSummaryPercent(text: string, windowTokens: number | undefined): number | undefined {
   const trimmed = text.trim()
   if (trimmed.endsWith("%")) {
-    const value = Number(trimmed.slice(0, -1))
+    const body = trimmed.slice(0, -1).trim()
+    if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(body)) return undefined
+    const value = Number(body)
     if (!Number.isFinite(value)) return undefined
     const percent = Math.round(value * 10) / 10
     if (percent < MIN_SUMMARY_PERCENT || percent > MAX_SUMMARY_PERCENT) return undefined
@@ -50,10 +52,12 @@ export function parseSummaryPercent(text: string, windowTokens: number | undefin
   return percent
 }
 
-/** 输入：百分比 + 窗口；输出：折算后的字符上限；窗口未知返回 undefined。 */
+/** 输入：百分比 + 窗口；输出：折算后的字符上限；窗口未知或百分比非法返回 undefined。 */
 export function percentToChars(percent: number, windowTokens: number | undefined): number | undefined {
+  if (!Number.isFinite(percent) || percent < 0) return undefined
   if (windowTokens === undefined || !Number.isFinite(windowTokens) || windowTokens <= 0) return undefined
-  return Math.round((windowTokens * percent) / 100)
+  const chars = Math.round((windowTokens * percent) / 100)
+  return Number.isFinite(chars) ? chars : undefined
 }
 
 /**

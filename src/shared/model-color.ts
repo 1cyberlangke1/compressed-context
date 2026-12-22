@@ -48,9 +48,9 @@ const RULES: readonly TintRule[] = [
 /** 输入：模型与提供商 id；输出：颜色序列。预期：模型 id 优先，其次提供商 id，都没有返回 undefined。 */
 export function modelTint(modelID: string, providerID?: string): Tint | undefined {
   const haystacks = [modelID.toLowerCase(), (providerID ?? "").toLowerCase()]
-  for (const rule of RULES) {
-    for (const field of haystacks) {
-      if (field.length === 0) continue
+  for (const field of haystacks) {
+    if (field.length === 0) continue
+    for (const rule of RULES) {
       if (rule.keys.some((key) => field.includes(key))) return rule.stops
     }
   }

@@ -70,8 +70,10 @@ function snapSurrogateEnd(text: string, index: number): number {
 
 /** 输入：纯文本 + 查询词列表；输出：带最早命中上下文的紧凑片段。 */
 export function buildSnippet(text: string, terms: readonly string[], maxChars = 220): string {
+  const limit = Math.floor(maxChars)
+  if (!Number.isFinite(limit) || limit <= 0) return ""
   const clean = text.replace(/\s+/g, " ").trim()
-  if (clean.length <= maxChars) return clean
+  if (clean.length <= limit) return clean
   const lower = clean.toLowerCase()
   let idx = -1
   for (const term of terms) {
@@ -81,11 +83,11 @@ export function buildSnippet(text: string, terms: readonly string[], maxChars = 
     if (hit >= 0 && (idx < 0 || hit < idx)) idx = hit
   }
   if (idx < 0) {
-    const headEnd = snapSurrogateEnd(clean, maxChars)
+    const headEnd = snapSurrogateEnd(clean, limit)
     return `${clean.slice(0, headEnd)}…`
   }
   const start = snapSurrogateStart(clean, Math.max(0, idx - 60))
-  const end = snapSurrogateEnd(clean, Math.min(clean.length, start + maxChars))
+  const end = snapSurrogateEnd(clean, Math.min(clean.length, start + limit))
   const prefix = start > 0 ? "…" : ""
   const suffix = end < clean.length ? "…" : ""
   return `${prefix}${clean.slice(start, end)}${suffix}`

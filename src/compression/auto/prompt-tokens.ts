@@ -29,7 +29,7 @@ export function rememberPromptTokens(
   },
 ): void {
   const total = promptTokens(tokens)
-  if (total <= 0) return
+  if (!Number.isFinite(total) || total <= 0) return
   setBounded(weakMapEntry(promptTokenCache, ctx, () => new Map()), sessionID, total, PROMPT_TOKEN_CACHE_MAX)
 }
 
@@ -46,7 +46,7 @@ export function promptTokensFrom(messages: readonly ContextMessage[]): number | 
     if (message?.type === "compaction" && message.status === "completed") return undefined
     if (message?.type !== "assistant" || message.tokens === undefined) continue
     const total = promptTokens(message.tokens)
-    if (total > 0) return total
+    if (Number.isFinite(total) && total > 0) return total
   }
   return undefined
 }

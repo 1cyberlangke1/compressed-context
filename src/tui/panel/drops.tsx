@@ -88,7 +88,7 @@ export function DropsSection(props: {
                       <text fg={theme.text.muted} flexShrink={0}>
                         {timeLabel(drop.at)}
                       </text>
-                      <text fg={theme.text.feedback.error.base} flexShrink={0}>{`-${drop.dropPp.toFixed(1)}pp`}</text>
+                      <text fg={theme.text.feedback.error.base} flexShrink={0}>{`-${(Number.isFinite(drop.dropPp) ? drop.dropPp : 0).toFixed(1)}pp`}</text>
                       <text fg={theme.text.muted} flexShrink={0}>
                         {copy().drops.kind[drop.kind ?? "unknown"]}
                       </text>

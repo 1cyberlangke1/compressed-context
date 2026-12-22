@@ -277,7 +277,7 @@ export function DropsDialog(props: {
                     {isActive() ? "▶" : " "}
                   </text>
                   <text fg={theme.text.muted} selectable={false} onMouseDown={select}>{timeLabel(drop.at)}</text>
-                  <text fg={barColor(drop.dropPp, theme)} selectable={false} onMouseDown={select}>{`-${drop.dropPp.toFixed(1)}pp`}</text>
+                  <text fg={barColor(drop.dropPp, theme)} selectable={false} onMouseDown={select}>{`-${(Number.isFinite(drop.dropPp) ? drop.dropPp : 0).toFixed(1)}pp`}</text>
                   <text fg={theme.text.muted} selectable={false} onMouseDown={select}>{copy().drops.kind[drop.kind ?? "unknown"]}</text>
                   <text fg={theme.text.muted} selectable={false} onMouseDown={select}>{copy().drops.causeIcon[drop.cause]}</text>
                   <text fg={theme.text.base} flexGrow={1} wrapMode="none" selectable={false} onMouseDown={select}>

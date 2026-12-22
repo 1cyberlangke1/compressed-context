@@ -103,10 +103,18 @@ export function createTempFileStore(options: TempFileStoreOptions = {}): TempFil
    * 输出：无。
    * 预期：只淘汰该会话自己的文件；未超限时直接跳过所有 stat 系统调用。
    */
-  const enforceCap = async (sessionID: string, cap: number, protectedPath?: string): Promise<void> => {
+  const enforceCap = async (
+    sessionID: string,
+    cap: number,
+    protectedPaths: readonly string[] = [],
+  ): Promise<void> => {
     if (!Number.isFinite(cap) || cap <= 0) return
-    const paths = (await sessionFiles(sessionID)).filter((path) => path !== protectedPath)
-    if (paths.length <= cap) return
+    const protectedSet = new Set(protectedPaths)
+    const allPaths = await sessionFiles(sessionID)
+    if (allPaths.length <= cap) return
+    const paths = allPaths.filter((path) => !protectedSet.has(path))
+    const keepBudget = Math.max(0, cap - (allPaths.length - paths.length))
+    if (paths.length <= keepBudget) return
     const stats = await Promise.all(
       paths.map(async (path) => {
         try {
@@ -118,9 +126,9 @@ export function createTempFileStore(options: TempFileStoreOptions = {}): TempFil
       }),
     )
     const entries = stats.filter((entry): entry is { path: string; mtimeMs: number } => entry !== undefined)
-    if (entries.length <= cap) return
+    if (entries.length <= keepBudget) return
     entries.sort((left, right) => left.mtimeMs - right.mtimeMs)
-    await removeFiles(entries.slice(0, entries.length - cap).map((entry) => entry.path))
+    await removeFiles(entries.slice(0, entries.length - keepBudget).map((entry) => entry.path))
   }
 
   const writeText = async (
@@ -132,7 +140,7 @@ export function createTempFileStore(options: TempFileStoreOptions = {}): TempFil
     const name = `${prefix}${sessionToken(sessionID)}-${safePart(blockID).slice(0, 64)}-${randomUUID()}.txt`
     const path = join(directory, name)
     await writeFile(path, body, { encoding: "utf8", mode: 0o600 })
-    await enforceCap(sessionID, cap)
+    await enforceCap(sessionID, cap, [path])
     return path
   }
 
@@ -152,7 +160,7 @@ export function createTempFileStore(options: TempFileStoreOptions = {}): TempFil
       `${suffix}-${randomUUID()}.bin`
     const path = join(directory, name)
     await writeFile(path, Buffer.from(data, "base64"), { mode: 0o600 })
-    await enforceCap(sessionID, cap, protectedPath)
+    await enforceCap(sessionID, cap, protectedPath !== undefined ? [path, protectedPath] : [path])
     return path
   }
 
@@ -161,7 +169,9 @@ export function createTempFileStore(options: TempFileStoreOptions = {}): TempFil
     removeFiles(await sessionFiles(sessionID))
 
   const sweep = async (): Promise<number> => {
+    if (!Number.isFinite(maxAgeMs) || maxAgeMs < 0) return 0
     const cutoff = now() - maxAgeMs
+    if (!Number.isFinite(cutoff)) return 0
     let removed = 0
     for (const path of await listFiles()) {
       try {

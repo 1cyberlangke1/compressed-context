@@ -230,7 +230,8 @@ export function DropCompare(props: {
   const headerText = createMemo(() => {
     const label = props.copy.drops.closeLabel
     const budget = Math.max(4, dialogWidth() - displayWidth(label) - 1)
-    const full = `${props.copy.drops.compareTitle}  -${props.drop.dropPp.toFixed(1)}pp  ·  ${props.copy.drops.kind[props.drop.kind ?? "unknown"]}  ·  ${props.copy.drops.causeIcon[props.drop.cause]} ${props.copy.drops.cause[props.drop.cause]}`
+    const dropPpText = (Number.isFinite(props.drop.dropPp) ? props.drop.dropPp : 0).toFixed(1)
+    const full = `${props.copy.drops.compareTitle}  -${dropPpText}pp  ·  ${props.copy.drops.kind[props.drop.kind ?? "unknown"]}  ·  ${props.copy.drops.causeIcon[props.drop.cause]} ${props.copy.drops.cause[props.drop.cause]}`
     return truncateDisplay(full, budget)
   })
 

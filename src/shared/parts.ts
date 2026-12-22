@@ -80,9 +80,9 @@ export function toolResultText(value: unknown, seen = new WeakSet<object>()): st
     if (seen.has(value)) return ""
     seen.add(value)
     const record = value as { readonly content?: unknown; readonly output?: unknown; readonly value?: unknown }
-    if (record.content !== undefined) return toolResultText(record.content, seen)
-    if (record.output !== undefined) return toolResultText(record.output, seen)
-    if (record.value !== undefined) return toolResultText(record.value, seen)
+    if (record.content !== undefined && record.content !== null) return toolResultText(record.content, seen)
+    if (record.output !== undefined && record.output !== null) return toolResultText(record.output, seen)
+    if (record.value !== undefined && record.value !== null) return toolResultText(record.value, seen)
   }
   return stringify(value)
 }

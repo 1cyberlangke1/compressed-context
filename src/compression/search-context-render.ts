@@ -136,16 +136,18 @@ export async function deliverPaginatedText(params: {
   readonly output: PaginatedOutput
   readonly content: string
 }> {
-  const { body, header, sessionID, tag, inlineMax, tempCap, charOffset, explicitCharOffset, showTokens, extraOutput } = params
+  const { body, header, sessionID, tag, tempCap, charOffset, explicitCharOffset, showTokens, extraOutput } = params
+  const safeInlineMax = Number.isFinite(params.inlineMax) ? Math.max(2, Math.floor(params.inlineMax)) : 12_000
+  const safeCharOffset = Number.isFinite(charOffset) ? Math.floor(charOffset) : 0
   const tokens = showTokens ? countText(body) : undefined
 
   // 显式传了 charOffset，或内容超 inlineMax 时：
   // 1) 未显式传 charOffset 且超出 inlineMax → 先写完整临时文件并同时给出第一页无损窗口，
   //    模型既可以用 read 读完整文件，也可以直接传 charOffset 翻下一页！
-  if (explicitCharOffset || body.length > inlineMax) {
+  if (explicitCharOffset || body.length > safeInlineMax) {
     const isHighSurrogate = (code: number): boolean => code >= 0xd800 && code <= 0xdbff
     const isLowSurrogate = (code: number): boolean => code >= 0xdc00 && code <= 0xdfff
-    let safeStart = Math.max(0, Math.min(charOffset, body.length))
+    let safeStart = Math.max(0, Math.min(safeCharOffset, body.length))
     if (
       safeStart > 0 &&
       safeStart < body.length &&
@@ -154,7 +156,7 @@ export async function deliverPaginatedText(params: {
     ) {
       safeStart += 1
     }
-    let sliceEnd = Math.min(body.length, safeStart + inlineMax)
+    let sliceEnd = Math.min(body.length, safeStart + safeInlineMax)
     if (
       sliceEnd > safeStart &&
       sliceEnd < body.length &&
@@ -164,10 +166,10 @@ export async function deliverPaginatedText(params: {
       sliceEnd -= 1
     }
     const slice = body.slice(safeStart, sliceEnd)
-    const nextCharOffset = sliceEnd < body.length ? sliceEnd : undefined
+    const nextCharOffset = sliceEnd > safeStart && sliceEnd < body.length ? sliceEnd : undefined
 
     let tempPath: string | undefined
-    if (!explicitCharOffset && body.length > inlineMax) {
+    if (!explicitCharOffset && body.length > safeInlineMax) {
       try {
         tempPath = await createTempFileStore({ cap: tempCap }).writeText(sessionID, tag, body, tempCap)
       } catch {

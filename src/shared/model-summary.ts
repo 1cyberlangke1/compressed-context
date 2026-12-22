@@ -130,8 +130,8 @@ export function summarySegments(input: {
     },
     {
       layer: layers.recentT1Blocks,
-      // 只留图标 + 数字；<=0 一律显示 0，不写文字。
-      text: `${copy.modelPanel.icons.recent} ${Math.max(0, Math.round(scoped.recentT1Blocks)).toString()}`,
+      // 只留图标 + 数字；<=0 或非有限值一律显示 0，不写文字。
+      text: `${copy.modelPanel.icons.recent} ${(Number.isFinite(scoped.recentT1Blocks) ? Math.max(0, Math.round(scoped.recentT1Blocks)) : 0).toString()}`,
     },
     {
       layer: layers.nudgeGrowthTokens,

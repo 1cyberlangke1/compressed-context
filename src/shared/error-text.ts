@@ -9,7 +9,8 @@ export function errorText(error: unknown): string {
   if (message !== undefined && type !== undefined) return `${type}: ${message}`
   if (message !== undefined) return message
   try {
-    return JSON.stringify(error)
+    const json = JSON.stringify(error)
+    return typeof json === "string" ? json : Object.prototype.toString.call(error)
   } catch {
     return Object.prototype.toString.call(error)
   }

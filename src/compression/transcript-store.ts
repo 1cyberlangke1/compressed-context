@@ -83,22 +83,29 @@ export async function saveTranscript(
     }
   })()
   const messageWrites = (async (): Promise<void> => {
-    for (let start = 0; start < messages.length; start += BATCH_CONCURRENCY) {
-      if (writeState.aborted) return
-      const slice = messages.slice(start, start + BATCH_CONCURRENCY)
-      const results = await Promise.allSettled(
-        slice.map((message, offset) =>
-          storage.set(
-            transcriptMessageKey(sessionID, block.id, start + offset),
-            toStoredMessage(message) as unknown as Schema.Json,
+    try {
+      for (let start = 0; start < messages.length; start += BATCH_CONCURRENCY) {
+        if (writeState.aborted) return
+        const slice = messages.slice(start, start + BATCH_CONCURRENCY)
+        const results = await Promise.allSettled(
+          slice.map((message, offset) =>
+            Promise.resolve().then(() =>
+              storage.set(
+                transcriptMessageKey(sessionID, block.id, start + offset),
+                toStoredMessage(message) as unknown as Schema.Json,
+              ),
+            ),
           ),
-        ),
-      )
-      const failed = results.find((result): result is PromiseRejectedResult => result.status === "rejected")
-      if (failed !== undefined) {
-        recordFailure(failed.reason)
-        throw failed.reason
+        )
+        const failed = results.find((result): result is PromiseRejectedResult => result.status === "rejected")
+        if (failed !== undefined) {
+          recordFailure(failed.reason)
+          throw failed.reason
+        }
       }
+    } catch (error) {
+      recordFailure(error)
+      throw error
     }
   })()
   // 等两条写链全部收尾才拒绝：已启动的写入不会在 Promise 结算后继续在后台运行。

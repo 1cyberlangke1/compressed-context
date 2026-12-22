@@ -245,7 +245,7 @@ export async function executeSearchContext(
         const slice = db.loadBlockMessages(sessionID, block, { offset, limit })
         const end = slice.length === 0 ? offset : offset + slice.length - 1
         const header = `${block} messages ${offset.toString()}..${end.toString()} of ${total.toString()}`
-        const nextOffset = offset + slice.length < total ? offset + slice.length : undefined
+        const nextOffset = slice.length > 0 && offset + slice.length < total ? offset + slice.length : undefined
         const bodyParts =
           slice.length === 0
             ? [`${block}: no messages in range (total ${total.toString()})`]

@@ -24,7 +24,7 @@ function errorText(copy: Messages["blockEditor"], result: BlockUpdateResult): st
     noSession: copy.errors.noSession,
     foreignSession: copy.errors.foreignSession,
   }
-  return (result.code !== undefined ? staticErrors[result.code] : undefined) ?? copy.errors.unknown
+  return (result.code !== undefined && Object.hasOwn(staticErrors, result.code) ? staticErrors[result.code] : undefined) ?? copy.errors.unknown
 }
 
 /**

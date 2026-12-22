@@ -243,8 +243,7 @@ export function defineSetting<
 >(definition: SettingDefinition<K, T, S, A>): SettingDef<K, T, S, A> {
   const normalizeOptional = (value: unknown): T | undefined =>
     normalizeByKind(definition, definition.migrate === undefined ? value : definition.migrate(value), false)
-  const parseStrict = (value: unknown): T | undefined =>
-    definition.kind === "contextLimit" ? normalizeOptional(value) : normalizeByKind(definition, value, true)
+  const parseStrict = (value: unknown): T | undefined => normalizeByKind(definition, value, true)
   return Object.freeze({
     ...definition,
     normalizeOptional,

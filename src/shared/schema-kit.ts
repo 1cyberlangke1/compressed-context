@@ -272,7 +272,7 @@ export function normalizeRecord<S extends SettingsSpecRecord>(
 ): SpecValues<S> {
   const out: Record<string, unknown> = {}
   for (const [key, def] of specEntries(spec)) {
-    out[key] = def.normalizeOrDefault(value[key])
+    out[key] = def.normalizeOrDefault(Object.hasOwn(value, key) ? value[key] : undefined)
   }
   return out as SpecValues<S>
 }
@@ -288,7 +288,7 @@ export function normalizeOptionalRecord<S extends SettingsSpecRecord>(
 ): Partial<SpecValues<S>> {
   const out: Record<string, unknown> = {}
   for (const [key, def] of specEntries(spec)) {
-    const normalized = def.normalizeOptional(value[key])
+    const normalized = def.normalizeOptional(Object.hasOwn(value, key) ? value[key] : undefined)
     if (normalized !== undefined) out[key] = normalized
   }
   return out as Partial<SpecValues<S>>
@@ -307,7 +307,7 @@ export function parseStrictRecord<S extends SettingsSpecRecord>(
   const requiredSet: ReadonlySet<string> = new Set(required)
   const out: Record<string, unknown> = {}
   for (const [key, def] of specEntries(spec)) {
-    const raw = value[key]
+    const raw = Object.hasOwn(value, key) ? value[key] : undefined
     if (raw === undefined) {
       if (requiredSet.has(key)) return undefined
       out[key] = def.defaultValue
@@ -331,9 +331,11 @@ export function pruneRecord<S extends SettingsSpecRecord>(
   base: Readonly<Record<string, unknown>>,
 ): Partial<SpecValues<S>> | undefined {
   const out: Record<string, unknown> = {}
+  const overrideRecord = override as Record<string, unknown>
   for (const [key] of specEntries(spec)) {
-    const candidate = (override as Record<string, unknown>)[key]
-    if (candidate !== undefined && candidate !== base[key]) out[key] = candidate
+    const candidate = Object.hasOwn(overrideRecord, key) ? overrideRecord[key] : undefined
+    const baseValue = Object.hasOwn(base, key) ? base[key] : undefined
+    if (candidate !== undefined && candidate !== baseValue) out[key] = candidate
   }
   return Object.keys(out).length === 0 ? undefined : (out as Partial<SpecValues<S>>)
 }

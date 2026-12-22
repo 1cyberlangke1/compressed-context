@@ -64,18 +64,22 @@ function readNumber(value: unknown): number | undefined {
 export function parseStats(value: unknown): ContextStats | undefined {
   if (typeof value !== "object" || value === null) return undefined
   const record = value as Record<string, unknown>
+  const own = (key: string): unknown => (Object.hasOwn(record, key) ? record[key] : undefined)
   const categories = {} as Record<CategoryKey, number>
   for (const key of CATEGORY_KEYS) {
     // 旧版本没有 recent 字段；缺省按 0 处理，避免统计整块失效。
-    const parsed = key === "recent" && record[key] === undefined ? 0 : readNumber(record[key])
+    const raw = own(key)
+    const parsed = key === "recent" && raw === undefined ? 0 : readNumber(raw)
     if (parsed === undefined) return undefined
     categories[key] = parsed
   }
-  const estimatedTotal = readNumber(record["estimatedTotal"])
-  const at = readNumber(record["at"])
+  const estimatedTotal = readNumber(own("estimatedTotal"))
+  const at = readNumber(own("at"))
   if (estimatedTotal === undefined || at === undefined) return undefined
-  const lastEstimate = record["lastEstimate"] === undefined ? undefined : readNumber(record["lastEstimate"])
-  const lastReal = record["lastReal"] === undefined ? undefined : readNumber(record["lastReal"])
+  const rawLastEstimate = own("lastEstimate")
+  const rawLastReal = own("lastReal")
+  const lastEstimate = rawLastEstimate === undefined ? undefined : readNumber(rawLastEstimate)
+  const lastReal = rawLastReal === undefined ? undefined : readNumber(rawLastReal)
   return {
     ...categories,
     estimatedTotal,
@@ -169,11 +173,13 @@ export function scaleTokenCategories(
     remainders.push({ key, rem: Number.isFinite(exact) ? exact - value : 0, index })
   })
   const diff = goal - sum
-  if (diff > 0) {
+  if (Number.isFinite(diff) && diff > 0 && remainders.length > 0) {
     remainders.sort((a, b) => b.rem - a.rem || a.index - b.index)
-    for (let i = 0; i < diff; i += 1) {
-      const target = remainders[i % remainders.length]
-      if (target !== undefined) rounded[target.key] += 1
+    const baseAdd = Math.floor(diff / remainders.length)
+    const extra = Math.floor(diff - baseAdd * remainders.length)
+    for (let i = 0; i < remainders.length; i += 1) {
+      const target = remainders[i]
+      if (target !== undefined) rounded[target.key] += baseAdd + (i < extra ? 1 : 0)
     }
   }
   return rounded

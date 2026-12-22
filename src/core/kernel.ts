@@ -160,7 +160,7 @@ function deriveToolVisibility<S extends Readonly<Record<string, unknown>>>(
     } else if (feature.settingKey === undefined) {
       visibility[tool] = true
     } else {
-      visibility[tool] = settings[feature.settingKey] === true
+      visibility[tool] = Object.hasOwn(settings, feature.settingKey) && settings[feature.settingKey] === true
     }
   }
   return visibility

@@ -19,6 +19,7 @@ interface SqliteStatement {
   run(...params: unknown[]): unknown
   get(...params: unknown[]): Record<string, unknown> | undefined
   all(...params: unknown[]): Record<string, unknown>[]
+  finalize?(): void
 }
 
 export interface SqliteDatabase {
@@ -35,6 +36,7 @@ interface RawStatement {
   run(...params: unknown[]): unknown
   get(...params: unknown[]): unknown
   all(...params: unknown[]): unknown[]
+  finalize?(): void
 }
 
 interface RawBunDatabase {
@@ -168,6 +170,9 @@ export async function openSqlite(dbPath: string): Promise<SqliteDatabase> {
             return (row === null ? undefined : row) as Record<string, unknown> | undefined
           },
           all: (...params: unknown[]) => stmt.all(...params) as Record<string, unknown>[],
+          finalize: () => {
+            stmt.finalize?.()
+          },
         }
       },
       close: () => { raw.close() },

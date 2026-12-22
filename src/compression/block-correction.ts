@@ -94,8 +94,9 @@ function extractBlockBody(summary: string, blockId: string): string | undefined 
   const bodyStart = summary.indexOf("\n\n", start + marker.length)
   if (bodyStart < 0) return undefined
   const contentStart = bodyStart + 2
-  const nextMarker = summary.indexOf("\n\n[Compressed conversation section #", contentStart)
-  return nextMarker < 0 ? summary.slice(contentStart) : summary.slice(contentStart, nextMarker)
+  const rest = summary.slice(contentStart)
+  const nextMatch = /\n\n\[Compressed conversation section #b\d+[^\n]*\]/.exec(rest)
+  return nextMatch === null ? rest : rest.slice(0, nextMatch.index)
 }
 
 /**

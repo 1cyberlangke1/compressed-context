@@ -122,13 +122,14 @@ export function createTabBuilders(input: BuildTabsInput) {
   const { settings, copy, scope, windowTokens, updateSettings } = input
   const isModelScope = scope !== GLOBAL_SCOPE
   const scoped = isModelScope ? resolveScoped(settings, scope) : undefined
-  const override: ModelOverride = isModelScope ? (settings.models[scope] ?? {}) : {}
+  const override: ModelOverride =
+    isModelScope && Object.hasOwn(settings.models, scope) ? (settings.models[scope] ?? {}) : {}
   const activeWindow =
     scoped !== undefined ? effectiveWindow(scoped, windowTokens) : windowTokens
 
   const badgeOf = (field: ModelOverrideField): OverrideBadge | undefined => {
     if (!isModelScope) return undefined
-    return override[field] !== undefined ? "overridden" : "inherited"
+    return Object.hasOwn(override, field) && override[field] !== undefined ? "overridden" : "inherited"
   }
 
   const writeOverride = async (
@@ -136,7 +137,8 @@ export function createTabBuilders(input: BuildTabsInput) {
     value: number | "auto",
   ): Promise<void> => {
     await updateSettings((draft) => {
-      const bucket: ModelOverride = { ...(draft.models[scope] ?? {}) }
+      const existing = Object.hasOwn(draft.models, scope) ? draft.models[scope] : undefined
+      const bucket: ModelOverride = { ...(existing ?? {}) }
       if (field === "contextLimit") bucket.contextLimit = value
       else if (typeof value === "number") bucket[field] = value
       draft.models[scope] = bucket
@@ -144,10 +146,11 @@ export function createTabBuilders(input: BuildTabsInput) {
   }
 
   const resetOverride = (field: ModelOverrideField): (() => Promise<void>) | undefined => {
-    if (!isModelScope || override[field] === undefined) return undefined
+    if (!isModelScope || !Object.hasOwn(override, field) || override[field] === undefined) return undefined
     return async () => {
       await updateSettings((draft) => {
-        const bucket = { ...(draft.models[scope] ?? {}) }
+        const existing = Object.hasOwn(draft.models, scope) ? draft.models[scope] : undefined
+        const bucket = { ...(existing ?? {}) }
         Reflect.deleteProperty(bucket, field)
         if (Object.keys(bucket).length === 0) Reflect.deleteProperty(draft.models, scope)
         else draft.models[scope] = bucket

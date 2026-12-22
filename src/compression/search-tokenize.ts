@@ -133,7 +133,8 @@ export function mergeCoverageGatedHybrid(params: {
 }): RankedCandidate[] {
   const { bm25, vector, bm25TopCoverage, limit } = params
   const scores = new Map<number, number>()
-  const covRatio = Math.min(1, Math.max(0, bm25TopCoverage) / 0.3)
+  const safeCoverage = Number.isFinite(bm25TopCoverage) ? Math.max(0, bm25TopCoverage) : 0
+  const covRatio = Math.min(1, safeCoverage / 0.3)
   const covGate = covRatio * covRatio
   const wBm25 = bm25.length === 0 ? 0 : vector.length === 0 ? 1 : 0.65 * covGate
   const wVec = vector.length === 0 ? 0 : 1 - wBm25

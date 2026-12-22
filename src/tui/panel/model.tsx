@@ -50,9 +50,11 @@ export function ModelPanel(props: {
   /** 每个字段来自哪一层。 */
   const layers = createMemo(() => {
     const model = current()
+    const models = props.settings.models
+    const exactKey = model === undefined ? undefined : `${model.providerID}/${model.modelID}`
     return fieldLayers(
-      model === undefined ? undefined : props.settings.models[`${model.providerID}/${model.modelID}`],
-      model === undefined ? undefined : props.settings.models[model.modelID],
+      exactKey !== undefined && Object.hasOwn(models, exactKey) ? models[exactKey] : undefined,
+      model !== undefined && Object.hasOwn(models, model.modelID) ? models[model.modelID] : undefined,
     )
   })
 
@@ -93,8 +95,17 @@ export function ModelPanel(props: {
     const stats = data.stats()
     const estimate = stats?.lastEstimate
     const real = stats?.lastReal
-    if (estimate === undefined || real === undefined || real <= 0) return undefined
+    if (
+      estimate === undefined ||
+      real === undefined ||
+      !Number.isFinite(estimate) ||
+      !Number.isFinite(real) ||
+      real <= 0
+    ) {
+      return undefined
+    }
     const pct = ((estimate - real) / real) * 100
+    if (!Number.isFinite(pct)) return undefined
     const sign = pct > 0 ? "+" : pct < 0 ? "-" : ""
     return `${copy().modelPanel.icons.calibration} ${sign}${Math.abs(pct).toFixed(1)}%`
   })
