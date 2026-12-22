@@ -38,6 +38,7 @@ export interface MigrationSummary {
 
 let activeMigration: Promise<MigrationSummary> | undefined
 const LOCK_STALE_MS = 5 * 60_000
+const LOCK_FUTURE_SKEW_MS = 5_000
 
 function acquireCrossProcessLock(lockPath: string | undefined): (() => void) | undefined {
   if (lockPath === undefined || lockPath.length === 0) return () => undefined
@@ -63,7 +64,7 @@ function acquireCrossProcessLock(lockPath: string | undefined): (() => void) | u
       try {
         const st = statSync(lockPath)
         const elapsed = Date.now() - st.mtimeMs
-        if (elapsed < 0 || elapsed > LOCK_STALE_MS) {
+        if (elapsed < -LOCK_FUTURE_SKEW_MS || elapsed > LOCK_STALE_MS) {
           unlinkSync(lockPath)
           continue
         }

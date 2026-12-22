@@ -1,4 +1,5 @@
-import { readFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { describe, expect, test } from "vitest"
 
@@ -6,8 +7,11 @@ import { editBlock } from "../src/compression/block-edit.ts"
 import { toMarkdownSummary } from "../src/compression/markdown.ts"
 import { normalizeSummary } from "../src/compression/normalize.ts"
 import { buildTranscript } from "../src/compression/transcript.ts"
+import { openTranscriptSearchDb } from "../src/compression/transcript-db.ts"
+import { migrateLegacyTranscripts } from "../src/compression/transcript-migration.ts"
 import { mergeMetadata } from "../src/shared/stats.ts"
-import type { Block, State } from "../src/compression/state.ts"
+import type { Block, State, StorageLike } from "../src/compression/state.ts"
+import type { ScanStorageLike } from "../src/shared/scan.ts"
 
 function hasLoneHighSurrogate(text: string): boolean {
   for (let i = 0; i < text.length; i += 1) {
@@ -118,5 +122,39 @@ describe("Round 19 regressions (compressed-context)", () => {
     expect(src).toMatch(/Number\.isFinite\(rawTimeout\)/)
     expect(src).toMatch(/proc\.exited/)
     expect(src).toMatch(/`"\$\{.*joined.*\}"`|"\\"\$\{/)
+  })
+
+  test("CC-R19-D-1: migrateLegacyTranscripts tolerates sub-ms / minor future mtimeMs (macOS APFS) without stealing fresh lock", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "cc-r19-lock-"))
+    const db = await openTranscriptSearchDb(join(dir, "search.sqlite"))
+    try {
+      const storage: StorageLike & ScanStorageLike = {
+        get: () => Promise.resolve(undefined),
+        set: () => Promise.resolve(),
+        remove: () => Promise.resolve(),
+        scan: () =>
+          Promise.resolve({
+            entries: [{ key: "compression:transcript:ses_lock:b1:manifest", value: { version: 1 } }],
+          }),
+      }
+      const lockPath = join(dir, "migrate.lock")
+      writeFileSync(lockPath, "")
+      // Simulate macOS APFS sub-ms / minor future mtimeMs (st.mtimeMs > Date.now())
+      const slightlyFuture = new Date(Date.now() + 500)
+      utimesSync(lockPath, slightlyFuture, slightlyFuture)
+      const skipped = await migrateLegacyTranscripts(storage, db, { batchYield: false, lockPath })
+      expect(skipped.skipped).toBe(true)
+      expect(existsSync(lockPath)).toBe(true)
+
+      // Far-future corrupt timestamp (> 5s) should still be reclaimed
+      const farFuture = new Date(Date.now() + 60_000)
+      utimesSync(lockPath, farFuture, farFuture)
+      const reclaimed = await migrateLegacyTranscripts(storage, db, { batchYield: false, lockPath })
+      expect(reclaimed.skipped).toBe(false)
+      expect(existsSync(lockPath)).toBe(false)
+    } finally {
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
