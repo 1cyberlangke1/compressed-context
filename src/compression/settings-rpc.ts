@@ -1,3 +1,6 @@
+import { basename, isAbsolute, relative, resolve } from "node:path"
+import { homedir } from "node:os"
+
 import type { Plugin } from "@opencode/plugin"
 
 import type { SummaryBlock } from "../shared/blocks.ts"
@@ -285,8 +288,22 @@ export async function registerSettingsRpc(
     },
     groupProgressGet: () => Promise.resolve({ items: getGroupProgressList() }),
     nativeCompactionDisable: async (input) => {
-      const path = (input as { readonly path: string }).path
-      return disableNativeCompaction(path)
+      const rawPath = (input as { readonly path?: unknown }).path
+      if (typeof rawPath !== "string" || rawPath.trim().length === 0 || !isAbsolute(rawPath)) {
+        return { ok: false, error: "invalid config path" }
+      }
+      const target = resolve(rawPath)
+      const name = basename(target).toLowerCase()
+      const isAllowedName = name === "opencode.json" || name === "opencode.jsonc"
+      const roots = [resolve(directory), resolve(homedir(), ".config", "opencode")]
+      const inAllowedRoot = roots.some((root) => {
+        const rel = relative(root, target)
+        return rel.length > 0 && !rel.startsWith("..") && !isAbsolute(rel)
+      })
+      if (!isAllowedName || !inAllowedRoot) {
+        return { ok: false, error: "disallowed config path" }
+      }
+      return disableNativeCompaction(target)
     },
   })
 

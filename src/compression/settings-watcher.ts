@@ -166,10 +166,10 @@ export function watchConfigFiles(options: SettingsWatcherOptions): SettingsWatch
     void options.onChange(file)
   }
 
-  /** 输入：当前时间；输出：无；预期：删掉已过 self-saved 有效期的标记，让集合有界。 */
+  /** 输入：当前时间；输出：无；预期：删掉已过 self-saved 有效期的标记（含时钟回拨），让集合有界。 */
   const pruneSelfSaved = (now: number): void => {
     for (const [key, savedAt] of selfSavedAt) {
-      if (now - savedAt >= SELF_SAVED_TTL_MS) selfSavedAt.delete(key)
+      if (now < savedAt || now - savedAt >= SELF_SAVED_TTL_MS) selfSavedAt.delete(key)
     }
   }
 
@@ -184,7 +184,7 @@ export function watchConfigFiles(options: SettingsWatcherOptions): SettingsWatch
     const now = Date.now()
     pruneSelfSaved(now)
     const lastSaved = selfSavedAt.get(matchedPath)
-    if (lastSaved !== undefined && now - lastSaved < SELF_SAVED_TTL_MS) return
+    if (lastSaved !== undefined && now >= lastSaved && now - lastSaved < SELF_SAVED_TTL_MS) return
     pendingFile = matchedPath
     if (timer !== undefined) clearTimeout(timer)
     timer = setTimeout(triggerChange, debounceMs)
@@ -243,9 +243,15 @@ export function watchConfigFiles(options: SettingsWatcherOptions): SettingsWatch
 
   return {
     markSelfSaved(filePath: string): void {
+      const resolved = resolve(filePath)
       const now = Date.now()
       pruneSelfSaved(now)
-      selfSavedAt.set(resolve(filePath), now)
+      selfSavedAt.set(resolved, now)
+      try {
+        fingerprints.set(resolved, statFingerprint(statSync(resolved)))
+      } catch {
+        fingerprints.delete(resolved)
+      }
     },
     dispose(): void {
       disposed = true
