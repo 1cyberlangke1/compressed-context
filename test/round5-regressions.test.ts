@@ -371,7 +371,7 @@ describe("Round-5 regressions (RED -> GREEN)", () => {
   it("P2 #24 displayColumn uses Bun.stringWidth accurately for ASCII and CJK", () => {
     const helperUrl = pathToFileURL(resolve("scripts/lib/real-tui-e2e.mjs")).href
     const out = execFileSync(
-      "bun",
+      process.execPath,
       [
         "-e",
         `import { displayColumn } from ${JSON.stringify(helperUrl)}; console.log(JSON.stringify([displayColumn("abc def", 4), displayColumn("你好world", 2)]))`,
