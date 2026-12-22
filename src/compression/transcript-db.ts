@@ -444,13 +444,14 @@ export async function openTranscriptSearchDb(dbPath: string): Promise<Transcript
               : countFtsSession?.get(matchExpr, sessionID)
           if (typeof countRow?.["cnt"] === "number" && countRow["cnt"] > 0) return []
         }
-        // 查询含被分词器剥离的符号且退化为单字符词项（如 C++ → c）时，禁止回退到 token FTS 以防误匹配。
+        // 查询含被分词器剥离的符号且全部词项退化为单字符（如 C++ → ["c"]）时，禁止回退到 token FTS 以防误匹配。
+        // CJK 查询（如「缓存。」「错误：超时」）总会附带长度 >= 2 的 bigram，仍正常回退到 token FTS。
         if (
-          terms.some(
-            (term) =>
-              /[^A-Za-z0-9_\u4e00-\u9fff\u3400-\u4dbf]/.test(term) &&
-              tokenizeForSearch(term).some((token) => token.length < 2),
-          )
+          terms.some((term) => {
+            if (!/[^A-Za-z0-9_\u4e00-\u9fff\u3400-\u4dbf]/.test(term)) return false
+            const tokens = tokenizeForSearch(term)
+            return tokens.length > 0 && tokens.every((token) => token.length < 2)
+          })
         ) {
           return []
         }
@@ -518,11 +519,11 @@ export async function openTranscriptSearchDb(dbPath: string): Promise<Transcript
         const cnt = row?.["cnt"]
         if (typeof cnt === "number" && cnt > 0) return cnt
         if (
-          terms.some(
-            (term) =>
-              /[^A-Za-z0-9_\u4e00-\u9fff\u3400-\u4dbf]/.test(term) &&
-              tokenizeForSearch(term).some((token) => token.length < 2),
-          )
+          terms.some((term) => {
+            if (!/[^A-Za-z0-9_\u4e00-\u9fff\u3400-\u4dbf]/.test(term)) return false
+            const tokens = tokenizeForSearch(term)
+            return tokens.length > 0 && tokens.every((token) => token.length < 2)
+          })
         ) {
           return 0
         }

@@ -376,12 +376,18 @@ export function showUnifiedProgress(
   initial: string,
 ): UnifiedProgressHandle {
   const [message, setMessage] = createSignal(initial)
+  let closed = false
+  const close = (): void => {
+    if (closed) return
+    closed = true
+    context.ui.dialog.clear()
+  }
   context.ui.dialog.show(() => (
     <DialogShell
       context={context}
       title={title}
       width={resolveDialogWidth(context)}
-      onClose={() => { context.ui.dialog.clear() }}
+      onClose={close}
     >
       <box paddingLeft={1} paddingRight={1}>
         <text fg={context.theme.text.muted} wrapMode="word" selectable={false}>
@@ -395,8 +401,6 @@ export function showUnifiedProgress(
     update: (line: string) => {
       setMessage(line)
     },
-    close: () => {
-      context.ui.dialog.clear()
-    },
+    close,
   }
 }

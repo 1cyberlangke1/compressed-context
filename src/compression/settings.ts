@@ -192,22 +192,40 @@ export async function saveSettings(
   if (patch !== undefined && Object.keys(pruned).length === 0) delete patch["models"]
   const target = await nearestExistingConfig(paths)
   if (target === undefined) throw new Error("no plugin config path")
-  if (patch !== undefined) {
-    const result = await writeConfigValues(target, patch)
-    if (!result.ok) throw new Error(result.error)
-  }
-  const currentModels = merged.values["models"]
-  const removed =
-    Object.keys(pruned).length === 0 && currentModels !== undefined
-      ? [["models"]]
-      : diffRemovedPaths({ models: currentModels ?? {} }, { models: pruned })
-  if (removed.length > 0) {
-    for (const layerPath of paths) {
-      const result = await removeConfigValues(layerPath, removed)
+  let wrote = false
+  try {
+    if (patch !== undefined) {
+      const result = await writeConfigValues(target, patch)
       if (!result.ok) throw new Error(result.error)
+      wrote = true
     }
+    const currentModels = merged.values["models"]
+    const explicitlyRemoved =
+      Object.keys(normalized.models).length === 0 && currentModels !== undefined
+        ? [["models"]]
+        : diffRemovedPaths({ models: currentModels ?? {} }, { models: normalized.models })
+    const prunedRemoved =
+      Object.keys(pruned).length === 0 && currentModels !== undefined
+        ? [["models"]]
+        : diffRemovedPaths({ models: currentModels ?? {} }, { models: pruned })
+    if (explicitlyRemoved.length > 0) {
+      for (const layerPath of paths) {
+        const result = await removeConfigValues(layerPath, explicitlyRemoved)
+        if (!result.ok) throw new Error(result.error)
+        wrote = true
+      }
+    }
+    const implicitOnly = prunedRemoved.filter(
+      (path) => !explicitlyRemoved.some((ex) => ex.length === path.length && ex.every((seg, i) => seg === path[i])),
+    )
+    if (implicitOnly.length > 0) {
+      const result = await removeConfigValues(target, implicitOnly)
+      if (!result.ok) throw new Error(result.error)
+      wrote = true
+    }
+  } finally {
+    // 写盘后立刻失效（即便后续层清理抛错），避免随后的 settingsGet 读到旧缓存。
+    if (wrote) clearConfigCache()
   }
-  // 写盘后立刻失效，避免随后的 settingsGet 读到旧缓存。
-  clearConfigCache()
   return target
 }

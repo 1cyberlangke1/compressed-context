@@ -384,13 +384,22 @@ export function GroupedProgressPanel(props: {
     if (props.overrideItems !== undefined) return
     // 同步读取 sessionID 让 SolidJS 追踪会话切换并重新拉取该会话的分组进度。
     const currentSessionID = props.sessionID
-    setLiveItems((prev) => prev.filter((entry) => entry.sessionID === undefined || entry.sessionID === currentSessionID))
     const rpc = contextRpc(props.context.client)
     const loc = rpcLocation(props.context)
     let cancelled = false
 
     const latestOrder = new Map<string, { readonly seq: number; readonly updatedAt: number; readonly active: boolean }>()
     const lastReceivedAt = new Map<string, number>()
+    const switchedAt = Date.now()
+    setLiveItems((prev) => {
+      const kept = prev.filter((entry) => entry.sessionID === undefined || entry.sessionID === currentSessionID)
+      for (const entry of kept) {
+        if (entry.sessionID === undefined && entry.active) {
+          lastReceivedAt.set(entry.id, switchedAt)
+        }
+      }
+      return kept
+    })
 
     const isStaleUpdate = (item: ProgressGroupPayload): boolean => {
       const seen = latestOrder.get(item.id)

@@ -1,6 +1,6 @@
 import type { MarkdownSummary } from "./schema.ts"
 
-const HEADING_RE = /^#{1,6}\s+(.+)$/m
+const HEADING_RE = /^[ \t]*#{1,6}\s+(.+)$/m
 const BULLET_RE = /^[\u2022\-*]\s+/
 
 /** 输入：文本 + 上限；输出：截断后的文本（不拆开 UTF-16 代理对）。 */
@@ -55,12 +55,17 @@ export function markdownGoal(text: string): string {
   return clamp(cleaned, 160)
 }
 
-/** 输入：文本；输出：去掉 markdown 代码围栏后的正文。 */
+/** 输入：文本；输出：去掉外层 markdown 代码围栏后的正文（保留非 markdown 围栏与内层围栏）。 */
 function cleanMarkdown(text: string): string {
   const normalized = text.replaceAll("\r\n", "\n").trim()
-  const opening = /^```(?:markdown|md)?\s*/i.exec(normalized)
+  const opening = /^```(?:markdown|md)?[ \t]*\n/i.exec(normalized)
   if (opening === null) return normalized
-  return normalized.slice(opening[0].length).replace(/\s*```$/, "").trim()
+  const rest = normalized.slice(opening[0].length)
+  if (!rest.endsWith("\n```")) return normalized
+  const inner = rest.slice(0, -4)
+  const innerFenceLines = inner.split("\n").filter((line) => line.trimStart().startsWith("```")).length
+  if (innerFenceLines % 2 !== 0) return normalized
+  return inner.trim()
 }
 
 /** 输入：Markdown 正文 + 可选标题；输出：规范 Markdown 摘要。 */

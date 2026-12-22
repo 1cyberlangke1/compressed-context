@@ -132,7 +132,7 @@ export async function createSettingsController(input: SettingsControllerInput): 
     try {
       const result = await input.rpc.settingsSet({ ...next, layers: input.layers }, input.callOptions())
       if (!result.ok) {
-        throw new Error(result.error ?? resolveMessages(localeArgument(settings.locale)).settings.writeFailed)
+        throw new Error(result.error ?? resolveMessages(localeArgument(previous.locale)).settings.writeFailed)
       }
       pendingBroadcast = undefined
     } catch (error) {

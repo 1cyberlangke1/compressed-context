@@ -253,11 +253,14 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
 
       // 已经完成过至少一刀压缩/合并后，若下一刀不得不侵入 recentT1Blocks 保留区，则在本次停止，
       // 保留用户设置的最新 N 个 T1 块不被单次循环顺手吞掉。
-      if (madeProgress && settings.recentT1Blocks > 0) {
+      const safeRecent = Number.isFinite(settings.recentT1Blocks)
+        ? Math.max(0, Math.round(settings.recentT1Blocks))
+        : 0
+      if (madeProgress && safeRecent > 0) {
         const protectedT1Ids = new Set(
           active
             .filter((block) => block.tier === 1)
-            .slice(-settings.recentT1Blocks)
+            .slice(-safeRecent)
             .map((block) => block.id),
         )
         if (group.blocks.some((block) => protectedT1Ids.has(block.id))) {

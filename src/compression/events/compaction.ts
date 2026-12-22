@@ -137,6 +137,7 @@ export async function handleCompactionEvent(
     // 「没有可压缩内容」不是本层失败：说明已经压干净了（或钩子前就没东西可压）。
     // 把它计进 attempts / lastError 会在链尾留下一条假失败，掩盖真实错误。
     if (/nothing to compact/i.test(detail)) {
+      consumeCompactionFailureRecorded(sessionID)
       if (state.pending !== undefined || state.attempts === 0) return { result: undefined }
       return {
         next: { ...state, attempts: 0 },
@@ -150,6 +151,7 @@ export async function handleCompactionEvent(
     // 钩子已收尾（非 in-flight）且 pending 在场：摘要确实产出落盘了（钩子 save 在
     // endCompaction 之前），直接转正——宁可摘要重复展示，也不让会话卡死。
     if (/interrupted|aborted|cancelled/i.test(detail)) {
+      consumeCompactionFailureRecorded(sessionID)
       if (state.pending !== undefined && !isCompactionInFlight(sessionID)) {
         return { next: commitPending(state), result: undefined }
       }
@@ -159,6 +161,7 @@ export async function handleCompactionEvent(
     // 典型是历史里只剩 checkpoint，OpenCode 在钩子前就判定无可压缩内容。
     // 这不是本层失败，保留 phase 等下一次带真实消息的压缩，不计 attempts。
     if (eventError !== undefined && state.lastError === undefined && state.phase !== undefined) {
+      consumeCompactionFailureRecorded(sessionID)
       return state.attempts === 0 ? { result: undefined } : { next: { ...state, attempts: 0 }, result: undefined }
     }
     // handleCompaction 抛错前已原子递增 attempts 并落盘 lastError/phase；

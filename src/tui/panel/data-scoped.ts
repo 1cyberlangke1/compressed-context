@@ -107,7 +107,9 @@ function cachedRequest<T>(
   const inflight = load()
     .then((value) => {
       const current = cache.get(key)
-      if (current?.gen !== gen) return undefined
+      if (current?.gen !== gen) {
+        return current?.inflight ?? Promise.resolve(undefined)
+      }
       if (value !== undefined) {
         cache.delete(key)
         cache.set(key, { at: Date.now(), value, gen })
