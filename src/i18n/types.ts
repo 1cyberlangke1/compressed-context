@@ -168,6 +168,14 @@ export interface Messages {
     readonly enableCompressTool: string
     readonly enableSearchContextTool: string
     readonly searchSemanticEnabled: string
+    readonly searchSemanticEndpointMode: string
+    readonly searchSemanticEndpointAuto: string
+    readonly searchSemanticEndpointHuggingFace: string
+    readonly searchSemanticEndpointHfMirror: string
+    readonly searchSemanticEndpointCustom: string
+    readonly searchSemanticEndpointUrl: string
+    readonly searchSemanticEndpointUrlEmpty: string
+    readonly searchSemanticEndpointUrlInvalid: string
     readonly searchDefaultSort: string
     readonly searchSortNewest: string
     readonly searchSortRelevance: string

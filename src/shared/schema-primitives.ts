@@ -13,7 +13,7 @@ export type JsonSchema = Readonly<Record<string, unknown>>
 export type ContextLimit = "auto" | number
 
 /** 设置字段种类；决定宽容归一化与严格解析的数值处理方式。 */
-export type SettingKind = "boolean" | "int" | "percent" | "number" | "enum" | "contextLimit"
+export type SettingKind = "boolean" | "int" | "percent" | "number" | "enum" | "string" | "contextLimit"
 
 /** 数值取整方式：整数、保留一位小数的百分比、或原样保留。 */
 export type SettingRounding = "round" | "percent1" | "identity"
@@ -61,6 +61,8 @@ export interface SettingDefinition<
   /** 枚举字段的合法值集合；非枚举字段为 undefined。 */
   readonly values: readonly T[] | undefined
   readonly migrate: ((value: unknown) => unknown) | undefined
+  /** 字符串字段的自定义归一化/校验器（返回归一化字符串，非法返回 undefined）。 */
+  readonly normalizeString: ((value: string) => string | undefined) | undefined
 }
 
 /** 一条已声明的设置：配置 + 由声明派生的归一化/严格解析/守卫/JSON Schema。 */
@@ -172,6 +174,9 @@ function checkValid(def: SettingDefinition, value: unknown): boolean {
       return typeof value === "number" && Number.isFinite(value) && inDeclaredRange(def, value)
     case "enum":
       return typeof value === "string" && (def.values ?? []).includes(value)
+    case "string":
+      if (typeof value !== "string") return false
+      return def.normalizeString === undefined ? true : def.normalizeString(value) === value
     case "contextLimit":
       return value === "auto" || isValidContextLimitNumber(def, value)
   }
@@ -188,6 +193,8 @@ function jsonSchemaOf(def: SettingDefinition): JsonSchema {
       return { type: "number" }
     case "enum":
       return { type: "string", enum: [...(def.values ?? [])] }
+    case "string":
+      return { type: "string" }
     case "contextLimit":
       return { anyOf: [{ type: "string", enum: ["auto"] }, { type: "number" }] }
   }
@@ -209,6 +216,14 @@ function normalizeByKind<T>(
     }
     case "enum":
       return typeof value === "string" && (definition.values ?? []).includes(value as T) ? (value as T) : undefined
+    case "string": {
+      if (typeof value !== "string") return undefined
+      if (definition.normalizeString === undefined) return value as T
+      const normalized = definition.normalizeString(value)
+      if (normalized === undefined) return undefined
+      if (strict && normalized !== value) return undefined
+      return normalized as T
+    }
     case "contextLimit":
       return value === "auto" ? ("auto" as T) : isValidContextLimitNumber(definition, value) ? (value as T) : undefined
   }
@@ -308,6 +323,15 @@ export type EnumSettingDef<
   readonly values: V
 }
 
+/** 字符串字段声明的选项；见 `defineSetting` 的输入/输出/预期。 */
+export interface StringSettingOptions<
+  S extends boolean = false,
+  A extends string | undefined = undefined,
+> extends BaseSettingOptions<S, A> {
+  readonly defaultValue: string
+  readonly normalize?: (value: string) => string | undefined
+}
+
 function createSetting<
   K extends string,
   T,
@@ -318,7 +342,7 @@ function createSetting<
   kind: SettingKind,
   defaultValue: T,
   options: BaseSettingOptions<S, A>,
-  extra: Partial<Pick<SettingDefinition<K, T, S, A>, "min" | "max" | "allowZero" | "rawRangeCheck" | "rounding" | "values" | "migrate">> = {},
+  extra: Partial<Pick<SettingDefinition<K, T, S, A>, "min" | "max" | "allowZero" | "rawRangeCheck" | "rounding" | "values" | "migrate" | "normalizeString">> = {},
 ): SettingDef<K, T, S, A> {
   return defineSetting({
     key,
@@ -336,6 +360,7 @@ function createSetting<
     rounding: extra.rounding ?? "round",
     values: extra.values,
     migrate: extra.migrate,
+    normalizeString: extra.normalizeString,
   })
 }
 
@@ -390,6 +415,16 @@ export function defineEnumSetting<
   const A extends string | undefined = undefined,
 >(key: K, values: V, options: EnumSettingOptions<V, S, A>): EnumSettingDef<K, V, S, A> {
   return createSetting(key, "enum", options.defaultValue, options, { values }) as EnumSettingDef<K, V, S, A>
+}
+
+export function defineStringSetting<
+  K extends string,
+  const S extends boolean = false,
+  const A extends string | undefined = undefined,
+>(key: K, options: StringSettingOptions<S, A>): SettingDef<K, string, S, A> {
+  return createSetting(key, "string", options.defaultValue, options, {
+    ...(options.normalize === undefined ? {} : { normalizeString: options.normalize }),
+  })
 }
 
 export function defineContextLimitSetting<K extends string>(

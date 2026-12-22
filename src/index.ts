@@ -26,6 +26,7 @@ import { registerSettingsRpc, type Disposable } from "./compression/settings-rpc
 import { registerCompressTool } from "./compression/tool.ts"
 import { registerSearchContextTool } from "./compression/search-context-tool.ts"
 import { getSemanticRuntime } from "./compression/semantic-engine.ts"
+import { resolveConfiguredDownloadOptions } from "./compression/semantic-model-download.ts"
 import { closeSharedTranscriptDb, defaultSearchDbPath, getSharedTranscriptDb } from "./compression/transcript-db.ts"
 import { scheduleLegacyTranscriptMigration } from "./compression/transcript-migration.ts"
 import { createKernel, defineFeature, type Feature } from "./core/kernel.ts"
@@ -275,6 +276,8 @@ export default Plugin.define({
       lockPath: `${defaultSearchDbPath()}.migrate.lock`,
     })
     let lastSemanticEnabled = initialSettings.searchSemanticEnabled
+    let lastSemanticEndpointMode = initialSettings.searchSemanticEndpointMode
+    let lastSemanticEndpointUrl = initialSettings.searchSemanticEndpointUrl
     // 功能特征只声明一次：工具可见性与设置变化响应都从内核派生，不再手写同步列表。
     const features: readonly Feature<ServerSettings>[] = [
       defineFeature<ServerSettings>({
@@ -299,9 +302,26 @@ export default Plugin.define({
       defineFeature<ServerSettings>({
         name: "semantic-search",
         onSettingsChange: (settings) => {
-          if (settings.searchSemanticEnabled === lastSemanticEnabled) return
+          const enabledChanged = settings.searchSemanticEnabled !== lastSemanticEnabled
+          const endpointChanged =
+            settings.searchSemanticEndpointMode !== lastSemanticEndpointMode ||
+            settings.searchSemanticEndpointUrl !== lastSemanticEndpointUrl
           lastSemanticEnabled = settings.searchSemanticEnabled
-          void getSemanticRuntime().syncEnabled(settings.searchSemanticEnabled, () => getSharedTranscriptDb())
+          lastSemanticEndpointMode = settings.searchSemanticEndpointMode
+          lastSemanticEndpointUrl = settings.searchSemanticEndpointUrl
+          if (!enabledChanged && !endpointChanged) return
+          const dlOptions = resolveConfiguredDownloadOptions(
+            settings.searchSemanticEndpointMode,
+            settings.searchSemanticEndpointUrl,
+          )
+          const runtime = getSemanticRuntime()
+          if (!settings.searchSemanticEnabled) {
+            void runtime.syncEnabled(false, () => getSharedTranscriptDb())
+            return
+          }
+          if (!enabledChanged && endpointChanged && runtime.getReadyModel() !== undefined) return
+          if (!enabledChanged && endpointChanged) runtime.unload()
+          void runtime.syncEnabled(true, () => getSharedTranscriptDb(), dlOptions)
         },
       }),
     ]
@@ -477,7 +497,14 @@ export default Plugin.define({
       })
       .catch(() => undefined)
     if (initialSettings.searchSemanticEnabled) {
-      void getSemanticRuntime().syncEnabled(true, () => getSharedTranscriptDb())
+      void getSemanticRuntime().syncEnabled(
+        true,
+        () => getSharedTranscriptDb(),
+        resolveConfiguredDownloadOptions(
+          initialSettings.searchSemanticEndpointMode,
+          initialSettings.searchSemanticEndpointUrl,
+        ),
+      )
     }
 
     return async () => {

@@ -27,13 +27,17 @@ import {
 import { homedir, tmpdir } from "node:os"
 import { join } from "node:path"
 
+import type { SemanticEndpointMode } from "../shared/schema-kit.ts"
 import { withGroupProgress } from "./progress.ts"
 
 export const BLINK_MODEL_ID = "minishlab/blink-multilingual-64M-int8"
 
+export const HF_OFFICIAL_ENDPOINT = "https://huggingface.co"
+export const HF_MIRROR_ENDPOINT = "https://hf-mirror.com"
+
 const DEFAULT_HF_ENDPOINTS: readonly string[] = [
-  "https://huggingface.co",
-  "https://hf-mirror.com",
+  HF_OFFICIAL_ENDPOINT,
+  HF_MIRROR_ENDPOINT,
 ]
 
 const MODEL_FILES = [
@@ -248,6 +252,26 @@ export function verifyModelFile(fileName: BlinkModelFileName, filePath: string):
 /** 检查模型 3 个必需文件是否均已完整落盘。 */
 export function isBlinkModelDownloaded(modelDir = defaultSemanticModelDir()): boolean {
   return MODEL_FILES.every((file) => verifyModelFile(file.name, join(modelDir, file.name)))
+}
+
+/** 按用户在设置中选择的预设或自定义 URL 构造下载参数。 */
+export function resolveConfiguredDownloadOptions(
+  mode: SemanticEndpointMode,
+  customUrl: string,
+): Pick<ModelDownloadOptions, "endpoints" | "skipProbe"> {
+  if (mode === "huggingface") {
+    return { endpoints: [HF_OFFICIAL_ENDPOINT], skipProbe: true }
+  }
+  if (mode === "hf-mirror") {
+    return { endpoints: [HF_MIRROR_ENDPOINT], skipProbe: true }
+  }
+  if (mode === "custom") {
+    const normalized = normalizeEndpoint(customUrl)
+    if (normalized !== undefined) {
+      return { endpoints: [normalized], skipProbe: true }
+    }
+  }
+  return {}
 }
 
 /** 构造候选镜像源顺序（尊重合法的 HF_ENDPOINT，其次按并发探测结果择优）。 */

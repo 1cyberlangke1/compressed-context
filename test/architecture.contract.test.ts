@@ -252,15 +252,17 @@ describe("SETTINGS_SPEC 模糊与往返不变式", () => {
           ? ["yes", 1, null]
           : def.kind === "enum"
             ? ["fr", 42, null]
-            : def.kind === "number"
-              ? ["2", null, Number.NaN]
-              : [
-                  def.min !== undefined ? def.min - 1 : -1,
-                  def.max !== undefined ? def.max + 1 : -1,
-                  "80",
-                  null,
-                  Number.NaN,
-                ]
+            : def.kind === "string"
+              ? [123, null, "ftp://invalid.example"]
+              : def.kind === "number"
+                ? ["2", null, Number.NaN]
+                : [
+                    def.min !== undefined ? def.min - 1 : -1,
+                    def.max !== undefined ? def.max + 1 : -1,
+                    "80",
+                    null,
+                    Number.NaN,
+                  ]
       for (const bad of invalid) {
         expect(parseServerSettings({ ...base, [key]: bad }), `${key}=${String(bad)}`).toBeUndefined()
       }

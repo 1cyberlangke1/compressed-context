@@ -10,6 +10,7 @@
  */
 
 import { formatTokens } from "../../shared/format.ts"
+import { normalizeSemanticEndpointUrl, type SemanticEndpointMode } from "../../shared/schema-kit.ts"
 import {
   MAX_CACHE_DROPS_MAX_RECORDS,
   MAX_CACHE_DROPS_THRESHOLD,
@@ -145,6 +146,70 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
       indent: 1,
       dimmed: !settings.enableSearchContextTool,
     }),
+    searchSemanticEndpointMode: {
+      kind: "select",
+      id: "searchSemanticEndpointMode",
+      label: copy.settings.searchSemanticEndpointMode,
+      indent: 1,
+      dimmed: !settings.enableSearchContextTool || !settings.searchSemanticEnabled,
+      value: settings.searchSemanticEndpointMode,
+      display:
+        settings.searchSemanticEndpointMode === "huggingface"
+          ? copy.settings.searchSemanticEndpointHuggingFace
+          : settings.searchSemanticEndpointMode === "hf-mirror"
+            ? copy.settings.searchSemanticEndpointHfMirror
+            : settings.searchSemanticEndpointMode === "custom"
+              ? copy.settings.searchSemanticEndpointCustom
+              : copy.settings.searchSemanticEndpointAuto,
+      options: [
+        { value: "auto", label: copy.settings.searchSemanticEndpointAuto, detail: "huggingface.co / hf-mirror.com" },
+        { value: "huggingface", label: copy.settings.searchSemanticEndpointHuggingFace, detail: "https://huggingface.co" },
+        { value: "hf-mirror", label: copy.settings.searchSemanticEndpointHfMirror, detail: "https://hf-mirror.com" },
+        { value: "custom", label: copy.settings.searchSemanticEndpointCustom },
+      ],
+      onChange: (next) =>
+        updateSettings((draft) => {
+          draft.searchSemanticEndpointMode = next as SemanticEndpointMode
+        }),
+      onReset: () =>
+        updateSettings((draft) => {
+          draft.searchSemanticEndpointMode = "auto"
+        }),
+    },
+    searchSemanticEndpointUrl: {
+      kind: "text",
+      id: "searchSemanticEndpointUrl",
+      label: copy.settings.searchSemanticEndpointUrl,
+      indent: 1,
+      dimmed:
+        !settings.enableSearchContextTool ||
+        !settings.searchSemanticEnabled ||
+        settings.searchSemanticEndpointMode !== "custom",
+      display:
+        settings.searchSemanticEndpointUrl.length > 0
+          ? settings.searchSemanticEndpointUrl
+          : copy.settings.searchSemanticEndpointUrlEmpty,
+      initialEdit: settings.searchSemanticEndpointUrl,
+      placeholder: "https://hf-mirror.com",
+      validate: (raw) =>
+        normalizeSemanticEndpointUrl(raw) === undefined
+          ? copy.settings.searchSemanticEndpointUrlInvalid
+          : undefined,
+      onCommit: (next) => {
+        const normalized = normalizeSemanticEndpointUrl(next)
+        if (normalized === undefined) return
+        return updateSettings((draft) => {
+          draft.searchSemanticEndpointUrl = normalized
+          if (normalized.length > 0) {
+            draft.searchSemanticEndpointMode = "custom"
+          }
+        })
+      },
+      onReset: () =>
+        updateSettings((draft) => {
+          draft.searchSemanticEndpointUrl = ""
+        }),
+    },
     searchDefaultSort: {
       kind: "segment",
       id: "searchDefaultSort",
@@ -299,6 +364,8 @@ export function buildSettingsTabs(input: BuildTabsInput): readonly SettingsTab[]
         rowByAction.enableCompressTool,
         rowByAction.enableSearchContextTool,
         rowByAction.searchSemanticEnabled,
+        rowByAction.searchSemanticEndpointMode,
+        rowByAction.searchSemanticEndpointUrl,
         rowByAction.searchDefaultSort,
         rowByAction.decompressInlineMax,
         rowByAction.decompressTempCap,

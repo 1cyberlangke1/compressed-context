@@ -20,7 +20,28 @@ import {
   defineIntSetting,
   defineNumberSetting,
   definePercentSetting,
+  defineStringSetting,
 } from "./schema-primitives.ts"
+
+/** 语义向量模型下载源预设模式。 */
+export const SEMANTIC_ENDPOINT_MODES = ["auto", "huggingface", "hf-mirror", "custom"] as const
+export type SemanticEndpointMode = (typeof SEMANTIC_ENDPOINT_MODES)[number]
+
+/** 归一化自定义模型下载镜像 URL（允许空串表示未设置；非空必须为无凭据无查询串的 http(s):// 地址）。 */
+export function normalizeSemanticEndpointUrl(raw: string): string | undefined {
+  const trimmed = raw.trim()
+  if (trimmed.length === 0) return ""
+  if (/\s/.test(trimmed) || trimmed.length > 512) return undefined
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined
+    if (parsed.username.length > 0 || parsed.password.length > 0) return undefined
+    if (parsed.search.length > 0 || parsed.hash.length > 0) return undefined
+    return trimmed.replace(/\/+$/, "")
+  } catch {
+    return undefined
+  }
+}
 
 export {
   SETTINGS_GROUPS,
@@ -85,6 +106,13 @@ export const SETTINGS_SPEC = {
   }),
   searchSemanticEnabled: defineBooleanSetting("searchSemanticEnabled", {
     defaultValue: false, server: true, action: "searchSemanticEnabled", group: "compression",
+  }),
+  searchSemanticEndpointMode: defineEnumSetting("searchSemanticEndpointMode", SEMANTIC_ENDPOINT_MODES, {
+    defaultValue: "auto", server: true, action: "searchSemanticEndpointMode", group: "compression",
+  }),
+  searchSemanticEndpointUrl: defineStringSetting("searchSemanticEndpointUrl", {
+    defaultValue: "", server: true, action: "searchSemanticEndpointUrl", group: "compression",
+    normalize: normalizeSemanticEndpointUrl,
   }),
   searchDefaultSort: defineEnumSetting("searchDefaultSort", ["newest", "relevance"] as const, {
     defaultValue: "newest", server: true, action: "searchDefaultSort", group: "compression",

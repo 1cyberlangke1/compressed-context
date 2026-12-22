@@ -107,6 +107,21 @@ function maxHeaderWidth(terminalWidth: number | undefined): number {
   return Math.max(16, (terminalWidth !== undefined && terminalWidth > 0 ? terminalWidth : 32) - 2)
 }
 
+function useRainbowPhase(visible: () => boolean): () => number {
+  const [now, setNow] = createSignal(Date.now())
+  createEffect(() => {
+    if (!visible()) return
+    setNow(Date.now())
+    const timer = setInterval(() => {
+      setNow(Date.now())
+    }, 80)
+    onCleanup(() => {
+      clearInterval(timer)
+    })
+  })
+  return createMemo(() => (now() / 2400) % 1)
+}
+
 function useLiveProgress<T extends { readonly active: boolean }>(params: {
   readonly context: Context
   readonly disabled: boolean
@@ -212,7 +227,7 @@ export function RainbowBarView(props: {
             }}
           </For>
         </text>
-        <text fg={rainbowColorAt(clamped())}>{`${Math.round(clamped() * 100).toString().padStart(3, " ")}%`}</text>
+        <text fg={rainbowColorAt(wrapUnit(clamped() - (props.phaseOffset ?? 0)))}>{`${Math.round(clamped() * 100).toString().padStart(3, " ")}%`}</text>
       </box>
     </box>
   )
@@ -325,10 +340,14 @@ export function MigrationProgressPanel(props: {
   const migration = createMemo(() =>
     props.overrideProgress !== undefined ? props.overrideProgress() : liveMigration(),
   )
+  const visible = createMemo(
+    () => props.settings.enabled && props.settings.showBackgroundProgress && migration()?.active === true,
+  )
+  const phaseShift = useRainbowPhase(visible)
   const cells = createMemo(() => computeBarCells(props.context.renderer.width))
 
   return (
-    <Show when={props.settings.enabled && props.settings.showBackgroundProgress && migration()?.active === true ? migration() : undefined}>
+    <Show when={visible() ? migration() : undefined}>
       {(current) => {
         const done = () => current().migrated + current().failed
         const total = () => Math.max(1, current().total)
@@ -340,6 +359,7 @@ export function MigrationProgressPanel(props: {
             cells={cells()}
             mutedColor={theme.text.muted}
             titleColor={theme.text.feedback.info.base}
+            phaseOffset={phaseShift()}
             maxHeaderWidth={maxHeaderWidth(props.context.renderer.width)}
           />
         )
@@ -454,10 +474,14 @@ export function GroupedProgressPanel(props: {
     return [...byGroup.entries()]
   })
 
+  const visible = createMemo(
+    () => props.settings.enabled && props.settings.showBackgroundProgress && grouped().length > 0,
+  )
+  const phaseShift = useRainbowPhase(visible)
   const cells = createMemo(() => computeBarCells(props.context.renderer.width))
 
   return (
-    <Show when={props.settings.enabled && props.settings.showBackgroundProgress && grouped().length > 0}>
+    <Show when={visible()}>
       <box width="100%" flexDirection="column" gap={0}>
         <For each={grouped()}>
           {([group, groupItems]) => (
@@ -480,6 +504,7 @@ export function GroupedProgressPanel(props: {
                     cells={cells()}
                     mutedColor={theme.text.muted}
                     titleColor={theme.text.feedback.info.base}
+                    phaseOffset={phaseShift()}
                     maxHeaderWidth={maxHeaderWidth(props.context.renderer.width)}
                   />
                 )}

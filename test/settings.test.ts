@@ -42,6 +42,8 @@ describe("initialSettings / normalizeSettings", () => {
       enableCompressTool: true,
       enableSearchContextTool: true,
       searchSemanticEnabled: false,
+      searchSemanticEndpointMode: "auto",
+      searchSemanticEndpointUrl: "",
       searchDefaultSort: "newest",
       showTimeline: false,
       showBlockTokens: false,
@@ -307,5 +309,50 @@ describe("resolveForModel", () => {
     const base = resolveForModel(settings, { providerID: "a", id: "b" })
     expect(pruneModelOverride({ contextLimit: 200_000 }, base)).toBeUndefined()
     expect(pruneModelOverride({ contextLimit: "auto" }, base)).toEqual({ contextLimit: "auto" })
+  })
+})
+
+describe("语义向量模型下载源配置", () => {
+  it("预设与自定义 URL 归一化及回退", async () => {
+    const {
+      HF_MIRROR_ENDPOINT,
+      HF_OFFICIAL_ENDPOINT,
+      resolveConfiguredDownloadOptions,
+    } = await import("../src/compression/semantic-model-download.ts")
+
+    expect(
+      initialSettings({
+        searchSemanticEndpointMode: "hf-mirror",
+        searchSemanticEndpointUrl: "https://mirror.example.com///",
+      }),
+    ).toMatchObject({
+      searchSemanticEndpointMode: "hf-mirror",
+      searchSemanticEndpointUrl: "https://mirror.example.com",
+    })
+
+    expect(
+      initialSettings({
+        searchSemanticEndpointMode: "unknown",
+        searchSemanticEndpointUrl: "ftp://bad.example.com",
+      }),
+    ).toMatchObject({
+      searchSemanticEndpointMode: "auto",
+      searchSemanticEndpointUrl: "",
+    })
+
+    expect(resolveConfiguredDownloadOptions("auto", "")).toEqual({})
+    expect(resolveConfiguredDownloadOptions("huggingface", "")).toEqual({
+      endpoints: [HF_OFFICIAL_ENDPOINT],
+      skipProbe: true,
+    })
+    expect(resolveConfiguredDownloadOptions("hf-mirror", "")).toEqual({
+      endpoints: [HF_MIRROR_ENDPOINT],
+      skipProbe: true,
+    })
+    expect(resolveConfiguredDownloadOptions("custom", "https://my-hf.local/")).toEqual({
+      endpoints: ["https://my-hf.local"],
+      skipProbe: true,
+    })
+    expect(resolveConfiguredDownloadOptions("custom", "")).toEqual({})
   })
 })
