@@ -15,6 +15,7 @@ import {
   hammingSimilarity1Bit,
   mergeCoverageGatedHybrid,
   quantizeTo1Bit,
+  shortMessageVectorDamping,
   tokenizeForSearch,
 } from "../src/compression/search-tokenize.ts"
 import {
@@ -798,6 +799,51 @@ describe("red-team regression suite (legacy DB upgrade, security, races, edge ca
     expect(getGroupProgressList()).toHaveLength(0)
     for (let i = 1; i < seqs.length; i += 1) {
       expect(seqs[i] ?? 0).toBeGreaterThan(seqs[i - 1] ?? 0)
+    }
+  })
+
+  it("applies shortMessageVectorDamping so ultra-short chatter does not outrank full technical context", async () => {
+    expect(shortMessageVectorDamping(0)).toBe(0.65)
+    expect(shortMessageVectorDamping(3)).toBeLessThan(0.7)
+    expect(shortMessageVectorDamping(16)).toBeGreaterThan(0.8)
+    expect(shortMessageVectorDamping(32)).toBe(1)
+    expect(shortMessageVectorDamping(500)).toBe(1)
+
+    const dir = mkdtempSync(join(tmpdir(), "cc-damp-"))
+    const bytes = buildMiniBlinkModelBytes()
+    writeFileSync(join(dir, "config.json"), bytes.config)
+    writeFileSync(join(dir, "tokenizer.json"), bytes.tokenizer)
+    writeFileSync(join(dir, "model.safetensors"), bytes.safetensors)
+    const model = loadBlinkModelFromDir(dir)
+
+    const db = await openTranscriptSearchDb(":memory:")
+    try {
+      db.saveBlock(
+        "ses-damp",
+        { id: "b1", fromId: "m1", toId: "m2" },
+        [
+          { id: "m1", role: "user", content: [{ type: "text", text: "redis" }] },
+          {
+            id: "m2",
+            role: "assistant",
+            content: [
+              {
+                type: "text",
+                text: "Detailed redis eviction policy and memory budget analysis across production shards.",
+              },
+            ],
+          },
+        ],
+        model,
+      )
+      // 跨语言查询「缓存」无 BM25 命中，走向量精排：两条同子空间向量下，完整技术正文应排在 5 字符短消息前面
+      const { hits } = db.hybridSearch("ses-damp", "缓存", model, { sort: "relevance", limit: 2 })
+      expect(hits).toHaveLength(2)
+      expect(hits[0]?.msgIndex).toBe(1)
+      expect(hits[1]?.msgIndex).toBe(0)
+    } finally {
+      db.close()
+      rmSync(dir, { recursive: true, force: true })
     }
   })
 })

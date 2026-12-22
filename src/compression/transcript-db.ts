@@ -18,6 +18,7 @@ import {
   dotInt8,
   hammingSimilarity1Bit,
   mergeCoverageGatedHybrid,
+  shortMessageVectorDamping,
   tokenizeForSearch,
   type RankedCandidate,
 } from "./search-tokenize.ts"
@@ -735,16 +736,20 @@ export async function openTranscriptSearchDb(dbPath: string): Promise<Transcript
       coarse.sort((a, b) => b.ham - a.ham)
       const topCoarseIds = coarse.slice(0, 200).map((item) => item.id)
 
-      // 3. 仅对 Top-200 从 SQLite 读取 int8 向量做精确点积精排
+      // 3. 仅对 Top-200 从 SQLite 读取 int8 向量与正文长度做精确点积精排（带超短消息平滑防噪音）
       const vectorCandidates: RankedCandidate[] = []
       if (topCoarseIds.length > 0) {
         const { placeholders, params: idParams } = bucketInIds(topCoarseIds)
         const int8Stmt = getCachedStmt(
-          `SELECT msg_id, vec_int8 FROM transcript_vectors WHERE model_id = ? AND msg_id IN (${placeholders})`,
+          `SELECT v.msg_id, v.vec_int8, LENGTH(m.plain_text) AS text_len
+           FROM transcript_vectors v
+           JOIN transcript_messages m ON m.id = v.msg_id
+           WHERE v.model_id = ? AND v.msg_id IN (${placeholders})`,
         )
         const int8Rows = int8Stmt.all(model.modelId, ...idParams) as unknown as readonly {
           readonly msg_id: number
           readonly vec_int8: unknown
+          readonly text_len: number
         }[]
         const normDiv = 127 * 127
         for (const row of int8Rows) {
@@ -753,7 +758,10 @@ export async function openTranscriptSearchDb(dbPath: string): Promise<Transcript
           const vec = new Int8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
           const cosine = dotInt8(qVec.vecInt8, vec) / normDiv
           if (cosine > 0.15) {
-            vectorCandidates.push({ id: row.msg_id, score: cosine })
+            vectorCandidates.push({
+              id: row.msg_id,
+              score: cosine * shortMessageVectorDamping(row.text_len),
+            })
           }
         }
         vectorCandidates.sort((a, b) => b.score - a.score)

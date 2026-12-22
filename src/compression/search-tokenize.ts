@@ -98,6 +98,18 @@ export function dotInt8(a: Int8Array, b: Int8Array): number {
 }
 
 /**
+ * 超短消息向量精排平滑系数：
+ * 静态词袋向量对 3–12 字超短口语（如「怎么修」「继续」）局部余弦易虚高，
+ * 用温和的饱和曲线 `0.65 + 0.35 * min(1, len / 32)` 轻微压低超短噪音，
+ * 同时保留 ≥ 32 字符的正常正文完全无损（1.0），且绝不影响 BM25 精确命中。
+ */
+export function shortMessageVectorDamping(textLength: number): number {
+  if (!Number.isFinite(textLength) || textLength <= 0) return 0.65
+  if (textLength >= 32) return 1
+  return 0.65 + 0.35 * (textLength / 32)
+}
+
+/**
  * 覆盖率门控零掉点混合融合输入项。
  * `bm25Score` / `vecScore` 均越大越相关。
  */
