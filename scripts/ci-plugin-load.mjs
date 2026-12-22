@@ -21,7 +21,8 @@ import { dirname, join } from "node:path"
 
 const repo = dirname(import.meta.dir)
 const specOverride = process.env["CI_PLUGIN_SPEC"]
-const timeoutMs = Number(process.env["CI_PLUGIN_TIMEOUT_MS"] ?? 90_000)
+const rawTimeout = Number(process.env["CI_PLUGIN_TIMEOUT_MS"] ?? 90_000)
+const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 90_000
 const keep = process.env["CI_PLUGIN_KEEP"] === "1"
 const registry = "https://registry.npmjs.org"
 
@@ -29,7 +30,8 @@ const registry = "https://registry.npmjs.org"
 function argv(bin, args) {
   if (process.platform !== "win32") return [bin, ...args]
   const quote = (value) => (/\s/.test(value) ? `"${value}"` : value)
-  return ["cmd.exe", "/d", "/s", "/c", [quote(bin), ...args.map(quote)].join(" ")]
+  const joined = [quote(bin), ...args.map(quote)].join(" ")
+  return ["cmd.exe", "/d", "/s", "/c", `"${joined}"`]
 }
 
 /** 输入：命令与工作目录；输出：stdout 文本。预期：非零退出直接抛错并带上 stderr。 */
@@ -167,7 +169,7 @@ try {
     } catch {
       // 进程可能已经退出
     }
-    await Bun.sleep(500)
+    await Promise.race([proc.exited.catch(() => undefined), Bun.sleep(1500)])
     try {
       proc.terminal?.close()
     } catch {

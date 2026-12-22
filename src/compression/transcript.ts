@@ -9,7 +9,14 @@ const TOOL_INPUT_MAX = 500
 const TRANSCRIPT_MAX = 200_000
 
 function truncate(value: string, max: number): string {
-  return value.length <= max ? value : `${value.slice(0, max)}…[truncated]`
+  if (value.length <= max) return value
+  let end = max
+  if (end > 0) {
+    const last = value.charCodeAt(end - 1)
+    const next = value.charCodeAt(end)
+    if (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end -= 1
+  }
+  return `${value.slice(0, end)}…[truncated]`
 }
 
 function hasRenderableContent(message: MessageLike): boolean {

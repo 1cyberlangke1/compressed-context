@@ -1,4 +1,4 @@
-import { countText, priceText } from "../shared/tokens.ts"
+import { priceText } from "../shared/tokens.ts"
 import type { EditBlockErrorCode, EditBlockMode } from "../shared/rpc.ts"
 import { toBabelSummary } from "./babel.ts"
 import { applyPendingCorrections, withPendingCorrections } from "./block-correction.ts"
@@ -106,7 +106,7 @@ export function editBlock(request: EditBlockRequest): EditBlockOutcome {
             },
           ]
     const effectiveBlocks = applyPendingCorrections(request.state.blocks, nextCorrections).blocks
-    const chainTokens = countText(renderAll(effectiveBlocks, request.state.pending, request.render))
+    const chainTokens = priceText(renderAll(effectiveBlocks, request.state.pending, request.render))
     if (chainTokens > request.totalChars) {
       return { ok: false, code: "chainBudget", a: String(chainTokens), b: String(request.totalChars) }
     }
@@ -116,7 +116,7 @@ export function editBlock(request: EditBlockRequest): EditBlockOutcome {
   const nextBlock: Block = { ...block, summary, summaryTokens }
   const blocks = request.state.blocks.map((item, at) => (at === index ? nextBlock : item))
   const effectiveBlocks = applyPendingCorrections(blocks, remainingCorrections).blocks
-  const chainTokens = countText(renderAll(effectiveBlocks, request.state.pending, request.render))
+  const chainTokens = priceText(renderAll(effectiveBlocks, request.state.pending, request.render))
   if (chainTokens > request.totalChars) {
     return { ok: false, code: "chainBudget", a: String(chainTokens), b: String(request.totalChars) }
   }

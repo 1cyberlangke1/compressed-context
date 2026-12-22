@@ -338,8 +338,8 @@ export function SettingsPanel(props: SettingsPanelProps) {
   const listWidth = createMemo(() => {
     const dialogWidth = resolveDialogWidth(props.context)
     return isWide()
-      ? Math.max(20, dialogWidth - NAV_WIDTH - 8)
-      : Math.max(18, dialogWidth - (isCompact() ? 2 : 6))
+      ? Math.max(1, Math.min(dialogWidth, Math.max(20, dialogWidth - NAV_WIDTH - 8)))
+      : Math.max(1, dialogWidth - (isCompact() ? 2 : 6))
   })
 
   const bodyHeight = createMemo(() => {

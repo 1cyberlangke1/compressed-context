@@ -113,9 +113,10 @@ export function mergeMetadata(
   stats: ContextStats,
 ): Record<string, JsonValue> {
   const previous = parseStats(metadata?.[STATS_KEY])
-  // 发布新一轮上下文估算时保留上一条请求的真实对比，直到下一次 step.ended 覆盖。
-  const lastEstimate = stats.lastEstimate ?? previous?.lastEstimate
-  const lastReal = stats.lastReal ?? previous?.lastReal
+  // 发布新一轮上下文估算时保留上一条请求的真实对比，直到下一次 step.ended 覆盖；两者必须成对更新。
+  const hasNextPair = stats.lastEstimate !== undefined && stats.lastReal !== undefined
+  const lastEstimate = hasNextPair ? stats.lastEstimate : previous?.lastEstimate
+  const lastReal = hasNextPair ? stats.lastReal : previous?.lastReal
   const entry: Record<string, JsonValue> = {
     estimatedTotal: stats.estimatedTotal,
     at: stats.at,

@@ -192,7 +192,7 @@ export function RainbowBarView(props: {
   const titleChars = createMemo(() => {
     const title = props.maxHeaderWidth === undefined || props.maxHeaderWidth <= 0
       ? props.title
-      : truncateDisplay(props.title, Math.max(4, props.maxHeaderWidth - displayWidth(props.badge) - headerPadRight() - 1))
+      : truncateDisplay(props.title, Math.max(0, props.maxHeaderWidth - displayWidth(props.badge) - headerPadRight() - 1))
     return Array.from(title)
   })
   const colorAt = (idx: number, length: number): string =>

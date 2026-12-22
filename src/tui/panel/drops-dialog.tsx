@@ -201,7 +201,7 @@ export function DropsDialog(props: {
             locale={localeArgument(props.settings.locale)}
             node={view().node}
             path={view().path}
-            body={view().body}
+            body={bodies()?.body ?? active()?.bodies?.body}
             onBack={() => { setNodeView(undefined) }}
           />
         )}

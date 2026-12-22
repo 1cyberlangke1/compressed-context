@@ -14,6 +14,17 @@ function stringArray(value: unknown): string[] {
   return []
 }
 
+function sliceSafeUtf16(text: string, max: number): string {
+  if (text.length <= max) return text
+  let end = max
+  if (end > 0) {
+    const last = text.charCodeAt(end - 1)
+    const next = text.charCodeAt(end)
+    if (last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) end -= 1
+  }
+  return text.slice(0, end)
+}
+
 /**
  * 输入：模型返回的原始 JSON 对象。
  * 输出：补齐缺失可选字段后的对象。
@@ -23,11 +34,11 @@ export function normalizeSummary(value: unknown): unknown {
   if (typeof value !== "object" || value === null) return value
   const record = value as Record<string, unknown>
   const goal = typeof record["goal"] === "string" ? record["goal"] : ""
-  const title = (
+  const rawTitle =
     typeof record["title"] === "string" && record["title"].trim().length > 0
       ? record["title"]
       : goal.trim() || "untitled"
-  ).slice(0, 80)
+  const title = sliceSafeUtf16(rawTitle, 80)
   const progress =
     typeof record["progress"] === "object" && record["progress"] !== null
       ? (record["progress"] as Record<string, unknown>)

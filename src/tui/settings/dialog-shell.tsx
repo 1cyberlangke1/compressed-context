@@ -12,11 +12,11 @@ import { createSignal, onCleanup, Show, type JSX } from "solid-js"
 import { resolveMessages } from "../../i18n/index.ts"
 import { CloseButton, fitSingleLine, StaticText } from "./ui-kit-primitives.tsx"
 
-export function resolveDialogWidth(context: Context): number {
+export function resolveDialogWidth(context: Context, maxWidth = 84): number {
   const raw = context.renderer.width
-  const effective = Number.isFinite(raw) && raw > 0 ? raw : 84
+  const effective = Number.isFinite(raw) && raw > 0 ? raw : maxWidth
   const margin = effective < 50 ? 2 : 4
-  return Math.max(24, Math.min(84, effective - margin))
+  return Math.max(1, Math.min(maxWidth, effective - margin))
 }
 
 export function DialogShell(props: {
