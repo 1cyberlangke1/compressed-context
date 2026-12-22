@@ -108,10 +108,20 @@ export async function registerSettingsRpc(
     settingsSet: async (input) => {
       const layers = readLayers(input)
       const current = await loadSettings(ctx, layers)
-      const merged = { ...current, ...(input as Record<string, unknown>) }
+      const rawInput = input as Record<string, unknown>
+      const sanitizedInput =
+        typeof rawInput["searchSemanticEndpointUrl"] === "string"
+          ? {
+              ...rawInput,
+              searchSemanticEndpointUrl: rawInput["searchSemanticEndpointUrl"].trim().replace(/\/+$/, ""),
+            }
+          : rawInput
+      const merged = { ...current, ...sanitizedInput }
       const parsed = parseServerSettings(merged)
       if (parsed === undefined) return { ok: false }
       const next = normalizeSettings(merged)
+      // 在写盘前先预标记候选配置文件，避免 rename 触发的 fs.watch 抢在 saveSettings 返回前引发多余重载。
+      for (const candidate of resolveConfigFiles(directory, layers)) selfSaveRef.mark?.(candidate)
       try {
         const target = await saveSettings(ctx, next, layers)
         selfSaveRef.mark?.(target)

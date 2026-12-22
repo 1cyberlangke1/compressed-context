@@ -18,6 +18,7 @@ import {
   acquireCompactionLock,
   endCompaction,
   isCompactionLockOwner,
+  markCompactionFailureRecorded,
   refreshCompactionLock,
 } from "./inflight.ts"
 import { publishCompactionProgress } from "./progress.ts"
@@ -385,6 +386,7 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
       const failPhase = rollbackChain.blocks.length === 0 && rollbackChain.pending === undefined ? undefined : (2 as const)
       await save(rollbackChain, failPhase, partialError, "increment")
       stateFlags.failureRecorded = true
+      markCompactionFailureRecorded(event.sessionID)
       throw new Error(partialError)
     }
 
@@ -410,6 +412,7 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
   } catch (error) {
     if (!stateFlags.failureRecorded) {
       await recordCompactionFailure(ctx.storage, event.sessionID, lockToken, error)
+      markCompactionFailureRecorded(event.sessionID)
     }
     throw error
   } finally {

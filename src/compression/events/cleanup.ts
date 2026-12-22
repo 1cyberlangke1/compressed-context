@@ -101,7 +101,9 @@ export async function reconcileAll(ctx: Plugin.Context): Promise<void> {
       await stateStore(ctx.storage).transact(sessionID, async (state) => {
         // 拿到锁后再确认一次：压缩钩子可能刚好在这两步之间启动。
         if (isCompactionInFlight(sessionID)) return { result: undefined }
-        if (!state.pending) return { result: undefined }
+        if (!state.pending && (state.pendingCorrections === undefined || state.pendingCorrections.length === 0)) {
+          return { result: undefined }
+        }
         return { next: await reconcile(ctx, sessionID, state), result: undefined }
       })
     })

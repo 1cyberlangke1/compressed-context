@@ -1,7 +1,11 @@
 import type { Plugin } from "@opencode/plugin"
 
 import { allCorrectionsPresentInSummary } from "../block-correction.ts"
-import { isCompactionInFlight } from "../inflight.ts"
+import {
+  clearCompactionFailureRecorded,
+  consumeCompactionFailureRecorded,
+  isCompactionInFlight,
+} from "../inflight.ts"
 import { blockMarker } from "../render.ts"
 import { commitPending, commitPendingCorrections, dropPending, retryPending, type State } from "../state.ts"
 import { stateStore } from "../state-store.ts"
@@ -83,6 +87,7 @@ export async function handleCompactionEvent(
 ): Promise<void> {
   await stateStore(ctx.storage).transact(sessionID, async (state) => {
     if (type === "ended") {
+      clearCompactionFailureRecorded(sessionID)
       if (!state.pending) {
         if (state.pendingCorrections !== undefined && state.pendingCorrections.length > 0) {
           // 纯纠错压缩：只有确认最新 checkpoint 真的包含纠错后正文才转正并清除，
@@ -143,6 +148,15 @@ export async function handleCompactionEvent(
     // 这不是本层失败，保留 phase 等下一次带真实消息的压缩，不计 attempts。
     if (eventError !== undefined && state.lastError === undefined && state.phase !== undefined) {
       return state.attempts === 0 ? { result: undefined } : { next: { ...state, attempts: 0 }, result: undefined }
+    }
+    // handleCompaction 抛错前已原子递增 attempts 并落盘 lastError/phase；
+    // 宿主随后派发的 session.compaction.failed 不得再次递增 attempts，避免单次失败计成 2 次。
+    if (consumeCompactionFailureRecorded(sessionID)) {
+      if (state.pending === undefined) return { result: undefined }
+      const next: State = { ...state }
+      delete (next as { pending?: State["pending"] }).pending
+      delete (next as { pendingAt?: State["pendingAt"] }).pendingAt
+      return { next, result: undefined }
     }
     // 本层失败：保留 phase，下一次请求由 auto 重新入队；达到上限后 retryPending 会清掉 phase。
     if (state.phase !== undefined) {

@@ -100,6 +100,8 @@ export async function clearStalePhaseIfWithinBudget(
   settings: ReturnType<typeof resolveForModel>,
   windowTokens: number | undefined,
 ): Promise<void> {
+  // 窗口未知或过小时无法判断摘要是否在预算内，不得误清活跃的 merge phase。
+  if (windowTokens === undefined || windowTokens <= MIN_SUMMARY_WINDOW_TOKENS) return
   if (summaryOverBudget(sessionID, state, settings, windowTokens)) return
   await stateStore(ctx.storage).transact(sessionID, (current) => {
     if (current.phase === undefined) return { result: undefined }

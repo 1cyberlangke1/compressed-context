@@ -21,6 +21,8 @@ interface Registry {
   readonly running: Map<string, RunningEntry>
   /** 已调用 `session.compact`、钩子尚未接手的会话 → 发起时间。 */
   readonly requested: Map<string, number>
+  /** 压缩钩子已原子记录失败并递增 attempts 的会话 → 记录时间（防止随后 session.compaction.failed 重复计数）。 */
+  readonly failureRecorded: Map<string, number>
 }
 
 const REGISTRY_KEY = Symbol.for("compressed-context.inflight.v2")
@@ -31,12 +33,25 @@ const RUNNING_TTL_MS = 30 * 60_000
 /** requested 条目最长保留时间；入队到钩子接手通常只有几秒。 */
 const REQUESTED_TTL_MS = 10 * 60_000
 
+/** 失败已记录去重标记的最长保留时间（宿主 failed 事件通常在毫秒内到达）。 */
+const FAILURE_RECORDED_TTL_MS = 60_000
+
 /** 注册表条目上限，防止异常会话无限堆积。 */
 const MAX_INFLIGHT_ENTRIES = 2_000
 
 /** 输入：无；输出：进程级共享注册表。预期：同一个进程只创建一次（经内核 `processRegistry` 单例入口）。 */
 function registry(): Registry {
-  return processRegistry(REGISTRY_KEY, () => ({ running: new Map(), requested: new Map() }))
+  const reg = processRegistry(REGISTRY_KEY, () => ({
+    running: new Map(),
+    requested: new Map(),
+    failureRecorded: new Map(),
+  })) as {
+    readonly running: Map<string, RunningEntry>
+    readonly requested: Map<string, number>
+    failureRecorded?: Map<string, number>
+  }
+  reg.failureRecorded ??= new Map()
+  return reg as Registry
 }
 
 /** 输入：sessionID；输出：未过期的 running 条目；过期条目顺手删掉。 */
@@ -74,9 +89,10 @@ export function isCompactionInFlight(sessionID: string): boolean {
 export function acquireCompactionLock(sessionID: string): symbol | undefined {
   if (liveRunning(sessionID) !== undefined) return undefined
   const token = Symbol("compaction-lock")
-  const running = registry().running
-  running.set(sessionID, { at: Date.now(), token })
-  trimBounded(running, MAX_INFLIGHT_ENTRIES)
+  const reg = registry()
+  reg.failureRecorded.delete(sessionID)
+  reg.running.set(sessionID, { at: Date.now(), token })
+  trimBounded(reg.running, MAX_INFLIGHT_ENTRIES)
   return token
 }
 
@@ -118,4 +134,26 @@ export function tryBeginCompactionRequest(sessionID: string): boolean {
 /** 输入：sessionID；输出：无；预期：释放 `tryBeginCompactionRequest` 抢到的发起权。 */
 export function endCompactionRequest(sessionID: string): void {
   registry().requested.delete(sessionID)
+}
+
+/** 标记本次压缩钩子已递增 attempts 并落盘失败状态，供紧随其后的 `session.compaction.failed` 去重。 */
+export function markCompactionFailureRecorded(sessionID: string): void {
+  const failureRecorded = registry().failureRecorded
+  failureRecorded.set(sessionID, Date.now())
+  trimBounded(failureRecorded, MAX_INFLIGHT_ENTRIES)
+}
+
+/** 清理会话的失败已记录标记（压缩成功或新一轮开始时调用）。 */
+export function clearCompactionFailureRecorded(sessionID: string): void {
+  registry().failureRecorded.delete(sessionID)
+}
+
+/** 消费一次失败已记录标记；若在 TTL 内命中则返回 true 并清除，否则返回 false。 */
+export function consumeCompactionFailureRecorded(sessionID: string): boolean {
+  const failureRecorded = registry().failureRecorded
+  const at = failureRecorded.get(sessionID)
+  if (at === undefined) return false
+  failureRecorded.delete(sessionID)
+  const elapsed = Date.now() - at
+  return elapsed >= 0 && elapsed <= FAILURE_RECORDED_TTL_MS
 }

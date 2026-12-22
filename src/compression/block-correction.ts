@@ -3,7 +3,7 @@ import type { Plugin } from "@opencode/plugin"
 import { CORRECTION_HEADER } from "../shared/parts.ts"
 import { sendSyntheticPrompt } from "../shared/synthetic.ts"
 import { blockMarker, renderSummary } from "./render.ts"
-import { messageText, type MessageLike } from "./select.ts"
+import { isCorrectionMessage, messageText, type MessageLike } from "./select.ts"
 import { loadState, sourceIdsOf, type Block, type BlockCorrection, type State } from "./state.ts"
 
 /**
@@ -127,14 +127,14 @@ export function withPendingCorrections(
   return { ...state, pendingCorrections: corrections }
 }
 
-/** 输入：消息列表 + 纠错文本；输出：消息列表里是否已存在完全一致的纠错消息。 */
+/** 输入：消息列表 + 纠错文本；输出：最近一条纠错消息是否与目标文本完全一致。 */
 function alreadyContainsCorrection(messages: readonly MessageLike[], notice: string): boolean {
   const expected = notice.trim()
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]
     if (message === undefined) continue
-    const text = messageText(message).trim()
-    if (text === expected) return true
+    if (!isCorrectionMessage(message)) continue
+    return messageText(message).trim() === expected
   }
   return false
 }
