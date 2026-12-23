@@ -7,6 +7,7 @@ import { babelShapeDiagnostic } from "./babel.ts"
 import { createT1Block } from "./block.ts"
 import { endCompactionRequest, tryBeginCompactionRequest } from "./inflight.ts"
 import { toSummary } from "./normalize.ts"
+import { clearCompactionProgress, publishCompactionProgress } from "./progress.ts"
 import { DIAGNOSTIC_OUTPUT_FIELDS, summaryInputFor } from "./schema.ts"
 import { loadServerSettings, readStoredWindow } from "./settings.ts"
 import { eligibleMessages, eligibilityReport, messageRange, type MessageLike } from "./select.ts"
@@ -284,9 +285,26 @@ export async function registerCompressTool(ctx: Plugin.Context): Promise<Compres
             // best effort
           }
 
+          const progressStartedAt = Date.now()
+          publishCompactionProgress({
+            sessionID,
+            active: true,
+            kind: "fold",
+            fromTier: 0,
+            toTier: 1,
+            sourceCount: eligible.length,
+            stageIndex: 1,
+            estimatedStages: 1,
+            completedStages: 0,
+            stageStartedAt: progressStartedAt,
+            startedAt: progressStartedAt,
+            updatedAt: progressStartedAt,
+          })
+
           try {
             await ctx.session.compact({ sessionID }, requestOptions)
           } catch (error) {
+            clearCompactionProgress(sessionID)
             await stateStore(ctx.storage).transact(sessionID, (fresh) => ({
               next: dropPending(fresh, String(error)),
               result: undefined,

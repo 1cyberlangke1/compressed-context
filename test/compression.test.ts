@@ -37,6 +37,7 @@ import { acquireCompactionLock, endCompaction } from "../src/compression/infligh
 import { distillOnce, groupCandidates, pickMergeGroup, planT1Phase } from "../src/compression/distill.ts"
 import { handleCompactionEvent } from "../src/compression/events.ts"
 import { handleCompaction, type CompactionEvent } from "../src/compression/compaction.ts"
+import { getCompactionProgress, resetProgressRegistryForTest } from "../src/compression/progress.ts"
 import { EFFECTIVE_WINDOW_KEY, effectiveWindowKey, parseServerSettings } from "../src/compression/settings.ts"
 import { activeBlocks, blockMarker, renderAll, renderBlock } from "../src/compression/render.ts"
 import { resolveDecompress } from "../src/compression/decompress.ts"
@@ -2460,6 +2461,26 @@ describe("compress 工具只做 T1", () => {
     expect(result.content).toContain("failed to start compaction")
     expect(result.output?.error).toContain("failed to start compaction")
     expect((await loadState(storage, "ses_test")).lastError).toContain("boom")
+    expect(getCompactionProgress("ses_test")).toBeUndefined()
+  })
+
+  it("调用 compress 工具入队后立即广播侧栏压缩进度条，压缩结束后自动清除", async () => {
+    resetProgressRegistryForTest()
+    const storage = memoryStorage()
+    const { ctx, tool } = toolCtx(storage)
+    await registerCompressTool(ctx)
+    const result = await tool().execute(summary, { sessionID: "ses_tool_progress" })
+    expect(result.output?.status).toBe("queued")
+    const progress = getCompactionProgress("ses_tool_progress")
+    expect(progress?.active).toBe(true)
+    expect(progress?.kind).toBe("fold")
+    expect(progress?.fromTier).toBe(0)
+    expect(progress?.toTier).toBe(1)
+
+    await handleCompactionEvent(ctx, "ended", "ses_tool_progress", undefined, [
+      { type: "compaction", status: "completed", summary: blockMarker(result.output?.block ?? "b1") },
+    ])
+    expect(getCompactionProgress("ses_tool_progress")).toBeUndefined()
   })
 })
 describe("摘要单层合并", () => {

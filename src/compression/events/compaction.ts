@@ -105,6 +105,8 @@ export async function handleCompactionEvent(
     // 防止用户按 Esc 中断后压缩还在偷偷跑后续阶段。
     abortInFlightCompaction(sessionID)
     clearCompactionProgress(sessionID)
+  } else {
+    clearCompactionProgress(sessionID)
   }
   await stateStore(ctx.storage).transact(sessionID, async (state) => {
     if (type === "ended") {

@@ -22,7 +22,7 @@ import {
   markCompactionFailureRecorded,
   refreshCompactionLock,
 } from "./inflight.ts"
-import { publishCompactionProgress } from "./progress.ts"
+import { clearCompactionProgress, publishCompactionProgress } from "./progress.ts"
 import { activeBlocks } from "./render.ts"
 import { messageRange, olderMessages, type MessageLike } from "./select.ts"
 import { loadServerSettings } from "./settings.ts"
@@ -455,21 +455,26 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
     throw error
   } finally {
     cleanupAbortSignal()
-    if (stateFlags.publishedActive && isCompactionLockOwner(event.sessionID, lockToken)) {
-      publishCompactionProgress({
-        sessionID: event.sessionID,
-        active: false,
-        kind: "fold",
-        fromTier: 0,
-        toTier: 1,
-        sourceCount: 0,
-        stageIndex: 0,
-        estimatedStages: 1,
-        completedStages: 0,
-        stageStartedAt: Date.now(),
-        startedAt,
-        updatedAt: Date.now(),
-      })
+    if (isCompactionLockOwner(event.sessionID, lockToken)) {
+      if (stateFlags.publishedActive) {
+        publishCompactionProgress({
+          sessionID: event.sessionID,
+          active: false,
+          kind: "fold",
+          fromTier: 0,
+          toTier: 1,
+          sourceCount: 0,
+          stageIndex: 0,
+          estimatedStages: 1,
+          completedStages: 0,
+          stageStartedAt: Date.now(),
+          startedAt,
+          updatedAt: Date.now(),
+        })
+      } else {
+        // compress 工具提前点亮了进度条但本轮跳过阶段一且未触发阶段二合并时，也要在这里收尾清除。
+        clearCompactionProgress(event.sessionID)
+      }
     }
     endCompaction(event.sessionID, lockToken)
   }
