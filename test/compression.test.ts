@@ -702,6 +702,51 @@ describe("侧调用摘要", () => {
     ).rejects.toThrow("summary too long")
   })
 
+  it("摘要轻微超限时重试提示带入精简目标与前次草稿，缩短后直接通过", async () => {
+    const seenPrompts: string[] = []
+    const overlong = { ...summary, facts: ["f".repeat(17_000)] }
+    const shortened = { ...summary, facts: ["shortened fact"] }
+    let calls = 0
+    const result = await summarizeInstruction({
+      prompt: "base prompt",
+      sourceChars: 200_000,
+      maxChars: 15_360,
+      generate: {
+        text: ({ prompt }) => {
+          seenPrompts.push(prompt)
+          calls += 1
+          return Promise.resolve({ text: JSON.stringify(calls === 1 ? overlong : shortened) })
+        },
+      },
+    })
+    expect(calls).toBe(2)
+    expect("facts" in result ? result.facts : undefined).toEqual(["shortened fact"])
+    expect(seenPrompts[1]).toContain("12288")
+    expect(seenPrompts[1]).toContain("fff")
+  })
+
+  it("重试后仍轻微超出 maxChars（但在宽限内且小于原文）时采纳最短有效摘要而不报错中断", async () => {
+    const first = { ...summary, facts: ["a".repeat(18_000)] }
+    const second = { ...summary, facts: ["b".repeat(16_800)] }
+    const third = { ...summary, facts: ["c".repeat(17_400)] }
+    const replies = [first, second, third]
+    let calls = 0
+    const result = await summarizeInstruction({
+      prompt: "base prompt",
+      sourceChars: 200_000,
+      maxChars: 15_360,
+      generate: {
+        text: () => {
+          const item = replies[calls] ?? third
+          calls += 1
+          return Promise.resolve({ text: JSON.stringify(item) })
+        },
+      },
+    })
+    expect(calls).toBe(3)
+    expect("facts" in result ? result.facts : undefined).toEqual(["b".repeat(16_800)])
+  })
+
   it("摘要不小于原文时抛出精确原因", async () => {
     await expect(
       summarizeInstruction({

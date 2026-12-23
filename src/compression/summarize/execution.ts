@@ -2,13 +2,50 @@ import type { SummaryFormat } from "../../shared/settings.ts"
 import { splitBabelCandidate, toBabelSummary } from "../babel.ts"
 import { toSummary } from "../normalize.ts"
 import type { Summary } from "../schema.ts"
-import { MIN_SUMMARY_CHARS, minSummaryChars, validateSummary } from "../validate.ts"
+import { summaryChars } from "../summary.ts"
+import { MAX_SUMMARY_CHARS, MIN_SUMMARY_CHARS, minSummaryChars, validateSummary } from "../validate.ts"
 import { decodeMarkdownSummary, parseJsonSafe, splitCandidate, splitMarkdownCandidate } from "./decode.ts"
 import { formatName } from "./prompts.ts"
 import type { GenerateLike, ModelRefLike, SessionGenerateLike, SummaryChoiceCandidate } from "./types.ts"
 
 /** 摘要/合并调用遇到坏格式时的尝试次数；真实模型偶尔会漏 candidate 或 goal。 */
 const SUMMARY_ATTEMPTS = 3
+
+/** 摘要仅因略微超过单条字符上限被拒时，重试耗尽后允许采纳的宽限倍率（前提：仍严格小于原文）。 */
+const OVERLENGTH_GRACE_MULTIPLIER = 1.5
+
+/** 摘要仅超长时的针对性精简重试提示，带入前次草稿与目标字数，让模型直接压缩而非盲目重写。 */
+function buildCondenseRetryPrompt(
+  base: string,
+  reason: string,
+  format: SummaryFormat,
+  previousText: string,
+  maxChars: number | undefined,
+): string {
+  const safeMax =
+    maxChars !== undefined && Number.isFinite(maxChars) ? Math.max(0, maxChars) : MAX_SUMMARY_CHARS
+  const targetChars = Math.max(MIN_SUMMARY_CHARS, Math.floor(safeMax * 0.8))
+  return (
+    `${base}\n\nYour previous reply was rejected: ${reason}. ` +
+    `Condense your previous draft aggressively to under ${targetChars.toString()} characters (hard limit ${safeMax.toString()}): ` +
+    `keep core goals, decisions, constraints, open items, and file paths; drop verbose logs, code blocks, and repetition. ` +
+    `Return the shortened ${formatName(format)} only.\n\nPrevious draft to shorten:\n${previousText}`
+  )
+}
+
+/** 判断超长摘要是否落在软宽限内且严格小于原文（适合在重试耗尽后兜底采纳，避免中断压缩）。 */
+function isAcceptableOverlength(
+  summary: Summary,
+  sourceChars: number,
+  maxChars: number | undefined,
+): number | undefined {
+  const chars = summaryChars(summary)
+  if (Number.isFinite(sourceChars) && sourceChars > 0 && chars >= sourceChars) return undefined
+  const safeMax =
+    maxChars !== undefined && Number.isFinite(maxChars) ? Math.max(0, maxChars) : MAX_SUMMARY_CHARS
+  if (chars <= Math.floor(safeMax * OVERLENGTH_GRACE_MULTIPLIER)) return chars
+  return undefined
+}
 
 /** 单次摘要生成默认超时（3 分钟）：防止底层模型流式卡死把会话锁住 30 分钟。 */
 const DEFAULT_GENERATE_TIMEOUT_MS = 180_000
@@ -133,6 +170,7 @@ export async function summarizeInstruction(input: {
   const format = input.format ?? "json"
   let prompt = base
   let reason = "summary rejected"
+  let bestOverlength: { readonly summary: Summary; readonly chars: number } | undefined
   for (let attempt = 0; attempt < SUMMARY_ATTEMPTS; attempt += 1) {
     const text = await generateText(prompt, generate, model, onFailure)
 
@@ -146,7 +184,15 @@ export async function summarizeInstruction(input: {
       const result = validateSummary(decoded, sourceChars, MIN_SUMMARY_CHARS, maxChars)
       if (result.ok) return decoded
       reason = result.message
-      prompt = `${base}\n\nYour previous reply was rejected: ${result.message}. Return the corrected ${formatName(format)} only.`
+      if (result.message.startsWith("summary too long")) {
+        const overChars = isAcceptableOverlength(decoded, sourceChars, maxChars)
+        if (overChars !== undefined && (bestOverlength === undefined || overChars < bestOverlength.chars)) {
+          bestOverlength = { summary: decoded, chars: overChars }
+        }
+        prompt = buildCondenseRetryPrompt(base, result.message, format, text, maxChars)
+      } else {
+        prompt = `${base}\n\nYour previous reply was rejected: ${result.message}. Return the corrected ${formatName(format)} only.`
+      }
       continue
     }
     reason =
@@ -157,6 +203,7 @@ export async function summarizeInstruction(input: {
           : "reply was not valid JSON matching the shape"
     prompt = `${base}\n\nYour previous reply was not valid ${formatName(format)}. Return the corrected ${formatName(format)} only.`
   }
+  if (bestOverlength !== undefined) return bestOverlength.summary
   return rejectSummary(reason, onFailure)
 }
 
@@ -174,6 +221,9 @@ export async function summarizeChoiceInstruction(input: {
   const format = input.format ?? "json"
   let prompt = base
   let reason = "choice rejected"
+  let bestOverlength:
+    | { readonly summary: Summary; readonly candidate: SummaryChoiceCandidate; readonly chars: number }
+    | undefined
   for (let attempt = 0; attempt < SUMMARY_ATTEMPTS; attempt += 1) {
     const text = await generateText(prompt, generate, model, onFailure)
 
@@ -205,7 +255,15 @@ export async function summarizeChoiceInstruction(input: {
           )
           if (result.ok) return { summary: decoded, candidate }
           reason = result.message
-          prompt = `${base}\n\nYour previous reply was rejected: ${result.message}. Return the corrected ${formatName(format)} only.`
+          if (result.message.startsWith("summary too long")) {
+            const overChars = isAcceptableOverlength(decoded, candidate.sourceChars, maxChars)
+            if (overChars !== undefined && (bestOverlength === undefined || overChars < bestOverlength.chars)) {
+              bestOverlength = { summary: decoded, candidate, chars: overChars }
+            }
+            prompt = buildCondenseRetryPrompt(base, result.message, format, text, maxChars)
+          } else {
+            prompt = `${base}\n\nYour previous reply was rejected: ${result.message}. Return the corrected ${formatName(format)} only.`
+          }
           continue
         }
       }
@@ -224,6 +282,9 @@ export async function summarizeChoiceInstruction(input: {
         : format === "markdown"
           ? `${base}\n\nYour previous reply was not valid markdown. Return the corrected markdown only. First line must be \`candidate: N\` with N from 1 to ${candidates.length.toString()}.`
           : `${base}\n\nYour previous reply was not valid JSON with a valid candidate and summary. Return the corrected JSON only. The top-level "candidate" must be an integer from 1 to ${candidates.length.toString()}; "goal" must be non-empty.`
+  }
+  if (bestOverlength !== undefined) {
+    return { summary: bestOverlength.summary, candidate: bestOverlength.candidate }
   }
   return rejectSummary(reason, onFailure)
 }
