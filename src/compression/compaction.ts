@@ -17,6 +17,7 @@ import { distillOnce, pickMergeGroup, planT1Phase } from "./distill.ts"
 import {
   acquireCompactionLock,
   endCompaction,
+  getCompactionAbortSignal,
   isCompactionLockOwner,
   markCompactionFailureRecorded,
   refreshCompactionLock,
@@ -58,6 +59,32 @@ export interface CompactionEvent {
  *   3. 绝不无限重试：连续失败达到 MAX_RETRY_ATTEMPTS 自动清掉 phase 刹车；
  *   4. 严格会话隔离：每会话独立锁、独立进度表，并发压缩互不干扰。
  */
+/** 将宿主传入的 AbortSignal 与进程内锁中止信号合并，任一中止都立刻叫停在途压缩。 */
+function linkAbortSignals(
+  external: AbortSignal | undefined,
+  internal: AbortSignal | undefined,
+): { readonly signal: AbortSignal | undefined; readonly cleanup: () => void } {
+  if (external === undefined) return { signal: internal, cleanup: () => undefined }
+  if (internal === undefined) return { signal: external, cleanup: () => undefined }
+  const controller = new AbortController()
+  const onAbort = (): void => {
+    if (!controller.signal.aborted) controller.abort()
+  }
+  if (external.aborted || internal.aborted) {
+    controller.abort()
+    return { signal: controller.signal, cleanup: () => undefined }
+  }
+  external.addEventListener("abort", onAbort, { once: true })
+  internal.addEventListener("abort", onAbort, { once: true })
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      external.removeEventListener("abort", onAbort)
+      internal.removeEventListener("abort", onAbort)
+    },
+  }
+}
+
 export async function handleCompaction(ctx: Plugin.Context, event: CompactionEvent): Promise<void> {
   // 另一个实例已经给出摘要时不要覆盖；同一事件在多个 hook 间共享 result。
   if (event.result !== undefined) return
@@ -65,6 +92,10 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
   const lockToken = acquireCompactionLock(event.sessionID)
   if (lockToken === undefined) return
 
+  const { signal: compactionSignal, cleanup: cleanupAbortSignal } = linkAbortSignals(
+    event.signal,
+    getCompactionAbortSignal(event.sessionID, lockToken),
+  )
   const startedAt = Date.now()
   const stateFlags = { publishedActive: false, failureRecorded: false }
 
@@ -148,6 +179,7 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
       readonly stageIndex: number
       readonly note?: string
     }): void => {
+      if (compactionSignal?.aborted) return
       stateFlags.publishedActive = true
       const now = Date.now()
       estimatedStages = Math.max(estimatedStages, info.stageIndex)
@@ -192,11 +224,14 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
           sourceChars,
           maxChars: limits.blockChars,
           generate: sessionGenerator(ctx.session, event.sessionID, {
-            ...(event.signal === undefined ? {} : { signal: event.signal }),
+            ...(compactionSignal === undefined ? {} : { signal: compactionSignal }),
             ...(event.generateTimeoutMs === undefined ? {} : { timeoutMs: event.generateTimeoutMs }),
           }),
           format: settings.summaryFormat,
         })
+        if (compactionSignal?.aborted) {
+          throw new Error("compaction aborted")
+        }
 
         const range = messageRange(older)
         if (range === undefined) throw new Error("messages are missing ids")
@@ -233,7 +268,7 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
     // 阶段二：只要摘要仍超预算，就在本次 compaction 内连续多级合并（T1→T2→T3...），
     // 每成功一刀立刻断点落盘；遇到失败回收前序成果，遇到无进展立即刹车。
     while (chain.rounds < MAX_DISTILL_ROUNDS) {
-      if (event.signal?.aborted) {
+      if (compactionSignal?.aborted) {
         partialError = "compaction aborted"
         break
       }
@@ -299,7 +334,7 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
           showBlockTokens: settings.showBlockTokens,
           precomputed: { active, currentSummary, group },
           ...(correctedBlockIds === undefined ? {} : { correctedBlockIds }),
-          ...(event.signal === undefined ? {} : { signal: event.signal }),
+          ...(compactionSignal === undefined ? {} : { signal: compactionSignal }),
           ...(event.generateTimeoutMs === undefined ? {} : { generateTimeoutMs: event.generateTimeoutMs }),
         })
       } catch (err) {
@@ -419,6 +454,7 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
     }
     throw error
   } finally {
+    cleanupAbortSignal()
     if (stateFlags.publishedActive && isCompactionLockOwner(event.sessionID, lockToken)) {
       publishCompactionProgress({
         sessionID: event.sessionID,

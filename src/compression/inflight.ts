@@ -14,6 +14,8 @@ interface RunningEntry {
   readonly at: number
   /** 锁所有权令牌：防止 TTL 过期后迟到的旧 run 误删新 run 的锁。 */
   readonly token: symbol
+  /** 内部中止控制器：宿主派发 cancelled/failed 或会话删除时立刻中止在途压缩。 */
+  readonly controller: AbortController
 }
 
 interface Registry {
@@ -91,9 +93,25 @@ export function acquireCompactionLock(sessionID: string): symbol | undefined {
   const token = Symbol("compaction-lock")
   const reg = registry()
   reg.failureRecorded.delete(sessionID)
-  reg.running.set(sessionID, { at: Date.now(), token })
+  reg.running.set(sessionID, { at: Date.now(), token, controller: new AbortController() })
   trimBounded(reg.running, MAX_INFLIGHT_ENTRIES)
   return token
+}
+
+/** 输入：sessionID + 令牌；输出：当前在途压缩的内部 AbortSignal；令牌不匹配时 undefined。 */
+export function getCompactionAbortSignal(sessionID: string, token: symbol): AbortSignal | undefined {
+  const entry = liveRunning(sessionID)
+  return entry?.token === token ? entry.controller.signal : undefined
+}
+
+/** 输入：sessionID；输出：是否触发了在途压缩中止。预期：收到宿主取消/失败事件时立刻叫停后台压缩。 */
+export function abortInFlightCompaction(sessionID: string): boolean {
+  const entry = liveRunning(sessionID)
+  if (entry === undefined) return false
+  if (!entry.controller.signal.aborted) {
+    entry.controller.abort()
+  }
+  return true
 }
 
 /** 输入：sessionID + 令牌；输出：当前令牌是否仍持有有效锁。 */

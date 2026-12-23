@@ -93,6 +93,27 @@ export function publishCompactionProgress(progress: CompactionProgress): void {
   broadcast(reg.compactionListeners, progress)
 }
 
+/** 输入：sessionID；输出：无；预期：立即清掉该会话的活跃压缩进度并广播 active=false 给 TUI。 */
+export function clearCompactionProgress(sessionID: string): void {
+  const reg = registry()
+  if (!reg.compaction.has(sessionID)) return
+  const now = Date.now()
+  publishCompactionProgress({
+    sessionID,
+    active: false,
+    kind: "fold",
+    fromTier: 0,
+    toTier: 1,
+    sourceCount: 0,
+    stageIndex: 0,
+    estimatedStages: 1,
+    completedStages: 0,
+    stageStartedAt: now,
+    startedAt: now,
+    updatedAt: now,
+  })
+}
+
 /** 输入：sessionID；输出：当前仍在有效期内的压缩进度或 undefined。 */
 export function getCompactionProgress(sessionID: string): CompactionProgress | undefined {
   const reg = registry()

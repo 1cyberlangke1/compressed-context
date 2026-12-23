@@ -2,10 +2,12 @@ import type { Plugin } from "@opencode/plugin"
 
 import { allCorrectionsPresentInSummary } from "../block-correction.ts"
 import {
+  abortInFlightCompaction,
   clearCompactionFailureRecorded,
   consumeCompactionFailureRecorded,
   isCompactionInFlight,
 } from "../inflight.ts"
+import { clearCompactionProgress } from "../progress.ts"
 import { blockMarker } from "../render.ts"
 import { commitPending, commitPendingCorrections, dropPending, retryPending, type State } from "../state.ts"
 import { stateStore } from "../state-store.ts"
@@ -97,6 +99,13 @@ export async function handleCompactionEvent(
   eventError?: string,
   messages?: readonly unknown[],
 ): Promise<void> {
+  const wasInFlight = isCompactionInFlight(sessionID)
+  if (type === "failed") {
+    // 宿主已宣告本次压缩失败/取消：立即叫停仍在后台运行的压缩钩子并清掉侧栏进度条，
+    // 防止用户按 Esc 中断后压缩还在偷偷跑后续阶段。
+    abortInFlightCompaction(sessionID)
+    clearCompactionProgress(sessionID)
+  }
   await stateStore(ctx.storage).transact(sessionID, async (state) => {
     if (type === "ended") {
       clearCompactionFailureRecorded(sessionID)
@@ -152,7 +161,7 @@ export async function handleCompactionEvent(
     // endCompaction 之前），直接转正——宁可摘要重复展示，也不让会话卡死。
     if (/interrupted|aborted|cancelled/i.test(detail)) {
       consumeCompactionFailureRecorded(sessionID)
-      if (state.pending !== undefined && !isCompactionInFlight(sessionID)) {
+      if (state.pending !== undefined && !wasInFlight) {
         return { next: commitPending(state), result: undefined }
       }
       return { result: undefined }

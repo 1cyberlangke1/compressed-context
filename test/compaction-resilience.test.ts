@@ -1095,4 +1095,59 @@ describe("单次大压缩、断点回收与随机鹦鹉韧性测试", () => {
     const ids = [...afterResume.blocks.map((b) => b.id), ...(afterResume.pending ? [afterResume.pending.id] : [])]
     expect(new Set(ids).size).toBe(ids.length)
   })
+
+  it("宿主派发 session.compaction.failed(cancelled) 时（即便未传 event.signal）立即中止在途压缩并清掉侧栏进度条", async () => {
+    const storage = createMemoryStorage()
+    await storage.set("settings", {
+      models: { model: { contextLimit: 50_000 } },
+      summaryBlockPercent: 20,
+      summaryTotalPercent: 10,
+      summaryFormat: "json",
+    })
+
+    let generateCalls = 0
+    let onGenerateStarted: (() => void) | undefined
+    const generateStarted = new Promise<void>((resolve) => {
+      onGenerateStarted = resolve
+    })
+    const ctx = makeFakeCtx(storage, () => {
+      generateCalls += 1
+      onGenerateStarted?.()
+      // 模拟正在进行的模型生成尚未返回，此时用户按 Esc 取消了压缩
+      return new Promise(() => undefined)
+    })
+
+    const event: CompactionEvent = {
+      sessionID: "ses_cancel_live",
+      model: { providerID: "fake", id: "model" },
+      messages: makeMessages("cancel_live", 15_000),
+      generateTimeoutMs: 5_000,
+    }
+
+    const compactionPromise = handleCompaction(ctx, event)
+    await generateStarted
+    expect(generateCalls).toBe(1)
+    expect(isCompactionInFlight("ses_cancel_live")).toBe(true)
+    expect(getCompactionProgress("ses_cancel_live")?.active).toBe(true)
+
+    // 宿主广播 Compaction · cancelled（对应 session.compaction.failed）
+    await handleCompactionEvent(ctx, "failed", "ses_cancel_live", "Compaction cancelled")
+
+    // 侧栏进度条必须立即消失，在途压缩必须在毫秒级中止而非继续偷偷跑完或卡到超时
+    expect(getCompactionProgress("ses_cancel_live")).toBeUndefined()
+    const outcome = await Promise.race([
+      compactionPromise.then(
+        () => "resolved",
+        (err: unknown) => (err instanceof Error ? err.message : String(err)),
+      ),
+      new Promise<string>((resolve) =>
+        setTimeout(() => {
+          resolve("still-running")
+        }, 300),
+      ),
+    ])
+    expect(outcome).toMatch(/aborted/i)
+    expect(isCompactionInFlight("ses_cancel_live")).toBe(false)
+    expect(generateCalls).toBe(1)
+  })
 })
