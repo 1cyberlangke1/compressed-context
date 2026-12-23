@@ -31,12 +31,31 @@ export function ModelPanel(props: {
   /** 当前提示词选中的模型；拿不到时给 undefined。 */
   const current = createMemo(() => props.context.ui.model.current())
 
-  /** 该模型的条目（用于原生窗口）；模型列表还没同步时就是 undefined。 */
+  /** 该模型的条目（用于原生窗口）；按会话 location 读取，未同步时回退无参列表。 */
   const entry = createMemo(() => {
     const model = current()
     if (model === undefined) return undefined
-    const list = props.context.data.location.model.list() ?? []
-    return list.find((item) => item.providerID === model.providerID && item.modelID === model.modelID)
+    let loc: { readonly directory: string } | undefined
+    try {
+      loc = props.context.data.session.get(props.sessionID)?.location
+    } catch {
+      // ignore missing session store in minimal hosts
+    }
+    if (loc === undefined) {
+      try {
+        loc = props.context.data.location.default()
+      } catch {
+        // ignore missing default location in minimal hosts
+      }
+    }
+    const store = props.context.data.location.model
+    const scoped = loc !== undefined ? store.list(loc) : undefined
+    const list = scoped !== undefined && scoped.length > 0 ? scoped : (store.list() ?? [])
+    return list.find(
+      (item) =>
+        item.providerID === model.providerID &&
+        (item.modelID === model.modelID || item.id === model.modelID),
+    )
   })
 
   /** 合并后的设置：精确 > 同名 > 全局（窗口未覆盖时为 auto）。 */

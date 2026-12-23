@@ -85,17 +85,55 @@ export function SettingsCommand(props: {
     void fetchWindow(routeSessionID())
   })
 
+  const activeLocation = () => {
+    const sessionID = routeSessionID()
+    try {
+      const sessionLoc =
+        sessionID === undefined ? undefined : props.context.data.session.get(sessionID)?.location
+      if (sessionLoc !== undefined) return sessionLoc
+    } catch {
+      // ignore missing session store in minimal hosts
+    }
+    try {
+      return props.context.data.location.default()
+    } catch {
+      return undefined
+    }
+  }
+
   const modelEntries = (): readonly ModelEntry[] => {
     try {
-      const list = props.context.data.location.model.list() ?? []
-      return toEntries(
-        list.map((model) => ({
-          providerID: model.providerID,
-          id: model.modelID,
-          name: model.name,
-          limit: model.limit.context,
-        })),
-      )
+      const store = props.context.data.location.model
+      const loc = activeLocation()
+      const scoped = loc !== undefined ? store.list(loc) : undefined
+      const raw = scoped !== undefined && scoped.length > 0 ? scoped : (store.list() ?? [])
+      const normalized: ModelEntry[] = []
+      for (const item of raw) {
+        const model = item as unknown as {
+          readonly providerID?: unknown
+          readonly modelID?: unknown
+          readonly id?: unknown
+          readonly name?: unknown
+          readonly limit?: { readonly context?: unknown }
+        } | undefined
+        if (model === undefined) continue
+        const providerID = typeof model.providerID === "string" ? model.providerID : ""
+        const id =
+          typeof model.modelID === "string" && model.modelID.length > 0
+            ? model.modelID
+            : typeof model.id === "string"
+              ? model.id
+              : ""
+        if (providerID.length === 0 || id.length === 0) continue
+        const rawLimit = model.limit?.context
+        normalized.push({
+          providerID,
+          id,
+          name: typeof model.name === "string" && model.name.length > 0 ? model.name : id,
+          limit: typeof rawLimit === "number" && Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : 0,
+        })
+      }
+      return toEntries(normalized)
     } catch {
       return []
     }
@@ -143,7 +181,17 @@ export function SettingsCommand(props: {
   }
 
   const pickModelScope = async (): Promise<void> => {
-    const entries = modelEntries()
+    let entries = modelEntries()
+    if (entries.length === 0) {
+      const loc = activeLocation()
+      try {
+        await props.context.data.location.model.sync(loc)
+      } catch {
+        // ignore sync failure and fall back to cached entries
+      }
+      if (isDisposed()) return
+      entries = modelEntries()
+    }
     const currentKey = currentKeyOf(entries, currentModel())
     const pickerOptions = buildPickerOptions({
       entries,

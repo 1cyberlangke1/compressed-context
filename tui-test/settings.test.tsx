@@ -540,4 +540,89 @@ describe("SettingsCommand 单窗设置面板", () => {
     }
   })
 
+  test("模型选择器按会话 location 读取并在空列表时触发 sync，且单条缺失 limit 不清空全部模型", async () => {
+    const copy = resolveMessages("zh")
+    const captured: Captured = { layers: [], shows: 0, sets: [], clears: 0, selects: 0 }
+    const context = fakeContext(captured, 96, 32)
+    const sessionLoc = { directory: "D:/workspace/demo" }
+    let synced = false
+    let syncedLoc: unknown = undefined
+
+    ;(context.data as Record<string, unknown>).session = {
+      get: (id: string) => (id === "ses_a" ? { id, location: sessionLoc } : undefined),
+    }
+    ;(context.data.location as Record<string, unknown>).model = {
+      list: (loc?: { directory: string }) => {
+        if (loc?.directory !== sessionLoc.directory || !synced) return undefined
+        return [
+          {
+            providerID: "workbuddy-ai",
+            modelID: "deepseek-v4.1-flash-sg",
+            name: "DeepSeek V4.1 Flash",
+            limit: { context: 128_000 },
+          },
+          {
+            providerID: "broken",
+            modelID: "no-limit-model",
+            name: "No Limit",
+          },
+        ]
+      },
+      sync: async (loc?: { directory: string }) => {
+        syncedLoc = loc
+        synced = true
+      },
+    }
+    ;(context.ui.model as { current: () => unknown }).current = () => ({
+      providerID: "workbuddy-ai",
+      modelID: "deepseek-v4.1-flash-sg",
+    })
+
+    const [settings, setSettings] = createStore<Settings>({
+      ...DEFAULT_SETTINGS,
+      locale: "zh",
+    })
+    const updateSettings = async (mutation: (draft: Settings) => void): Promise<void> => {
+      const next = applySettingsMutation(settings, mutation)
+      setSettings(reconcile(next))
+    }
+    const [opened, setOpened] = createSignal<(() => JSX.Element) | undefined>(undefined)
+    const origShow = context.ui.dialog.show
+    context.ui.dialog.show = (view: () => JSX.Element) => {
+      origShow(view)
+      setOpened(() => view)
+    }
+
+    const app = await testRender(
+      () => (
+        <>
+          <SettingsCommand context={context} settings={settings} updateSettings={updateSettings} />
+          {opened()?.()}
+        </>
+      ),
+      { width: 96, height: 32 },
+    )
+    app.renderer.start()
+    try {
+      await app.waitFor(() => captured.run !== undefined)
+      captured.run?.()
+      await app.waitFor(() => captured.shows >= 1)
+      await app.waitForFrame((v) => v.includes(copy.settings.scopeGlobal))
+
+      // 按 + 直接触发模型选择器（此时未 sync，仅全局）
+      const showsBefore = captured.shows
+      expect(press(captured, "+")).toBe(true)
+      await app.waitFor(() => captured.shows === showsBefore + 1, { timeoutMs: 1_500 })
+      const pickerFrame = await app.waitForFrame(
+        (v) => v.includes(copy.settings.modelPicker) && v.includes("deepseek-v4.1-flash-sg"),
+        { timeoutMs: 1_500 },
+      )
+      expect(syncedLoc).toEqual(sessionLoc)
+      expect(pickerFrame).toContain("deepseek-v4.1-flash-sg")
+      expect(pickerFrame).not.toContain("0/0")
+    } finally {
+      app.renderer.destroy()
+    }
+  })
+
 })
