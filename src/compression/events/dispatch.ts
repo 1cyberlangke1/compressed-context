@@ -4,7 +4,7 @@ import { addBounded } from "../../shared/bounded.ts"
 import { sameLocation, type LocationLike } from "../../shared/location.ts"
 import { flushCacheHistorySamples, recordCacheHistory } from "../cache-history.ts"
 import { flushAllScaleFeedback } from "../estimate-scale.ts"
-import { abortInFlightCompaction } from "../inflight.ts"
+import { abortInFlightCompaction, endCompactionRequest } from "../inflight.ts"
 import { clearCompactionProgress } from "../progress.ts"
 import { withSessionLock } from "../session-lock.ts"
 import { forgetSessionSnapshot } from "../session-ownership.ts"
@@ -117,6 +117,7 @@ export function startSessionEvents(
         const type: CompactionEventType = event.type === "session.compaction.ended" ? "ended" : "failed"
         if (type === "failed") {
           abortInFlightCompaction(data.sessionID)
+          endCompactionRequest(data.sessionID)
           clearCompactionProgress(data.sessionID)
         }
         const failure =
@@ -198,6 +199,7 @@ export function startSessionEvents(
         owned.delete(data.sessionID)
         disowned.delete(data.sessionID)
         abortInFlightCompaction(data.sessionID)
+        endCompactionRequest(data.sessionID)
         clearCompactionProgress(data.sessionID)
         await forgetSession(ctx, data.sessionID)
         options.onSessionDeleted?.(data.sessionID)

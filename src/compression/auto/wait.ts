@@ -72,7 +72,10 @@ export async function waitForCompaction(
 /**
  * 输入：服务端上下文 + sessionID + 可选压缩前快照。
  * 输出：是否真的发起了 compaction。
- * 预期：抢到发起权才入队；失败原样抛给调用方记录，finally 一定释放发起权。
+ * 预期：抢到发起权才入队；只有 `session.compact` 抛错时才立刻释放发起权。
+ *       入队成功后保留 requested 直到 compaction 钩子接手（acquireCompactionLock）
+ *       或宿主派发 ended/failed/deleted 事件（或 TTL 兜底），避免钩子启动前用户再发消息
+ *       重复触发第二次空压缩。
  */
 export async function requestCompaction(
   ctx: Plugin.Context,
@@ -82,9 +85,10 @@ export async function requestCompaction(
   if (!tryBeginCompactionRequest(sessionID)) return false
   try {
     await ctx.session.compact({ sessionID })
-    if (before !== undefined) await waitForCompaction(ctx, sessionID, before)
-    return true
-  } finally {
+  } catch (error) {
     endCompactionRequest(sessionID)
+    throw error
   }
+  if (before !== undefined) await waitForCompaction(ctx, sessionID, before)
+  return true
 }

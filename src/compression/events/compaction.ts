@@ -5,6 +5,7 @@ import {
   abortInFlightCompaction,
   clearCompactionFailureRecorded,
   consumeCompactionFailureRecorded,
+  endCompactionRequest,
   isCompactionInFlight,
 } from "../inflight.ts"
 import { clearCompactionProgress } from "../progress.ts"
@@ -100,6 +101,8 @@ export async function handleCompactionEvent(
   messages?: readonly unknown[],
 ): Promise<void> {
   const wasInFlight = isCompactionInFlight(sessionID)
+  // 宿主宣告本次压缩结束或失败（包括钩子前就拒绝的 nothing to compact），释放挂起的发起权。
+  endCompactionRequest(sessionID)
   if (type === "failed") {
     // 宿主已宣告本次压缩失败/取消：立即叫停仍在后台运行的压缩钩子并清掉侧栏进度条，
     // 防止用户按 Esc 中断后压缩还在偷偷跑后续阶段。

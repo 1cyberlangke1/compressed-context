@@ -5,6 +5,7 @@ import type { Plugin } from "@opencode/plugin"
 import { Schema } from "effect"
 import { afterEach, describe, expect, it } from "vitest"
 
+import { resetInflightRegistryForTest } from "../src/compression/inflight.ts"
 import type { SummaryFields, SummaryInput } from "../src/compression/schema.ts"
 import { DEFAULT_SERVER_SETTINGS } from "../src/compression/settings.ts"
 import { saveState, type StorageLike } from "../src/compression/state.ts"
@@ -20,6 +21,7 @@ function trackTempDir(dir: string): string {
   return dir
 }
 afterEach(() => {
+  resetInflightRegistryForTest()
   while (trackedTempDirs.length > 0) {
     const dir = trackedTempDirs.pop()
     if (dir !== undefined) rmSync(dir, { recursive: true, force: true })

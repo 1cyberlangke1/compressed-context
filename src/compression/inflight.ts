@@ -87,11 +87,17 @@ export function isCompactionInFlight(sessionID: string): boolean {
   return liveRunning(sessionID) !== undefined
 }
 
+/** 输入：sessionID；输出：是否已有已发起、等待钩子接手的压缩请求。 */
+export function isCompactionRequested(sessionID: string): boolean {
+  return liveRequested(sessionID)
+}
+
 /** 输入：sessionID；输出：所有权令牌（抢锁失败返回 undefined）。 */
 export function acquireCompactionLock(sessionID: string): symbol | undefined {
   if (liveRunning(sessionID) !== undefined) return undefined
   const token = Symbol("compaction-lock")
   const reg = registry()
+  reg.requested.delete(sessionID)
   reg.failureRecorded.delete(sessionID)
   reg.running.set(sessionID, { at: Date.now(), token, controller: new AbortController() })
   trimBounded(reg.running, MAX_INFLIGHT_ENTRIES)
@@ -174,4 +180,12 @@ export function consumeCompactionFailureRecorded(sessionID: string): boolean {
   failureRecorded.delete(sessionID)
   const elapsed = Date.now() - at
   return elapsed >= 0 && elapsed <= FAILURE_RECORDED_TTL_MS
+}
+
+/** 仅限测试使用：清空进程级压缩互斥注册表，防止复用固定 sessionID 的用例互相干扰。 */
+export function resetInflightRegistryForTest(): void {
+  const reg = registry()
+  reg.running.clear()
+  reg.requested.clear()
+  reg.failureRecorded.clear()
 }

@@ -8,7 +8,7 @@ import {
   type TokenCategories,
   type ToolDefinitionLike,
 } from "../../shared/tokens.ts"
-import { isCompactionInFlight } from "../inflight.ts"
+import { isCompactionInFlight, isCompactionRequested } from "../inflight.ts"
 import { eligibleMessages, type MessageLike } from "../select.ts"
 import { readSessionSnapshot } from "../session-ownership.ts"
 import { loadServerSettings, type ServerSettings } from "../settings.ts"
@@ -100,7 +100,7 @@ export async function maybeAutoCompress(input: AutoInput): Promise<void> {
     const session =
       input.session ?? (await readSessionSnapshot(input.ctx, input.sessionID, Number.POSITIVE_INFINITY))
     if (session === undefined || !sameLocation(session.location, input.ctx.location)) return
-    if (isCompactionInFlight(input.sessionID)) return
+    if (isCompactionInFlight(input.sessionID) || isCompactionRequested(input.sessionID)) return
 
     const state = await expireStalePendingStorage(input.ctx, input.sessionID)
     if (blockedByState(state)) return
@@ -157,7 +157,7 @@ export async function maybeAutoCompressStep(input: {
     // 插件按 location 各加载一份；只让 session 所属 location 处理。
     const session = await readSessionSnapshot(input.ctx, input.sessionID, Number.POSITIVE_INFINITY)
     if (session === undefined || !sameLocation(session.location, input.ctx.location)) return
-    if (isCompactionInFlight(input.sessionID)) return
+    if (isCompactionInFlight(input.sessionID) || isCompactionRequested(input.sessionID)) return
     rememberPromptTokens(input.ctx, input.sessionID, input.tokens)
     const state = await expireStalePendingStorage(input.ctx, input.sessionID)
     if (blockedByState(state)) return

@@ -148,6 +148,7 @@ export async function registerCompressTool(ctx: Plugin.Context): Promise<Compres
             fix: "wait for the current compaction, then call compress again",
           })
         }
+        let queued = false
         try {
           const state = await loadState(ctx.storage, sessionID)
           if (state.pending || state.phase !== undefined) {
@@ -303,6 +304,7 @@ export async function registerCompressTool(ctx: Plugin.Context): Promise<Compres
 
           try {
             await ctx.session.compact({ sessionID }, requestOptions)
+            queued = true
           } catch (error) {
             clearCompactionProgress(sessionID)
             await stateStore(ctx.storage).transact(sessionID, (fresh) => ({
@@ -322,8 +324,9 @@ export async function registerCompressTool(ctx: Plugin.Context): Promise<Compres
             content: `queued compression ${block.id}`,
           }
         } finally {
-          // 成功、校验失败、读上下文失败、compact 抛错都必须释放，否则同一会话后续压缩永久被拒。
-          endCompactionRequest(sessionID)
+          // 校验失败、读上下文失败、compact 抛错时必须立即释放；
+          // compact 已成功入队则保留 requested，直到 compaction 钩子接手或 ended/failed 事件释放。
+          if (!queued) endCompactionRequest(sessionID)
         }
       },
     })

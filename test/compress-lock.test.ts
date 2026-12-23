@@ -5,7 +5,10 @@ import type { Plugin } from "@opencode/plugin"
 import { afterEach, describe, expect, it } from "vitest"
 
 import { maybeAutoCompress } from "../src/compression/auto.ts"
+import { handleCompactionEvent } from "../src/compression/events.ts"
 import {
+  acquireCompactionLock,
+  endCompaction,
   endCompactionRequest,
   tryBeginCompactionRequest,
 } from "../src/compression/inflight.ts"
@@ -375,5 +378,50 @@ describe("手动 compress 并发锁", () => {
     const queued = await tool().execute(summary(), { sessionID: "ses_main_lock" })
     expect(queued.output.status).toBe("queued")
     expect(compacts).toBe(1)
+  })
+
+  it("自动压缩已入队但钩子尚未接手期间，用户再发消息不会重复触发第二次压缩", async () => {
+    const storage = memoryStorage()
+    let compacts = 0
+    const { ctx } = await harness({
+      storage,
+      context: () => Promise.resolve(autoContext(45_000)),
+      compact: () => {
+        compacts += 1
+        // 模拟 OpenCode 异步入队：session.compact 立即返回，但 handleCompaction 还没开始跑。
+        return Promise.resolve()
+      },
+    })
+    const sessionID = "ses_auto_queued_reentry"
+    const input = {
+      ctx,
+      sessionID,
+      messages: autoMessages(),
+      system: [],
+      tools: {},
+      model: { providerID: "fake", id: "model" },
+    }
+
+    // 第一次触发自动压缩入队
+    await maybeAutoCompress(input)
+    expect(compacts).toBe(1)
+
+    // 钩子尚未接手时用户又发了一条消息，再次进入 context 钩子：绝对不能再入队第二次
+    await maybeAutoCompress(input)
+    expect(compacts).toBe(1)
+
+    // 等第一次压缩被钩子接手并正常结束后，才允许后续新的压缩再次入队
+    const token = acquireCompactionLock(sessionID)
+    expect(token).toBeDefined()
+    endCompaction(sessionID, token)
+
+    await maybeAutoCompress(input)
+    expect(compacts).toBe(2)
+
+    // 即使钩子从未运行、宿主直接派发 failed（如 nothing to compact），也必须释放发起权
+    await handleCompactionEvent(ctx, "failed", sessionID, "nothing to compact")
+    await maybeAutoCompress(input)
+    expect(compacts).toBe(3)
+    endCompactionRequest(sessionID)
   })
 })

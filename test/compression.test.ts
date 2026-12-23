@@ -15,6 +15,7 @@ function trackTempDir(dir: string): string {
   return dir
 }
 afterEach(() => {
+  resetInflightRegistryForTest()
   while (trackedTempDirs.length > 0) {
     const dir = trackedTempDirs.pop()
     if (dir !== undefined) rmSync(dir, { recursive: true, force: true })
@@ -33,7 +34,7 @@ function sourceIds(block: Block | undefined): readonly string[] {
 const SETTINGS_KEY = "settings"
 
 import { maybeAutoCompress, maybeAutoCompressStep } from "../src/compression/auto.ts"
-import { acquireCompactionLock, endCompaction } from "../src/compression/inflight.ts"
+import { acquireCompactionLock, endCompaction, resetInflightRegistryForTest } from "../src/compression/inflight.ts"
 import { distillOnce, groupCandidates, pickMergeGroup, planT1Phase } from "../src/compression/distill.ts"
 import { handleCompactionEvent } from "../src/compression/events.ts"
 import { handleCompaction, type CompactionEvent } from "../src/compression/compaction.ts"
