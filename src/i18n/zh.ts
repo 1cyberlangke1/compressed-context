@@ -192,7 +192,7 @@ export const zh: Messages = {
     toolsHeader: "工具",
     sidebarLegend: "🪟窗口 · ⚡阈值 · 🔔提醒 · 📄单条 · 📚总计 · 🧷保留 · 🧮校准",
     dropsLegend: "📜系统 · 🛠️工具 · ⚙️参数 · 💬历史 · 🪟窗口 · ➕追加",
-    footerHint: "↑↓ 移动 · ←→/空格 调整 · Tab 切页 · r 恢复默认 · Esc 关闭",
+    footerHint: "↑↓ 移动/切模型 · ←→/空格 调整 · Tab 切页 · + 加模型 · r 恢复默认 · Esc 关闭",
     footerHintEditing: "Enter 保存 · Esc 取消",
     footerHintPicker: "↑↓ 选择 · Enter 确认 · Esc 返回",
     searchPlaceholder: "搜索…",

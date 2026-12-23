@@ -65,6 +65,8 @@ export function SettingsPanel(props: SettingsPanelProps) {
   const theme = props.context.theme
   const [tabId, setTabId] = createSignal<string>(props.tabs()[0]?.id ?? "")
   const [cursorByTab, setCursorByTab] = createSignal<Readonly<Record<string, number>>>({})
+  const [focusZone, setFocusZone] = createSignal<"rows" | "scopes">("rows")
+  const [scopeCursor, setScopeCursor] = createSignal<number>(0)
   const [editing, setEditing] = createSignal<InlineEditState | undefined>(undefined)
   const [editText, setEditText] = createSignal<string>("")
   const [editError, setEditError] = createSignal<string | undefined>(undefined)
@@ -134,7 +136,60 @@ export function SettingsPanel(props: SettingsPanelProps) {
     setCursorByTab((prev) => ({ ...prev, [tab.id]: index }))
   }
 
+  const scopeItemCount = createMemo<number>(() => {
+    const count = props.scopes?.().length ?? 0
+    if (count === 0) return 0
+    return count + (props.onAddScope !== undefined ? 1 : 0)
+  })
+
+  const enterScopeBar = (): void => {
+    const list = props.scopes?.() ?? []
+    if (list.length === 0) return
+    const activeIdx = list.findIndex((item) => item.active)
+    setScopeCursor(activeIdx >= 0 ? activeIdx : 0)
+    setFocusZone("scopes")
+  }
+
+  const moveScopeCursor = (delta: -1 | 1): void => {
+    const total = scopeItemCount()
+    if (total <= 0) return
+    const nextIdx = (scopeCursor() + delta + total) % total
+    setScopeCursor(nextIdx)
+    const chip = props.scopes?.()[nextIdx]
+    if (chip !== undefined) {
+      dismissTransient()
+      void props.onSelectScope?.(chip.id)
+    }
+  }
+
+  const activateScopeItem = (): void => {
+    const list = props.scopes?.() ?? []
+    const idx = scopeCursor()
+    if (idx === list.length && props.onAddScope !== undefined) {
+      const add = props.onAddScope
+      deferSubDialog(() => add())
+      return
+    }
+    const chip = list[idx]
+    if (chip !== undefined) {
+      dismissTransient()
+      void props.onSelectScope?.(chip.id)
+    }
+    setFocusZone("rows")
+  }
+
   const moveCursor = (delta: -1 | 1): void => {
+    if (focusZone() === "scopes") {
+      if (delta > 0) setFocusZone("rows")
+      return
+    }
+    if (delta < 0 && scopeItemCount() > 0) {
+      const firstFocusable = rows().findIndex(isFocusableRow)
+      if (firstFocusable >= 0 && focusedIndex() <= firstFocusable) {
+        enterScopeBar()
+        return
+      }
+    }
     const next = nextFocusableIndex(rows(), focusedIndex(), delta)
     if (next >= 0) setCursor(next)
   }
@@ -250,6 +305,24 @@ export function SettingsPanel(props: SettingsPanelProps) {
     if (row !== undefined) fn(row)
   }
 
+  const handleHorizontal = (delta: -1 | 1): void => {
+    if (focusZone() === "scopes") {
+      moveScopeCursor(delta)
+      return
+    }
+    const row = focusedRow()
+    if (row !== undefined) adjustRow(row, delta)
+  }
+
+  const handleActivate = (): void => {
+    if (focusZone() === "scopes") {
+      activateScopeItem()
+      return
+    }
+    const row = focusedRow()
+    if (row !== undefined) activateRow(row)
+  }
+
   props.context.keymap.layer(() => {
     const km = resolveMessages(props.locale?.()).settings.keymap
     return {
@@ -262,17 +335,18 @@ export function SettingsPanel(props: SettingsPanelProps) {
         ["k", () => { moveCursor(-1) }, { title: km.up }],
         ["down", () => { moveCursor(1) }, { title: km.down }],
         ["j", () => { moveCursor(1) }, { title: km.down }],
-        ["left", withFocused((row) => { adjustRow(row, -1) }), { title: km.adjustDown }],
-        ["h", withFocused((row) => { adjustRow(row, -1) }), { title: km.adjustDown }],
-        ["right", withFocused((row) => { adjustRow(row, 1) }), { title: km.adjustUp }],
-        ["l", withFocused((row) => { adjustRow(row, 1) }), { title: km.adjustUp }],
-        ["space", withFocused(activateRow), { title: km.toggle }],
-        ["enter", withFocused(activateRow), { title: km.activate }],
-        ["r", withFocused((row) => { if (row.kind !== "header" && row.kind !== "note") void row.onReset?.() }), { title: km.reset }],
-        ["tab", () => { switchTab(1) }, { title: km.nextTab }],
-        ["shift+tab", () => { switchTab(-1) }, { title: km.prevTab }],
+        ["left", () => { handleHorizontal(-1) }, { title: km.adjustDown }],
+        ["h", () => { handleHorizontal(-1) }, { title: km.adjustDown }],
+        ["right", () => { handleHorizontal(1) }, { title: km.adjustUp }],
+        ["l", () => { handleHorizontal(1) }, { title: km.adjustUp }],
+        ["space", handleActivate, { title: km.toggle }],
+        ["enter", handleActivate, { title: km.activate }],
+        ["r", withFocused((row) => { if (focusZone() === "rows" && row.kind !== "header" && row.kind !== "note") void row.onReset?.() }), { title: km.reset }],
+        ["tab", () => { setFocusZone("rows"); switchTab(1) }, { title: km.nextTab }],
+        ["shift+tab", () => { setFocusZone("rows"); switchTab(-1) }, { title: km.prevTab }],
         ["[", () => { void props.onCycleScope?.(-1) }, { title: km.prevScope }],
         ["]", () => { void props.onCycleScope?.(1) }, { title: km.nextScope }],
+        ["+", () => { const add = props.onAddScope; if (add !== undefined) deferSubDialog(() => add()) }, { title: km.nextScope }],
         ["u", () => { const b = props.updateBadge?.(); if (b !== undefined) deferSubDialog(() => b.onTrigger()) }, { title: km.update }],
         ["escape", () => { props.context.ui.dialog.clear() }, { title: km.close }],
       ],
@@ -375,8 +449,10 @@ export function SettingsPanel(props: SettingsPanelProps) {
         <SettingsScopeBar
           theme={theme}
           scopes={props.scopes?.() ?? []}
+          focusedIndex={() => (focusZone() === "scopes" ? scopeCursor() : undefined)}
           onSelectScope={(id) => {
             dismissTransient()
+            setFocusZone("rows")
             void props.onSelectScope?.(id)
           }}
           onAddScope={props.onAddScope}
@@ -415,10 +491,10 @@ export function SettingsPanel(props: SettingsPanelProps) {
           <SettingsRowList
             theme={theme}
             rows={rows()}
-            focusedIndex={focusedIndex}
+            focusedIndex={() => (focusZone() === "scopes" ? -1 : focusedIndex())}
             listWidth={listWidth}
             onRef={(el) => { listBox = el }}
-            onActivateRow={(index, row) => { setCursor(index); activateRow(row) }}
+            onActivateRow={(index, row) => { setFocusZone("rows"); setCursor(index); activateRow(row) }}
             onStartInlineEdit={startInlineEdit}
           />
         </box>

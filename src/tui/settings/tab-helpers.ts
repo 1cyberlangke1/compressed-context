@@ -122,14 +122,27 @@ export function createTabBuilders(input: BuildTabsInput) {
   const { settings, copy, scope, windowTokens, updateSettings } = input
   const isModelScope = scope !== GLOBAL_SCOPE
   const scoped = isModelScope ? resolveScoped(settings, scope) : undefined
-  const override: ModelOverride =
-    isModelScope && Object.hasOwn(settings.models, scope) ? (settings.models[scope] ?? {}) : {}
+  // 先读取 `settings.models[scope]` 建立 SolidJS `createStore` 响应式订阅，
+  // 再用 `Object.hasOwn` 排除原型链继承键，兼顾首次写入刷新与原型安全。
+  const isSafeScopeKey = scope !== "__proto__" && scope !== "constructor" && scope !== "prototype"
+  const rawOverrideCandidate =
+    isModelScope && isSafeScopeKey ? settings.models[scope] : undefined
+  const rawOverride: ModelOverride | undefined =
+    isModelScope && isSafeScopeKey && Object.hasOwn(settings.models, scope)
+      ? rawOverrideCandidate
+      : undefined
   const activeWindow =
     scoped !== undefined ? effectiveWindow(scoped, windowTokens) : windowTokens
 
+  const readOwnOverrideField = (field: ModelOverrideField): number | "auto" | undefined => {
+    if (rawOverride === undefined) return undefined
+    const value = rawOverride[field]
+    return Object.hasOwn(rawOverride, field) ? value : undefined
+  }
+
   const badgeOf = (field: ModelOverrideField): OverrideBadge | undefined => {
     if (!isModelScope) return undefined
-    return Object.hasOwn(override, field) && override[field] !== undefined ? "overridden" : "inherited"
+    return readOwnOverrideField(field) !== undefined ? "overridden" : "inherited"
   }
 
   const writeOverride = async (
@@ -146,7 +159,7 @@ export function createTabBuilders(input: BuildTabsInput) {
   }
 
   const resetOverride = (field: ModelOverrideField): (() => Promise<void>) | undefined => {
-    if (!isModelScope || !Object.hasOwn(override, field) || override[field] === undefined) return undefined
+    if (!isModelScope || readOwnOverrideField(field) === undefined) return undefined
     return async () => {
       await updateSettings((draft) => {
         const existing = Object.hasOwn(draft.models, scope) ? draft.models[scope] : undefined

@@ -25,6 +25,25 @@ import type {
   SummaryLanguage,
 } from "./settings-types.ts"
 
+const UNSAFE_MODEL_KEYS = new Set(["__proto__", "constructor", "prototype"])
+
+/**
+ * 输入：模型覆盖字典（可能是 SolidJS Store Proxy）+ 键。
+ * 输出：对应覆盖对象；原型链继承键或不存在时返回 undefined。
+ * 预期：先走属性读取 `models[key]` 触发 SolidJS `createStore` 对尚未存在键的响应式订阅，
+ *       再用 `Object.hasOwn` 过滤原型链继承属性。
+ */
+function readModelOverride(
+  models: Record<string, ModelOverride> | undefined,
+  key: string | undefined,
+): ModelOverride | undefined {
+  if (models === undefined || key === undefined || key.length === 0 || UNSAFE_MODEL_KEYS.has(key)) {
+    return undefined
+  }
+  const value = models[key]
+  return Object.hasOwn(models, key) ? value : undefined
+}
+
 /**
  * 输入：设置 + 当前模型（可为空）。
  * 输出：该模型实际使用的压缩设置；窗口一定存在（覆盖值或 "auto"）。
@@ -36,15 +55,9 @@ export function resolveForModel(
   model: ModelIdentity | undefined,
 ): ScopedSettings {
   const { models, ...base } = settings
-  const named =
-    model === undefined || models === undefined || !Object.hasOwn(models, model.id)
-      ? undefined
-      : models[model.id]
+  const named = readModelOverride(models, model?.id)
   const exactKey = model === undefined ? undefined : `${model.providerID}/${model.id}`
-  const exact =
-    exactKey === undefined || models === undefined || !Object.hasOwn(models, exactKey)
-      ? undefined
-      : models[exactKey]
+  const exact = readModelOverride(models, exactKey)
   return {
     ...base,
     ...named,

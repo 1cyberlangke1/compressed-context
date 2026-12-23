@@ -2,10 +2,12 @@ import { testRender } from "@opentui/solid"
 import { describe, expect, test } from "bun:test"
 import type { Context } from "@opencode/plugin/tui/context"
 import { createSignal, type JSX } from "solid-js"
+import { createStore, reconcile } from "solid-js/store"
 
 import { resolveMessages } from "../src/i18n/index.ts"
 import { DEFAULT_SETTINGS, type Settings } from "../src/shared/settings.ts"
 import { PLUGIN_VERSION } from "../src/shared/version.ts"
+import { applySettingsMutation } from "../src/tui/settings-draft.ts"
 import { displayWidth } from "../src/tui/settings/ui-kit.tsx"
 import { SettingsCommand } from "../src/tui/settings.tsx"
 
@@ -407,6 +409,134 @@ describe("SettingsCommand 单窗设置面板", () => {
       } finally {
         app.renderer.destroy()
       }
+    }
+  })
+
+  test("真实 createStore + reconcile 下修改当前模型上下文上限，弹窗立即刷新无需切出再切回", async () => {
+    const copy = resolveMessages("zh")
+    const captured: Captured = { layers: [], shows: 0, sets: [], clears: 0, selects: 0 }
+    const context = fakeContext(captured, 96, 32)
+    ;(context.data.location.model as { list: () => unknown[] }).list = () => [
+      {
+        providerID: "magpie",
+        modelID: "workbuddy-ai/deepseek-v4.1-flash",
+        name: "DeepSeek V4.1 Flash",
+        limit: { context: 1_000_000 },
+      },
+    ]
+    ;(context.ui.model as { current: () => unknown }).current = () => ({
+      providerID: "magpie",
+      modelID: "workbuddy-ai/deepseek-v4.1-flash",
+    })
+    const [settings, setSettings] = createStore<Settings>({
+      ...DEFAULT_SETTINGS,
+      locale: "zh",
+    })
+    const updateSettings = async (mutation: (draft: Settings) => void): Promise<void> => {
+      const next = applySettingsMutation(settings, mutation)
+      setSettings(reconcile(next))
+    }
+    const [opened, setOpened] = createSignal<(() => JSX.Element) | undefined>(undefined)
+    const origShow = context.ui.dialog.show
+    context.ui.dialog.show = (view: () => JSX.Element) => {
+      origShow(view)
+      setOpened(() => view)
+    }
+
+    const app = await testRender(
+      () => (
+        <>
+          <SettingsCommand context={context} settings={settings} updateSettings={updateSettings} />
+          {opened()?.()}
+        </>
+      ),
+      { width: 96, height: 32 },
+    )
+    app.renderer.start()
+    try {
+      await app.waitFor(() => captured.run !== undefined)
+      captured.run?.()
+      await app.waitFor(() => captured.shows >= 1)
+      await app.waitForFrame((v) => v.includes(copy.settings.scopeGlobal))
+
+      // 切到当前模型作用域（此时 settings.models 里还没有该键）
+      expect(press(captured, "]")).toBe(true)
+      const before = await app.waitForFrame(
+        (v) => v.includes(copy.settings.limit) && v.includes(copy.settings.limitAuto),
+      )
+      expect(before).toContain(copy.settings.limitAuto)
+
+      // 原地按 → 调整上下文上限，弹窗自身应立即刷新为 64k，不需切换作用域再切回
+      expect(press(captured, "right")).toBe(true)
+      const after = await app.waitForFrame((v) => v.includes("64k") && v.includes("*"), {
+        timeoutMs: 1_000,
+      })
+      expect(after).toContain("64k")
+      expect(after).not.toContain(copy.settings.limitAuto)
+    } finally {
+      app.renderer.destroy()
+    }
+  })
+
+  test("纯键盘导航顶部模型作用域栏：首行按 ↑ 进入顶部栏，←/→ 切换模型，Enter 触发 + 选模型", async () => {
+    const copy = resolveMessages("zh")
+    const captured: Captured = { layers: [], shows: 0, sets: [], clears: 0, selects: 0 }
+    const context = fakeContext(captured, 96, 32)
+    ;(context.data.location.model as { list: () => unknown[] }).list = () => [
+      {
+        providerID: "magpie",
+        modelID: "workbuddy-ai/deepseek-v4.1-flash",
+        name: "DeepSeek V4.1 Flash",
+        limit: { context: 1_000_000 },
+      },
+    ]
+    ;(context.ui.model as { current: () => unknown }).current = () => ({
+      providerID: "magpie",
+      modelID: "workbuddy-ai/deepseek-v4.1-flash",
+    })
+    const [settings, setSettings] = createStore<Settings>({
+      ...DEFAULT_SETTINGS,
+      locale: "zh",
+    })
+    const updateSettings = async (mutation: (draft: Settings) => void): Promise<void> => {
+      const next = applySettingsMutation(settings, mutation)
+      setSettings(reconcile(next))
+    }
+    const [opened, setOpened] = createSignal<(() => JSX.Element) | undefined>(undefined)
+    const origShow = context.ui.dialog.show
+    context.ui.dialog.show = (view: () => JSX.Element) => {
+      origShow(view)
+      setOpened(() => view)
+    }
+
+    const app = await testRender(
+      () => (
+        <>
+          <SettingsCommand context={context} settings={settings} updateSettings={updateSettings} />
+          {opened()?.()}
+        </>
+      ),
+      { width: 96, height: 32 },
+    )
+    app.renderer.start()
+    try {
+      await app.waitFor(() => captured.run !== undefined)
+      captured.run?.()
+      await app.waitFor(() => captured.shows >= 1)
+      await app.waitForFrame((v) => v.includes(copy.settings.scopeGlobal))
+
+      // 首行按 ↑ 进入顶部模型作用域栏，按 → 切换到当前模型
+      expect(press(captured, "up")).toBe(true)
+      expect(press(captured, "right")).toBe(true)
+      await app.waitForFrame((v) => v.includes(copy.settings.limit), { timeoutMs: 1_000 })
+
+      // 再按 → 聚焦到 + 按钮，按 Enter 打开模型选择器
+      const showsBefore = captured.shows
+      expect(press(captured, "right")).toBe(true)
+      expect(press(captured, "enter")).toBe(true)
+      await app.waitFor(() => captured.shows === showsBefore + 1)
+    } finally {
+      app.renderer.destroy()
     }
   })
 

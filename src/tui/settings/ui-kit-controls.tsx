@@ -42,40 +42,75 @@ export function treePrefix(row: SettingsRow): string {
 export function SettingsScopeBar(props: {
   readonly theme: Context["theme"]
   readonly scopes: readonly ScopeChip[]
+  readonly focusedIndex?: () => number | undefined
   readonly onSelectScope?: ((scopeId: string) => void | Promise<void>) | undefined
   readonly onAddScope?: (() => void | Promise<void>) | undefined
   readonly deferSubDialog: (task: () => void | Promise<void>) => void
 }) {
   const [hoveredScopeId, setHoveredScopeId] = createSignal<string | undefined>(undefined)
+  const addFocused = () => props.focusedIndex?.() === props.scopes.length
   return (
     <box flexDirection="row" flexWrap="wrap" gap={1} width="100%">
       <For each={props.scopes}>
-        {(scope) => {
+        {(scope, idx) => {
           const hovered = () => hoveredScopeId() === scope.id
+          const focused = () => props.focusedIndex?.() === idx()
           const fg = () =>
-            scope.active ? props.theme.text.base : hovered() ? props.theme.text.feedback.info.base : props.theme.text.muted
+            focused()
+              ? props.theme.text.feedback.success.base
+              : scope.active
+                ? props.theme.text.base
+                : hovered()
+                  ? props.theme.text.feedback.info.base
+                  : props.theme.text.muted
+          const labelText = () => (focused() ? `▸ ${scope.label}` : scope.label)
           return (
             <box
-              backgroundColor={scope.active || hovered() ? props.theme.background.raised.high : props.theme.background.base}
+              backgroundColor={
+                focused() || scope.active || hovered()
+                  ? props.theme.background.raised.high
+                  : props.theme.background.base
+              }
               paddingLeft={1}
               paddingRight={1}
               {...hoverProps(hoveredScopeId, setHoveredScopeId, scope.id)}
               onMouseUp={() => { void props.onSelectScope?.(scope.id) }}
             >
-              <StaticText fg={fg()}>{scope.active ? <b>{scope.label}</b> : scope.label}</StaticText>
+              <StaticText fg={fg()}>{scope.active || focused() ? <b>{labelText()}</b> : labelText()}</StaticText>
             </box>
           )
         }}
       </For>
       <Show when={props.onAddScope !== undefined}>
-        <HoverButton
-          theme={props.theme}
-          label="+"
-          onPress={() => {
-            const add = props.onAddScope
-            if (add !== undefined) props.deferSubDialog(() => add())
-          }}
-        />
+        <Show
+          when={addFocused()}
+          fallback={
+            <HoverButton
+              theme={props.theme}
+              label="+"
+              onPress={() => {
+                const add = props.onAddScope
+                if (add !== undefined) props.deferSubDialog(() => add())
+              }}
+            />
+          }
+        >
+          <box
+            flexShrink={0}
+            paddingLeft={1}
+            paddingRight={1}
+            backgroundColor={props.theme.background.raised.high}
+            onMouseUp={(event) => {
+              event.stopPropagation()
+              const add = props.onAddScope
+              if (add !== undefined) props.deferSubDialog(() => add())
+            }}
+          >
+            <StaticText fg={props.theme.text.feedback.success.base}>
+              <b>{"▸ +"}</b>
+            </StaticText>
+          </box>
+        </Show>
       </Show>
     </box>
   )
