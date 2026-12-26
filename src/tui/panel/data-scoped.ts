@@ -184,7 +184,7 @@ export function usePanelData(input: {
     if (isDisposed() || !needCache) return
     const seq = ++cacheSeq
     const got = await loadCached(historyCache, () =>
-      rpc().cacheHistoryGet({ sessionID: key }, rpcLocation(input.context)),
+      rpc().cacheHistoryGet({ sessionID: key }, rpcLocation(input.context, key)),
     )
     if (isDisposed() || seq !== cacheSeq || got === undefined) return
     setCache(got.samples)
@@ -212,7 +212,7 @@ export function usePanelData(input: {
   const loadDropBodies = async (messageID: string): Promise<CacheDropBodies | undefined> => {
     if (isDisposed()) return undefined
     try {
-      return await rpc().cacheDropBodiesGet({ sessionID: key, messageID }, rpcLocation(input.context))
+      return await rpc().cacheDropBodiesGet({ sessionID: key, messageID }, rpcLocation(input.context, key))
     } catch {
       return undefined
     }
@@ -224,7 +224,7 @@ export function usePanelData(input: {
     const seq = ++blocksSeq
     invalidate(blocksCache, key)
     const next = await loadCached(blocksCache, async () =>
-      (await rpc().blocksGet({ sessionID: key }, rpcLocation(input.context))).blocks,
+      (await rpc().blocksGet({ sessionID: key }, rpcLocation(input.context, key))).blocks,
     )
     if (!isDisposed() && seq === blocksSeq && next !== undefined) setBlocks(next)
   }
@@ -234,7 +234,7 @@ export function usePanelData(input: {
     if (isDisposed() || !needStats) return
     const seq = ++statsSeq
     const got = await loadCached(statsCache, async () =>
-      (await rpc().statsGet({ sessionID: key }, rpcLocation(input.context))).stats,
+      (await rpc().statsGet({ sessionID: key }, rpcLocation(input.context, key))).stats,
     )
     if (isDisposed() || seq !== statsSeq) return
     if (got !== undefined) {

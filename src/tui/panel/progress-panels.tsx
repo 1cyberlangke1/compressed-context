@@ -125,6 +125,7 @@ function useRainbowPhase(visible: () => boolean): () => number {
 function useLiveProgress<T extends { readonly active: boolean }>(params: {
   readonly context: Context
   readonly disabled: boolean
+  readonly sessionID?: () => string
   readonly load: (rpc: ReturnType<typeof contextRpc>, loc: ReturnType<typeof rpcLocation>) => Promise<{ readonly progress?: T | undefined }>
   readonly subscribe: (rpc: ReturnType<typeof contextRpc>, onData: (data: T) => void) => () => void
   readonly onActive?: (data: T) => void
@@ -139,7 +140,7 @@ function useLiveProgress<T extends { readonly active: boolean }>(params: {
     setLive(undefined)
     params.onInactive?.()
     const rpc = contextRpc(params.context.client)
-    const loc = rpcLocation(params.context)
+    const loc = rpcLocation(params.context, params.sessionID?.())
     let cancelled = false
     let eventReceived = false
 
@@ -249,6 +250,7 @@ export function CompactionProgressPanel(props: {
   const [liveProgress, setLiveProgress] = useLiveProgress<CompactionProgressPayload>({
     context: props.context,
     disabled: props.overrideProgress !== undefined,
+    sessionID: () => props.sessionID,
     deps: () => props.sessionID,
     load: (rpc, loc) => rpc.compactionProgressGet({ sessionID: props.sessionID }, loc),
     subscribe: (rpc, onData) =>
@@ -389,7 +391,7 @@ export function GroupedProgressPanel(props: {
     // 同步读取 sessionID 让 SolidJS 追踪会话切换并重新拉取该会话的分组进度。
     const currentSessionID = props.sessionID
     const rpc = contextRpc(props.context.client)
-    const loc = rpcLocation(props.context)
+    const loc = rpcLocation(props.context, currentSessionID)
     let cancelled = false
 
     const latestOrder = new Map<string, { readonly seq: number; readonly updatedAt: number; readonly active: boolean }>()

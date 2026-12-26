@@ -2,6 +2,7 @@ import type { Context } from "@opencode/plugin/tui/context"
 import { basename, join } from "node:path"
 
 import { CONFIG_FILE, fallbackConfigFiles, globalConfigDirectory } from "../shared/config-paths.ts"
+import { rpcLocation } from "../shared/rpc.ts"
 
 /**
  * 输入：TUI 上下文。
@@ -12,9 +13,7 @@ import { CONFIG_FILE, fallbackConfigFiles, globalConfigDirectory } from "../shar
 export async function configFileLayers(context: Context): Promise<string[]> {
   const directory = context.location?.directory
   try {
-    const entries = await context.client.config.get(
-      directory === undefined ? undefined : { location: { directory } },
-    )
+    const entries = await context.client.config.get(rpcLocation(context))
     const project = entries
       .filter((entry) => entry.type === "directory")
       .map((entry) => entry.path)

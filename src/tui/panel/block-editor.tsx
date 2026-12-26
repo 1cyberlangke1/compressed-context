@@ -82,7 +82,7 @@ export function BlockEditorDialog(props: {
           text,
           mode: mode(),
         },
-        rpcLocation(props.context),
+        rpcLocation(props.context, props.sessionID),
       )
       if (disposed) return
       if (!result.ok) {

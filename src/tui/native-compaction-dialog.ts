@@ -34,9 +34,7 @@ function displayPath(path: string): string {
  * 预期：按配置条目顺序取最后一个显式 auto；没有任何配置时按默认开启处理。
  */
 export async function detectNativeCompaction(context: Context): Promise<NativeCompactionState> {
-  const entries = await context.client.config.get(
-    context.location === undefined ? undefined : { location: { directory: context.location.directory } },
-  )
+  const entries = await context.client.config.get(rpcLocation(context))
   let auto: boolean | undefined
   let target: string | undefined
   let lastPath: string | undefined

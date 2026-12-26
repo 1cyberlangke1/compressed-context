@@ -70,7 +70,7 @@ export function SettingsCommand(props: {
     try {
       const got = await contextRpc(props.context.client).settingsGet(
         sessionID === undefined ? {} : { sessionID },
-        rpcLocation(props.context),
+        rpcLocation(props.context, sessionID),
       )
       if (isDisposed() || seq !== fetchSeq) return
       if (typeof got.resolvedWindow === "number" && Number.isFinite(got.resolvedWindow) && got.resolvedWindow > 0) {

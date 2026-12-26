@@ -250,8 +250,13 @@ export interface ContextSettingsResult extends Settings {
   readonly resolvedWindow?: number
 }
 
+interface RpcLocationRef {
+  readonly directory: string
+  readonly workspaceID?: string
+}
+
 interface RpcCallOptions {
-  readonly location?: { readonly directory: string }
+  readonly location?: RpcLocationRef
 }
 interface OkResult {
   readonly ok: boolean
@@ -335,11 +340,45 @@ export function contextRpc(client: {
   return client.rpc(ContextRpc) as ContextRpcClient
 }
 
-/** 输入：TUI 上下文；输出：RPC 路由选项。预期：带 location 让请求打到会话所属实例。 */
-export function rpcLocation(context: {
-  readonly location?: { readonly directory: string } | undefined
-}): {
-  readonly location?: { readonly directory: string }
-} | undefined {
-  return context.location === undefined ? undefined : { location: { directory: context.location.directory } }
+interface RpcLocationContextLike {
+  readonly location?: { readonly directory?: string; readonly workspaceID?: string } | undefined
+  readonly data?: {
+    readonly session?: {
+      readonly get?: (sessionID: string) =>
+        | { readonly location?: { readonly directory?: string; readonly workspaceID?: string } | undefined }
+        | undefined
+    }
+  }
+}
+
+function toRpcLocation(
+  raw: { readonly directory?: string; readonly workspaceID?: string } | undefined,
+): RpcLocationRef | undefined {
+  if (raw === undefined || typeof raw.directory !== "string" || raw.directory.length === 0) return undefined
+  return typeof raw.workspaceID === "string" && raw.workspaceID.length > 0
+    ? { directory: raw.directory, workspaceID: raw.workspaceID }
+    : { directory: raw.directory }
+}
+
+/**
+ * 输入：TUI 上下文 + 可选目标会话 ID。
+ * 输出：RPC 路由选项。
+ * 预期：指定 sessionID 时优先取该会话自己的 location（含 workspaceID），
+ *       避免跨目录打开会话（如 `opencode -s <id>`）或切会话时误打到窗口初始目录实例；
+ *       未知或未指定时回退到 `context.location`（同样保留 workspaceID）。
+ */
+export function rpcLocation(
+  context: RpcLocationContextLike,
+  sessionID?: string,
+): RpcCallOptions | undefined {
+  if (sessionID !== undefined && sessionID.length > 0) {
+    try {
+      const sessionLoc = toRpcLocation(context.data?.session?.get?.(sessionID)?.location)
+      if (sessionLoc !== undefined) return { location: sessionLoc }
+    } catch {
+      // 测试替身或未初始化数据层可能缺少 data.session.get；安全回退到 context.location。
+    }
+  }
+  const fallback = toRpcLocation(context.location)
+  return fallback === undefined ? undefined : { location: fallback }
 }
