@@ -44,7 +44,8 @@ function normalizeKey(key: string): string {
 function classifyInto(record: Record<string, unknown>, acc: UsageAcc): void {
   let totalInput: number | undefined
   let plainInput: number | undefined
-  let output = 0
+  let baseOutput = 0
+  let thoughtOutput = 0
   let read = 0
   let write = 0
   let hasCacheHint = false
@@ -55,6 +56,11 @@ function classifyInto(record: Record<string, unknown>, acc: UsageAcc): void {
     const name = normalizeKey(key)
     if (name.includes("cached") || name.includes("cacheread") || name.includes("cachehit")) {
       read = Math.max(read, value)
+      hasCacheHint = true
+      continue
+    }
+    if (name.includes("cachemiss")) {
+      plainInput = Math.max(plainInput ?? 0, value)
       hasCacheHint = true
       continue
     }
@@ -72,15 +78,20 @@ function classifyInto(record: Record<string, unknown>, acc: UsageAcc): void {
       plainInput = Math.max(plainInput ?? 0, value)
       continue
     }
+    if (name.includes("maxoutput") || name.includes("limit")) continue
+    if (name.includes("thought")) {
+      thoughtOutput = Math.max(thoughtOutput, value)
+      continue
+    }
     if (
       name.includes("completion") ||
       name.includes("outputtokens") ||
-      name.includes("candidates") ||
-      name.includes("thought")
+      name.includes("candidates")
     ) {
-      output += value
+      baseOutput = Math.max(baseOutput, value)
     }
   }
+  const output = baseOutput + thoughtOutput
 
   // 同一对象同时有 input_tokens 与缓存字段：input_tokens 是非缓存输入。
   if (plainInput !== undefined && hasCacheHint) {

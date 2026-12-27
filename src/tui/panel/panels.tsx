@@ -94,7 +94,8 @@ export function Panel(props: {
     if (state.compactedAfter) return undefined
     const tokens = state.message?.tokens
     if (tokens === undefined) return undefined
-    const used = tokens.input + tokens.cache.read + tokens.cache.write
+    const cache = tokens.cache as { readonly read?: number; readonly write?: number } | undefined
+    const used = tokens.input + (cache?.read ?? 0) + (cache?.write ?? 0)
     return Number.isFinite(used) && used > 0 ? used : undefined
   })
 

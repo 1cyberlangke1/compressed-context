@@ -403,7 +403,8 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
           planT1Phase(summary, activeAfter, limits.budgetTokens) !== undefined
             ? (2 as const)
             : undefined
-        await save(chain, wantRetryPhase, partialError, "increment")
+        const aborted = compactionSignal?.aborted === true || /interrupted|aborted|cancelled/i.test(partialError)
+        await save(chain, wantRetryPhase, aborted ? undefined : partialError, aborted ? 0 : "increment")
         event.result = {
           summary,
           metadata: {
@@ -422,7 +423,10 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
       // 空链（无 blocks 且无 pending）不得持久化 phase: 2。
       const rollbackChain: CompactionChain = { ...chain, blocks: state.blocks }
       const failPhase = rollbackChain.blocks.length === 0 && rollbackChain.pending === undefined ? undefined : (2 as const)
-      await save(rollbackChain, failPhase, partialError, "increment")
+      const aborted = compactionSignal?.aborted === true || /interrupted|aborted|cancelled/i.test(partialError)
+      if (!aborted) {
+        await save(rollbackChain, failPhase, partialError, "increment")
+      }
       stateFlags.failureRecorded = true
       markCompactionFailureRecorded(event.sessionID)
       throw new Error(partialError)
@@ -448,8 +452,13 @@ export async function handleCompaction(ctx: Plugin.Context, event: CompactionEve
       },
     }
   } catch (error) {
-    if (!stateFlags.failureRecorded) {
+    const aborted =
+      compactionSignal?.aborted === true ||
+      /interrupted|aborted|cancelled/i.test(error instanceof Error ? error.message : String(error))
+    if (!stateFlags.failureRecorded && !aborted) {
       await recordCompactionFailure(ctx.storage, event.sessionID, lockToken, error)
+      markCompactionFailureRecorded(event.sessionID)
+    } else if (aborted) {
       markCompactionFailureRecorded(event.sessionID)
     }
     throw error

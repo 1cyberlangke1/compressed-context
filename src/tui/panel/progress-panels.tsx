@@ -402,6 +402,7 @@ export function GroupedProgressPanel(props: {
       for (const entry of kept) {
         if (entry.sessionID === undefined && entry.active) {
           lastReceivedAt.set(entry.id, switchedAt)
+          latestOrder.set(entry.id, { seq: entry.seq ?? 0, updatedAt: entry.updatedAt, active: entry.active })
         }
       }
       return kept

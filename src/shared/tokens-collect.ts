@@ -89,15 +89,27 @@ const toolDefCache = new WeakMap<object, { readonly name: string; readonly descr
 const toolInputCache = new WeakMap<object, { readonly name: string | undefined; readonly input: unknown; readonly contribution: TextContribution }>()
 const toolResultPrimitiveCache = new WeakMap<object, { readonly result: string | number | boolean | null | undefined; readonly contribution: TextContribution }>()
 
+function isPrimitive(value: unknown): boolean {
+  return value === null || typeof value !== "object"
+}
+
 function cachedToolDefContribution(
   definition: ToolDefinitionLike,
   name: string,
 ): TextContribution {
   const hit = toolDefCache.get(definition)
-  if (hit?.name === name && hit.description === definition.description && hit.input === definition.input) {
+  if (
+    hit?.name === name &&
+    hit.description === definition.description &&
+    isPrimitive(definition.input) &&
+    hit.input === definition.input
+  ) {
     return hit.contribution
   }
   const text = `${name}${definition.description ?? ""}${stringify(definition.input)}`
+  if (hit?.contribution.text === text) {
+    return hit.contribution
+  }
   const contribution: TextContribution = { text, counts: bucketize(text), bytes: utf8ByteLength(text) }
   toolDefCache.set(definition, { name, description: definition.description, input: definition.input, contribution })
   return contribution
@@ -106,10 +118,13 @@ function cachedToolDefContribution(
 function cachedToolInputContribution(part: ContentPartLike): TextContribution {
   const rawInput = toolInput(part)
   const hit = toolInputCache.get(part)
-  if (hit && hit.name === part.name && hit.input === rawInput) {
+  if (hit && hit.name === part.name && isPrimitive(rawInput) && hit.input === rawInput) {
     return hit.contribution
   }
   const text = `${part.name ?? ""}${stringify(rawInput)}`
+  if (hit?.contribution.text === text) {
+    return hit.contribution
+  }
   const contribution: TextContribution = { text, counts: bucketize(text), bytes: utf8ByteLength(text) }
   toolInputCache.set(part, { name: part.name, input: rawInput, contribution })
   return contribution
@@ -157,6 +172,11 @@ function collectToolResultItem(item: unknown, acc: Acc): void {
         | {
             readonly mediaType?: string
             readonly durationSeconds?: number
+            readonly info?: {
+              readonly width?: number
+              readonly height?: number
+              readonly durationSeconds?: number
+            }
             readonly source?: { readonly data?: string | Uint8Array; readonly mediaType?: string }
           }
         | undefined
@@ -175,7 +195,9 @@ function collectToolResultItem(item: unknown, acc: Acc): void {
         attachmentTokens({
           mime: typed.media?.mediaType ?? typed.media?.source?.mediaType,
           data: typed.media?.source?.data,
-          durationSeconds: typed.media?.durationSeconds,
+          width: typed.media?.info?.width,
+          height: typed.media?.info?.height,
+          durationSeconds: typed.media?.info?.durationSeconds ?? typed.media?.durationSeconds,
         }),
       )
       return

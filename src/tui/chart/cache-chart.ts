@@ -90,7 +90,7 @@ export function xAxisLabels(count: number, width: number): string {
     const label = (index + 1).toString()
     const position =
       total === 1 ? Math.floor((columns - 1) / 2) : Math.round((index * (columns - 1)) / (total - 1))
-    const start = Math.min(columns - label.length, Math.max(0, position - Math.floor(label.length / 2)))
+    const start = Math.max(0, Math.min(columns - label.length, position - Math.floor(label.length / 2)))
     for (let offset = 0; offset < label.length; offset += 1) {
       const target = start + offset
       if (target >= 0 && target < columns) chars[target] = label.charAt(offset)

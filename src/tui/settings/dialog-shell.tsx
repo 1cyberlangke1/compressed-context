@@ -96,6 +96,7 @@ export function runUnifiedDialog<T>(
     readonly km: ReturnType<typeof resolveMessages>["dialog"]["keymap"]
   }) => JSX.Element,
   locale?: string,
+  dismissValue: T = undefined as T,
 ): Promise<T> {
   return new Promise((resolve) => {
     const [settled, setSettled] = createSignal(false)
@@ -114,7 +115,7 @@ export function runUnifiedDialog<T>(
         active = false
         if (!settled()) {
           setSettled(true)
-          resolve(undefined as T)
+          resolve(dismissValue)
         }
       })
       return render({

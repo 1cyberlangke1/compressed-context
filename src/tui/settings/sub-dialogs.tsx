@@ -315,6 +315,7 @@ export function showUnifiedConfirm(
       )
     },
     options.locale,
+    false,
   )
 }
 

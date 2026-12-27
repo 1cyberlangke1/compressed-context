@@ -15,7 +15,8 @@ export function normalizeLocationDirectory(directory: string): string {
   const normalizedDrive = /^[A-Z]:\//.test(slashed)
     ? `${slashed.slice(0, 1).toLowerCase()}${slashed.slice(1)}`
     : slashed
-  if (normalizedDrive === "/" || /^[a-z]:\/$/.test(normalizedDrive)) return normalizedDrive
+  if (/^\/+$/.test(normalizedDrive)) return "/"
+  if (/^[a-z]:\/+$/.test(normalizedDrive)) return `${normalizedDrive.slice(0, 2)}/`
   return normalizedDrive.replace(/\/+$/, "")
 }
 

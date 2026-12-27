@@ -62,7 +62,10 @@ function fromHsl(h: number, s: number, l: number): Rgb {
  */
 export function heightColor(height: number, maxHeight: number, theme: Context["theme"]): RGBA {
   const info = theme.text.feedback.info.base
-  const raw = maxHeight <= 1 ? 0 : Math.min(1, Math.max(0, (height - 1) / (maxHeight - 1)))
+  const raw =
+    !Number.isFinite(height) || !Number.isFinite(maxHeight) || maxHeight <= 1
+      ? 0
+      : Math.min(1, Math.max(0, (height - 1) / (maxHeight - 1)))
   if (raw === 0) return RGBA.fromValues(info.r, info.g, info.b, info.a)
   const t = Math.pow(raw, DEPTH_GAMMA)
   const start = toHsl(info)
