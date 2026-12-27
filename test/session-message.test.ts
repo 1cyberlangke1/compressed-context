@@ -45,4 +45,35 @@ describe("sessionMessagesToMessageLikes", () => {
     expect(messages[1]?.content[1]).toMatchObject({ type: "tool-call", name: "read" })
     expect(messages[1]?.content[2]).toMatchObject({ type: "tool-result", name: "read" })
   })
+
+  it("把带正文的 synthetic 续跑消息转成 role=user，使无人值守长任务也能切分可压缩轮次", () => {
+    const messages = sessionMessagesToMessageLikes([
+      {
+        id: "m1",
+        type: "synthetic",
+        text: "Continue working toward the active goal.",
+        metadata: { source: "goal", goalID: "g1" },
+      },
+      { id: "m2", type: "assistant", content: [{ type: "text", text: "step 1 done" }] },
+      { id: "m3", type: "synthetic", text: "   " },
+      {
+        id: "m4",
+        type: "synthetic",
+        text: "Continue working toward the active goal.",
+        metadata: { source: "goal", goalID: "g1" },
+      },
+    ])
+    expect(messages).toHaveLength(3)
+    expect(messages[0]).toEqual({
+      id: "m1",
+      role: "user",
+      content: [{ type: "text", text: "Continue working toward the active goal." }],
+    })
+    expect(messages[1]?.role).toBe("assistant")
+    expect(messages[2]).toEqual({
+      id: "m4",
+      role: "user",
+      content: [{ type: "text", text: "Continue working toward the active goal." }],
+    })
+  })
 })

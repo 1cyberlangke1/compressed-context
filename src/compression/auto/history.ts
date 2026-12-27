@@ -61,10 +61,18 @@ export async function hasSinceCompaction(
       if (message?.type === "compaction" && message.status === "completed") latest = index
     }
     if (latest < 0) return true
+    let assistantCount = 0
     for (let index = latest + 1; index < messages.length; index += 1) {
       const message = messages[index]
       if (message === undefined) continue
       if (mode === "user") {
+        // 单回合连续多步工具循环（>=2 步 assistant）：即使一直未触发 user/synthetic 续跑，
+        // 越过阈值时也必须允许自动压缩，避免单回合把窗口撑爆；单步收尾输出（count===1）仍拦截防误触。
+        if (message.type === "assistant") {
+          assistantCount += 1
+          if (assistantCount >= 2) return true
+          continue
+        }
         if (message.type !== "user" && message.type !== "synthetic") continue
         const text = messageTextOf(message).trim()
         if (text.length === 0) continue

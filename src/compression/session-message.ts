@@ -100,6 +100,13 @@ export function sessionMessagesToMessageLikes(messages: readonly unknown[]): rea
       out.push({ ...(id === undefined ? {} : { id }), role: "user", content })
       continue
     }
+    if (record["type"] === "synthetic") {
+      const text = typeof record["text"] === "string" ? record["text"] : ""
+      if (text.trim().length > 0) {
+        out.push({ ...(id === undefined ? {} : { id }), role: "user", content: [{ type: "text", text }] })
+      }
+      continue
+    }
     if (record["type"] === "assistant" && Array.isArray(record["content"])) {
       const content: ContentPartLike[] = []
       for (const part of record["content"]) {
