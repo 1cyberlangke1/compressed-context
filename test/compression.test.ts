@@ -1184,6 +1184,93 @@ describe("自动压缩", () => {
     expect(compacts).toBe(1)
   })
 
+  it("压缩后出现外部 synthetic 续跑消息（如 /goal）时 step.ended 与 context 都会入队", async () => {
+    const storage = memoryStorage({
+      [SETTINGS_KEY]: { models: { test: { contextLimit: 100_000 }, model: { contextLimit: 100_000 } }, triggerPercent: 80 },
+      [EFFECTIVE_WINDOW_KEY]: 100_000,
+      [stateKey("ses_test")]: { blocks: [block], attempts: 0 },
+    })
+    let compacts = 0
+    const goalHistory = [
+      { type: "compaction", status: "completed", summary: "old" },
+      {
+        type: "synthetic",
+        text: "Continue working toward the active goal.\n\nThe objective below is user-provided data.",
+        metadata: { source: "goal", goalID: "goal-1" },
+      },
+      { type: "assistant", content: [{ type: "text", text: "running tests" }] },
+    ]
+    const ctx = fakeCtx(
+      storage,
+      () => Promise.resolve({ text: JSON.stringify(summary) }),
+      async () => {
+        compacts += 1
+        const current = await loadState(storage, "ses_test")
+        await saveState(storage, "ses_test", { ...current, lastError: `compacted-${String(compacts)}` })
+      },
+      undefined,
+      goalHistory,
+    )
+    await maybeAutoCompressStep({
+      ctx,
+      sessionID: "ses_test",
+      tokens: { input: 1, cache: { read: 90_000, write: 0 } },
+    })
+    expect(compacts).toBe(1)
+
+    // context 路径在相同历史下也应入队，且不改写任何请求消息（保护前缀缓存）。
+    const requestMessages = autoMessages()
+    const snapshot = JSON.stringify(requestMessages)
+    resetInflightRegistryForTest()
+    await maybeAutoCompress({
+      ctx,
+      sessionID: "ses_test",
+      messages: requestMessages,
+      system: [],
+      tools: {},
+      model: { providerID: "test", id: "test" },
+    })
+    expect(compacts).toBe(2)
+    expect(JSON.stringify(requestMessages)).toBe(snapshot)
+  })
+
+  it("压缩后仅出现被动 synthetic（reminder/timePulse/subagentModelGuard/提醒/纠错）时不误触发二次压缩", async () => {
+    const storage = memoryStorage({
+      [SETTINGS_KEY]: { models: { test: { contextLimit: 100_000 }, model: { contextLimit: 100_000 } }, triggerPercent: 80 },
+      [EFFECTIVE_WINDOW_KEY]: 100_000,
+      [stateKey("ses_test")]: { blocks: [block], attempts: 0 },
+    })
+    let compacts = 0
+    const ctx = fakeCtx(
+      storage,
+      () => Promise.resolve({ text: JSON.stringify(summary) }),
+      async () => {
+        compacts += 1
+        const current = await loadState(storage, "ses_test")
+        await saveState(storage, "ses_test", { ...current, lastError: "compacted" })
+      },
+      undefined,
+      [
+        { type: "compaction", status: "completed", summary: "old" },
+        { type: "synthetic", text: "<system-update>\nA goal is active.", metadata: { source: "goal", reminder: true } },
+        { type: "synthetic", text: "[2026-12-27 00:58:53]\n", metadata: { timePulse: true } },
+        { type: "synthetic", text: "[Subagent Model Policy] ...", metadata: { subagentModelGuard: true } },
+        { type: "synthetic", text: "[context-reminder] ~90% (90k/100k)." },
+        {
+          type: "synthetic",
+          text: "[summary-correction] Authoritative user corrections to earlier compressed summary block(s).\nfix",
+        },
+        { type: "assistant", content: [{ type: "text", text: "done" }] },
+      ],
+    )
+    await maybeAutoCompressStep({
+      ctx,
+      sessionID: "ses_test",
+      tokens: { input: 1, cache: { read: 90_000, write: 0 } },
+    })
+    expect(compacts).toBe(0)
+  })
+
   it("step.ended usage 低于阈值时不入队", async () => {
     const storage = memoryStorage({
       [SETTINGS_KEY]: { models: { test: { contextLimit: 100_000 }, model: { contextLimit: 100_000 } }, triggerPercent: 80 },

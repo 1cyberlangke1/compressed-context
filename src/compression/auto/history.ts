@@ -1,7 +1,23 @@
 import type { Plugin } from "@opencode/plugin"
 
+import { CORRECTION_HEADER } from "../../shared/parts.ts"
 import { NUDGE_PREFIX } from "../nudge.ts"
 import type { ContextMessage } from "./prompt-tokens.ts"
+
+/**
+ * 输入：一条消息及其去除首尾空白后的正文。
+ * 输出：是否为被动/内部注入的 synthetic 消息（不应充当新回合推进依据）。
+ * 预期：过滤掉本插件的提醒/纠错消息以及压缩后立刻注入的被动提示（reminder/timePulse/subagentModelGuard），
+ *       避免刚压缩完就被被动提示误触发二次压缩，破坏刚建立的前缀缓存。
+ */
+function isPassiveSynthetic(message: unknown, text: string): boolean {
+  if (text.startsWith(NUDGE_PREFIX) || text.startsWith(CORRECTION_HEADER)) return true
+  if (typeof message !== "object" || message === null) return false
+  const meta = (message as { readonly metadata?: unknown }).metadata
+  if (typeof meta !== "object" || meta === null) return false
+  const record = meta as Record<string, unknown>
+  return record["reminder"] === true || record["timePulse"] === true || record["subagentModelGuard"] === true
+}
 
 /**
  * 输入：一条 session 消息。
@@ -49,9 +65,14 @@ export async function hasSinceCompaction(
       const message = messages[index]
       if (message === undefined) continue
       if (mode === "user") {
-        if (message.type !== "user") continue
+        if (message.type !== "user" && message.type !== "synthetic") continue
         const text = messageTextOf(message).trim()
-        if (text.length > 0 && !text.startsWith(NUDGE_PREFIX)) return true
+        if (text.length === 0) continue
+        if (message.type === "user") {
+          if (!text.startsWith(NUDGE_PREFIX) && !text.startsWith(CORRECTION_HEADER)) return true
+        } else if (!isPassiveSynthetic(message, text)) {
+          return true
+        }
       } else {
         if (message.type === "compaction") continue
         if (messageTextOf(message).trim().length > 0) return true
